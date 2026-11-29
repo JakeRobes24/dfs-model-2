@@ -5,6 +5,7 @@ import streamlit as st
 from nfl_daily_audit import audit_nfl_daily
 from nfl_reviewed_candidates import compare_reviewed_nfl
 from nfl_weather_ui import render_nfl_weather
+from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_audit
 from research_source_registry import predictive_coverage, research_checklist
@@ -35,6 +36,7 @@ if contest and daily and contest_id:
                            file_name="nfl_coverage_audit.json",mime="application/json")
 
         render_nfl_weather(report)
+        render_nfl_context(report)
 
         captured_reports = {}
         with st.expander("Public NFL FanDuel references"):

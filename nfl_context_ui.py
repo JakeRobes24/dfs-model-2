@@ -1,0 +1,39 @@
+"""Optional, read-only NFL staging market and weather evidence upload."""
+import json
+
+import pandas as pd
+import streamlit as st
+
+from nfl_game_environment import review_game_environment
+from nfl_kickoff_weather_review import review_kickoff_weather
+
+
+def render_nfl_context(audit):
+    with st.expander('Manual game-environment evidence (advisory)'):
+        st.caption('Optional contest-bound research packets. Keep dated article context separate from timed quotes and kickoff forecasts separate from game-long weather.')
+        slate = st.date_input('Context slate date (ET)', value=None, key='nfl_context_date')
+        cutoff = st.text_input('Context decision cutoff (ISO 8601 with timezone)',
+                               key='nfl_context_cutoff').strip()
+        for name, reviewer in (('Market', review_game_environment),
+                               ('Kickoff weather', review_kickoff_weather)):
+            key = name.lower().replace(' ', '_')
+            upload = st.file_uploader(f'{name} evidence JSON', type=['json'], key=f'nfl_context_{key}')
+            if upload is None:
+                continue
+            if not slate or not cutoff:
+                st.info('Set the exact slate date and decision cutoff.')
+                continue
+            try:
+                packet = json.loads(upload.getvalue())
+                result = reviewer(audit, packet, slate_date=slate.isoformat(), cutoff_utc=cutoff)
+            except (ValueError, TypeError, KeyError, AttributeError, UnicodeError) as exc:
+                st.error(str(exc))
+                continue
+            st.warning(result['warning'])
+            rows = [{k:v for k,v in row.items() if k!='references'} for row in result['games']]
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
+            if result['rejected']:
+                st.dataframe(pd.DataFrame(result['rejected']), hide_index=True)
+            st.download_button(f'Download {name.lower()} review', json.dumps(result,indent=2),
+                               file_name=f"{audit['contest_id']}-{key}-review.json",
+                               mime='application/json', key=f'nfl_context_{key}_download')
