@@ -123,7 +123,8 @@ def coverage_audit(audit, references=None, *, cutoff_utc=None):
     groups = {}
     for key in ('position', 'salary_band', 'game'):
         groups[key] = [{key: value, **summarize([r for r in active if r[key] == value])}
-                       for value in sorted({r[key] for r in active})]
+                       for value in sorted({r[key] for r in active},
+                                           key=('<6000', '6000-7999', '8000+').index if key == 'salary_band' else None)]
     return {**{k: audit[k] for k in scope}, 'cutoff_utc': cutoff_utc,
             'summary': summarize(active), 'source_status': source_status,
             'groups': groups, 'players': output, 'certified': False,
