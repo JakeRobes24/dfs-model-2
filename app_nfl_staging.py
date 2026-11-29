@@ -6,6 +6,7 @@ from nfl_daily_audit import audit_nfl_daily
 from nfl_reviewed_candidates import compare_reviewed_nfl
 from nfl_weather_ui import render_nfl_weather
 from nfl_projection_review import review_nfl_projections
+from nfl_reference_coverage import coverage_audit
 from research_source_registry import predictive_coverage, research_checklist
 
 st.set_page_config(page_title="DFS Model 2.0 NFL staging",layout="centered")
@@ -35,6 +36,7 @@ if contest and daily and contest_id:
 
         render_nfl_weather(report)
 
+        captured_reports = {}
         with st.expander("Public NFL FanDuel references"):
             st.caption("Checks public weekly projections against exact contest identities. These values are advisory.")
             season = st.number_input("NFL season", min_value=2000, max_value=2100, value=None)
@@ -42,6 +44,7 @@ if contest and daily and contest_id:
             reference_cutoff = st.text_input("Reference cutoff (ISO 8601 with timezone)")
             if st.button("Check public projections") and season and week and reference_cutoff:
                 from nfl_public_projection_reference import collect_4for4_reference
+                st.session_state.pop("nfl_4for4_reference", None)
                 try:
                     reference = collect_4for4_reference(report, season=season, week=week,
                                                         cutoff_utc=reference_cutoff)
@@ -59,6 +62,7 @@ if contest and daily and contest_id:
                 st.download_button("Download 4for4 comparison", json.dumps(reference, indent=2),
                                    file_name="nfl_4for4_public_reference.json", mime="application/json")
                 captured = {'4for4': len(reference['rows'])}
+                captured_reports['4for4'] = reference
             else:
                 captured = {}
             if mode == "Classic":
@@ -92,6 +96,7 @@ if contest and daily and contest_id:
                     st.download_button("Download PropSims comparison", json.dumps(reference, indent=2),
                                        file_name=f"{report['contest_id']}-propsims.json", mime="application/json")
                     captured["PropSims"] = len(reference["rows"])
+                    captured_reports["PropSims"] = reference
                 st.caption("DailyFantasy.tips compares exact FanDuel player IDs. Publication timezone and upstream sources are unverified.")
                 tips_scope = (report["contest_sha256"], report["daily_sha256"])
                 if st.button("Check DailyFantasy.tips", key="nfl_daily_tips"):
@@ -115,10 +120,29 @@ if contest and daily and contest_id:
                     st.download_button("Download DailyFantasy.tips comparison", json.dumps(tips, indent=2),
                                        file_name=f"{report['contest_id']}-daily-tips.json", mime="application/json")
                     captured["DailyFantasy.tips"] = len(tips["rows"])
+                    captured_reports["DailyFantasy.tips"] = tips
         with st.expander('Predictive evidence across saved NFL sources'):
             st.caption('Forecasts are counted here after exact contest matching. Accuracy requires final results for those same players.')
             st.dataframe(predictive_coverage('NFL', captured=captured), hide_index=True)
 
+        with st.expander("Full-pool projection coverage and research priorities"):
+            st.caption("Identify missing DAILY scores and reference gaps across positions and salary bands. No automatic scoring.")
+            try:
+                gaps = coverage_audit(report, captured_reports, cutoff_utc=reference_cutoff or None)
+            except (ValueError, TypeError, KeyError) as exc:
+                st.error(str(exc))
+            else:
+                st.write(gaps["summary"])
+                st.dataframe(pd.DataFrame(gaps["groups"]["position"]), hide_index=True)
+                st.dataframe(pd.DataFrame(gaps["groups"]["salary_band"]), hide_index=True)
+                st.dataframe(pd.DataFrame(gaps["source_status"]).T, hide_index=False)
+                columns = ["player", "team", "game", "position", "salary", "status",
+                           "daily_fd", "unlabeled_fd_candidate", "timed_reference_count", "priority"]
+                pending = [r for r in gaps["players"] if r["eligible"] and not r["has_daily"]]
+                if pending:
+                    st.dataframe(pd.DataFrame(pending)[columns], hide_index=True)
+                st.download_button("Download NFL research gap audit", json.dumps(gaps, indent=2),
+                                   file_name=f"{report['contest_id']}-research-gaps.json", mime="application/json")
         with st.expander("Independent projection review (advisory)"):
             st.caption("Upload reviewer-verified source records in JSON. No score will be automatically replaced.")
             slate_date=st.date_input("Slate date",value=None)
