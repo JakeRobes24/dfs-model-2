@@ -51,6 +51,35 @@ def injuries(raw,year,teams,kicks):
         if status=='out':result[key]=dict(status=status,position=position,modified_at=last.isoformat(),kickoff=kicks[key[0]].isoformat())
     return result,dict(counts)
 
+def untimestamped_injuries(raw,year,teams):
+    """Retrospective report labels only. Never emit a pregame qualification."""
+    rows,fields=base.parse_csv(raw)
+    needed={'season','week','team','gsis_id','position','report_status'}
+    if not needed<=set(fields):raise ValueError('Missing injury fields: '+','.join(sorted(needed-set(fields))))
+    season_col=next((k for k in ('season_type','game_type') if k in fields),None)
+    if season_col is None:raise ValueError('Missing injury season type')
+    groups=defaultdict(list);counts=Counter()
+    for r in rows:
+        if r['season']!=str(year) or r[season_col]!='REG':continue
+        info=teams.get((year,r['team']),{}).get(int(r['week']))
+        if info is None:counts['outside_scope']+=1;continue
+        p=r['gsis_id']
+        if not p or p in ('NA','null'):counts['missing_identity']+=1;continue
+        groups[info[0],r['team'],p].append((r['report_status'].strip().lower(),r['position']))
+    result={}
+    for key,values in groups.items():
+        statuses={s for s,p in values if s and s not in ('na','null')}
+        positions={p for s,p in values if p and p not in ('NA','null')}
+        if len(statuses)>1 or len(positions)!=1:counts['conflicting_report']+=1;continue
+        status=next(iter(statuses),'')
+        counts['retained_'+(status or 'blank')]+=1
+        if status=='out':
+            result[key]=dict(status=status,position=next(iter(positions)),
+                             modified_at=None,prelock_verified=False,
+                             evidence_class='untimestamped_report_label')
+    return result,dict(counts)
+
+
 def snaps_by_id(raw,year,games,ids):
     out={};skip=Counter()
     for r in records(raw,('game_id','season','week','game_type','team','opponent','pfr_player_id','offense_snaps')):
@@ -88,16 +117,25 @@ def main(output):
     summary=dict(research_only=True,provenance=meta,errors=errors)
     if not errors:
         try:
-            games,teams=calendar(raw['schedule']);kicks=kickoffs(raw['schedule'],games);ids=crosswalk(raw['players']);out=[]
+            games,teams=calendar(raw['schedule']);kicks=kickoffs(raw['schedule'],games);ids=crosswalk(raw['players']);out=[];retrospective=[]
             summary['seasons']={}
             for y in base.YEARS:
-                d,c=injuries(raw[f'injuries_{y}'],y,teams,kicks)
-                s,sc=snaps_by_id(raw[f'snaps_{y}'],y,games,ids);a,ac=audit(d,s);out.extend(a)
+                _,fields=base.parse_csv(raw[f'injuries_{y}'])
+                timestamp_present='date_modified' in fields
+                if timestamp_present:
+                    d,c=injuries(raw[f'injuries_{y}'],y,teams,kicks)
+                    mode='timestamp_before_kickoff_proxy'
+                else:
+                    d,c=untimestamped_injuries(raw[f'injuries_{y}'],y,teams)
+                    mode='retrospective_only_missing_timestamp'
+                s,sc=snaps_by_id(raw[f'snaps_{y}'],y,games,ids);a,ac=audit(d,s)
+                (out if timestamp_present else retrospective).extend(a)
                 rr,rf=base.parse_csv(raw[f'rosters_{y}'])
-                summary['seasons'][str(y)]=dict(out_designations=len(a),injury_audit=c,snap_audit=sc,outcome_audit=ac,roster_rows=len(rr),roster_fields=rf)
-            (output/'pregame-out-records.json').write_text(json.dumps(out,allow_nan=False))
+                summary['seasons'][str(y)]=dict(evidence_mode=mode,prelock_verified=False,out_designations=len(a),injury_audit=c,snap_audit=sc,outcome_audit=ac,roster_rows=len(rr),roster_fields=rf)
+            (output/'before-kickoff-proxy-out-records.json').write_text(json.dumps(out,allow_nan=False))
+            (output/'retrospective-out-records.json').write_text(json.dumps(retrospective,allow_nan=False))
         except Exception as exc:errors['audit']=str(exc)
-    summary['warning']='Retrospective last-modified timestamp proxy, not archived point-in-time publication. Strictly before individual kickoff, not contest lock. Missing snap row remains unknown. Weekly rosters captured but not treated as pregame availability. No live scoring.'
+    summary['warning']='Untimestamped designations are retrospective only; timestamp-present rows are last-modified proxies, not archived point-in-time publication. Strictly before individual kickoff, not contest lock. Missing snap row remains unknown. Weekly rosters captured but not treated as pregame availability. No live scoring.'
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False));print(json.dumps(summary,indent=2))
     if errors:raise SystemExit(1)
 

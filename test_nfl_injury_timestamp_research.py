@@ -14,3 +14,18 @@ def test_missing_snap_is_not_zero():
 def test_utc_normalization():
     assert timestamp('2025-09-01 10:00:00')==timestamp('2025-09-01T06:00:00-04:00')
     assert timestamp('NA') is None
+
+def test_untimestamped_source_never_enters_pregame():
+    from nfl_injury_timestamp_research import untimestamped_injuries
+    raw=b'season,season_type,week,team,gsis_id,position,report_status\n2025,REG,1,KC,a,RB,Out\n2025,REG,1,KC,b,WR,Out\n2025,REG,1,KC,b,WR,Questionable\n2025,REG,1,KC,c,WR,\n'
+    d,c=untimestamped_injuries(raw,2025,{(2025,'KC'):{1:('g','BUF')}})
+    assert set(d)=={('g','KC','a')}
+    assert d['g','KC','a']['modified_at'] is None
+    assert d['g','KC','a']['prelock_verified'] is False
+    assert c['conflicting_report']==1
+
+def test_timestamp_path_still_rejects_missing_timestamp_column():
+    import pytest
+    raw=b'season,season_type,week,team,gsis_id,position,report_status\n2025,REG,1,KC,a,RB,Out\n'
+    with pytest.raises(ValueError,match='date_modified'):
+        injuries(raw,2025,{(2025,'KC'):{1:('g','BUF')}},{})
