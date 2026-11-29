@@ -1,5 +1,9 @@
 # Rolling slate readiness and development priorities
 
+## Sunday November 29 transition — scoring freeze and slate handoff
+
+The [Sunday slate handoff](validation/nov29-sunday-slate-handoff.md) freezes today's operational boundary at the verified 09ad70b research checkpoint. All seven gates passed. Preserve Saturday's NBA model unchanged for Sunday's repeat test; NFL research remains advisory or shadow only. Pause discretionary development until exact contest and DAILY inputs arrive; execute the usual full-pool slate workflow and late-news checks. Resume both sports' development after Sunday post-slate reviews. No production merge, live scoring promotion or MLB development.
+
 ## Operating standard
 
 Develop, test, validate, freeze the scoring policy, execute the normal full-pool slate workflow, evaluate actuals, and reprioritize. Do not promote a new forecast merely because it yields different lineups or higher projected totals. Complete live availability and role checks near lock; never describe an earlier snapshot as final. Keep missing evidence visible. Preserve original and final verified snapshots and compare actual outcomes on identical samples. Production merges remain approval-gated.
