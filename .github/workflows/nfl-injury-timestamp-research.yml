@@ -1,0 +1,31 @@
+name: NFL injury timestamp research capture
+on:
+  pull_request:
+    paths:
+      - 'nfl_injury_timestamp_research.py'
+      - 'test_nfl_injury_timestamp_research.py'
+      - '.github/workflows/nfl-injury-timestamp-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download and audit historical injury designations
+        run: python nfl_injury_timestamp_research.py --output research-output
+      - name: Preserve source evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfl-injury-timestamp-research
+          path: research-output/
+          retention-days: 14
+          if-no-files-found: warn
