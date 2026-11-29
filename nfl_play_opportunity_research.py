@@ -1,0 +1,135 @@
+"""Acquire and reconcile public PBP/FTN charting; research only."""
+import argparse
+import csv
+import gzip
+import io
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+import nfl_public_weekly_research as base
+from nfl_snap_pressure_research import calendar, stat_index
+
+READS={'0','1','2','CHK','DES','SD'}
+
+def chart_index(raw,year,games):
+    rows,fields=base.parse_csv(raw)
+    req={'nflverse_game_id','nflverse_play_id','season','week','read_thrown'}
+    if not req<=set(fields):raise ValueError('Missing FTN fields: '+','.join(sorted(req-set(fields))))
+    result={};counts=Counter()
+    for r in rows:
+        if r['season']!=str(year):continue
+        gid=r['nflverse_game_id'];week=int(r['week'])
+        if gid not in games or games[gid][:2]!=(year,week):
+            counts['outside_schedule']+=1;continue
+        pid=base.num(r['nflverse_play_id'],integer=True,nonnegative=True)
+        if pid is None:counts['missing_play_id']+=1;continue
+        key=(gid,pid)
+        if key in result:raise ValueError('Duplicate FTN play key')
+        val=r['read_thrown'].strip().upper()
+        if val in ('0.0','1.0','2.0'):val=val[0]
+        if val not in READS:
+            counts['unknown_or_blank_read']+=1;val=None
+        result[key]=val
+    return result,dict(counts)
+
+def extract(raw,year,games,chart):
+    fields={'game_id','play_id','season','week','season_type','posteam','defteam','play_type',
+            'rush_attempt','pass_attempt','two_point_attempt','yardline_100','rusher_player_id','receiver_player_id'}
+    reader=csv.DictReader(io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(raw)),encoding='utf-8-sig'))
+    if not fields<=set(reader.fieldnames or []):raise ValueError('Missing PBP fields: '+','.join(sorted(fields-set(reader.fieldnames or []))))
+    out=defaultdict(Counter);seen=set();counts=Counter();seen_chart=set()
+    for r in reader:
+        if r['season_type']!='REG' or r['season']!=str(year):continue
+        gid=r['game_id'];week=int(r['week'])
+        if gid not in games:continue
+        t,o=r['posteam'],r['defteam']
+        if games[gid] not in ((year,week,t,o),(year,week,o,t)):continue
+        play=base.num(r['play_id'],integer=True,nonnegative=True)
+        if play is None:counts['missing_play_id']+=1;continue
+        k=(gid,play)
+        if k in seen:raise ValueError('Duplicate PBP play key')
+        seen.add(k)
+        if r['play_type'] in ('no_play','') or base.num(r['two_point_attempt'])==1:continue
+        if r['play_type'] not in ('run','pass'):continue
+        yard=base.num(r['yardline_100'])
+        # Officially attributed attempts only; no inferred identity or missing yardline zero.
+        for metric,attempt,idfield in (('carries','rush_attempt','rusher_player_id'),('targets','pass_attempt','receiver_player_id')):
+            if base.num(r[attempt])!=1:continue
+            p=r[idfield]
+            if not p or p in ('NA','null'):counts['missing_'+metric+'_identity']+=1;continue
+            rec=out[gid,t,p];rec[metric]+=1
+            if yard is not None and 0<=yard<=100:
+                rec[metric+'_yardline_known']+=1
+                if yard<=20:rec['rz_'+metric]+=1
+                if yard<=5:rec['inside5_'+metric]+=1
+            else:counts['missing_yardline']+=1
+            if metric=='targets':
+                if k in chart:seen_chart.add(k);rec['chart_joined_targets']+=1
+                val=chart.get(k)
+                if val in READS:
+                    rec['read_known_targets']+=1;rec['read_'+val]+=1
+    counts['pbp_play_keys']=len(seen);counts['chart_keys']=len(chart);counts['chart_target_joins']=len(seen_chart)
+    return out,dict(counts)
+
+def reconcile(extracted,stats):
+    rows=[];coverage=Counter()
+    for (g,t,p),s in stats.items():
+        if s['position'] not in ('RB','WR','TE','QB'):continue
+        e=extracted.get((g,t,p),{})
+        for m in ('carries','targets'):
+            n=s[m]
+            if n is None or n<=0:continue
+            coverage[m+'_positive_weekly_rows']+=1
+            if e.get(m,0)!=n:
+                coverage[m+'_count_mismatch']+=1;continue
+            coverage[m+'_count_match']+=1
+            if e.get(m+'_yardline_known',0)!=n:
+                coverage[m+'_yardline_incomplete']+=1;continue
+            row=dict(year=s['year'],week=s['week'],game=g,team=t,opponent=s['opp'],id=p,position=s['position'],
+                     channel=m,opportunities=n,red_zone=e.get('rz_'+m,0),inside5=e.get('inside5_'+m,0))
+            if m=='targets':
+                known=e.get('read_known_targets',0)
+                row.update(chart_joined=e.get('chart_joined_targets',0),read_known=known,
+                           read_counts={v:e.get('read_'+v,0) for v in sorted(READS)})
+                if known==n:coverage['targets_all_reads_known']+=1
+                if known:coverage['targets_some_reads_known']+=1
+            rows.append(row)
+    return rows,dict(coverage)
+
+def main(output):
+    output.mkdir(parents=True,exist_ok=True)
+    base.SOURCES.clear()
+    base.SOURCES.update({'schedule':'schedules/games.csv',
+        **{f'player_{y}':f'stats_player/stats_player_week_{y}.csv' for y in base.YEARS},
+        **{f'pbp_{y}':f'pbp/play_by_play_{y}.csv.gz' for y in base.YEARS},
+        **{f'ftn_{y}':f'ftn_charting/ftn_charting_{y}.csv' for y in base.YEARS}})
+    raw={};provenance={};errors={}
+    for name in base.SOURCES:
+        try:
+            raw[name],provenance[name]=base.download(name)
+            (output/(name+('.csv.gz' if name.startswith('pbp') else '.csv'))).write_bytes(raw[name])
+        except Exception as exc:errors[name]=str(exc)
+    summary=dict(research_only=True,provenance=provenance,errors=errors)
+    if not errors:
+        try:
+            games,_=calendar(raw['schedule'])
+            summary['seasons']={}
+            combined=[]
+            for year in base.YEARS:
+                stats,se=stat_index(raw[f'player_{year}'],year,games)
+                chart,ce=chart_index(raw[f'ftn_{year}'],year,games)
+                extracted,pe=extract(raw[f'pbp_{year}'],year,games,chart)
+                rows,coverage=reconcile(extracted,stats)
+                combined.extend(rows)
+                summary['seasons'][str(year)]=dict(rows=len(rows),weekly_exclusions=se,chart_exclusions=ce,pbp_coverage=pe,reconciliation=coverage)
+            (output/'opportunity-rows.json').write_text(json.dumps(combined,allow_nan=False))
+        except Exception as exc:errors['reconciliation']=str(exc)
+    summary['warning']='No routes denominator. First read only read_thrown=0; designed/checkdown/scramble drill distinct. Missing chart values not zero. Count-mismatched weekly records excluded. Not a forecast or live score.'
+    (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))
+    print(json.dumps(summary,indent=2,allow_nan=False))
+    if errors:raise SystemExit(1)
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output',type=Path,required=True)
+    main(parser.parse_args().output)
