@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 from nfl_daily_audit import ALIASES, TEAMS, game, norm, number, team
 from nfl_projection_review import stamp
 
-POSITIONS = ('QB', 'RB', 'WR', 'TE', 'DEF')
+POSITIONS = ('QB', 'RB', 'WR', 'TE', 'K', 'DEF')
 PAGES = 'https://www.4for4.com/fantasy-football-projections/fanduel'
 FIELDS = {
     'ffpts': 'projection_fd', 'ruatt': 'rushing_attempts', 'ruydsrushing': 'rushing_yards',
@@ -20,6 +20,7 @@ FIELDS = {
     'rectd': 'receiving_td', 'att': 'pass_attempts', 'payds': 'passing_yards',
     'patdpassing': 'passing_td', 'int': 'interceptions',
 }
+KICKER_FIELDS = {'ffpts': 'projection_fd', 'xp': 'extra_points', 'fg': 'field_goals'}
 DEFENSE_FIELDS = {
     'ffpts': 'projection_fd', 'pointsallowed': 'points_allowed', 'ydsallowed': 'yards_allowed',
     'sacks': 'sacks', 'forcedturnovers': 'forced_turnovers',
@@ -51,6 +52,8 @@ def parse_4for4_page(html, *, season, week, position):
     columns = [norm(c.get_text(' ', strip=True)) for c in table.select('thead th')]
     is_defense = position == 'DEF'
     required = {'teamdefense', 'vs', *DEFENSE_FIELDS} if is_defense else {'player', 'team', 'opp', 'ffpts'}
+    if position == 'K':
+        required |= set(KICKER_FIELDS)
     if len(set(columns)) != len(columns) or not required <= set(columns):
         raise ValueError('Public projection table schema changed.')
     rows = []
@@ -76,7 +79,7 @@ def parse_4for4_page(html, *, season, week, position):
         opp_raw = values['vs' if is_defense else 'opp']
         opp = team(opp_raw.removeprefix('@').strip())
         matchup = game(f'{opp}@{own}' if not opp_raw.startswith('@') else f'{own}@{opp}')
-        fields = DEFENSE_FIELDS if is_defense else FIELDS
+        fields = DEFENSE_FIELDS if is_defense else KICKER_FIELDS if position == 'K' else FIELDS
         components = {target: number(values.get(header)) for header, target in fields.items()}
         points = components.pop('projection_fd')
         if not matchup or points is None or not -30 <= points <= 150:
