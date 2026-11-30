@@ -356,3 +356,7 @@ See [executed range calibration replay](validation/nov30-nba-season-uncertainty.
 ## November 30 season-scale NBA joint covariance
 
 See [executed joint replay](validation/nov30-nba-season-joint.md). 4,515 marginal reference/5,879 pair calibration/2,462 evaluation rows, 208 games. Same-team rho .05448, opponent .00527; same-team top4 coverage 75.72→78.61% and CRPS 13.1251→13.1016, all-supported worsens. All CRPS delta intervals include zero; no promotion. Four local tests passed, full evidence archived; new CI pending. All eight predecessor workflows passed. Conditional played and reused holdout; preserve original RC1, 55 sources and slate timing.
+
+## November 30 NFL passing/rushing event probabilities
+
+See [executed event probability replay](validation/nov30-nfl-td-probability.md). QB 145 and RB 307 held-out rows; pooled Poisson event Brier improves QB TD .16501→.15103, INT .29989→.25881, RB TD .20694→.18682; RB count MAE slightly worse. Extra dispersion fails held-out improvement, retain simple shadow challenger only. Six local tests and 2,985 forecasts archived. All eight predecessor workflows passed, new core CI pending. Reused conditional-played support, no prospective or live improvement claim. Preserve RC1 and 55 sources.
