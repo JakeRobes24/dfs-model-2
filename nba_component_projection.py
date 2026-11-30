@@ -170,8 +170,10 @@ def evaluate_history(records, *, train_before, cutoff):
     }
 
 
-def evaluate_contest(records, contest, *, day, strengths, project_window=None):
+def evaluate_contest(records, contest, *, day, strengths, project_window=None, shot_anchors=None, shot_anchor_weight=0.0):
     """Apply the frozen model to reviewed minutes on matched archived contest rows."""
+    if not 0 <= shot_anchor_weight <= 1 or (shot_anchor_weight and (shot_anchors is None or project_window is not None)):
+        raise ValueError('Shot anchoring requires verified shot forecasts and the standard component model')
     groups, daily, _ = component_history_groups(records, day)
     names = defaultdict(set)
     for (pid, team), rows in groups.items():
@@ -203,7 +205,17 @@ def evaluate_contest(records, contest, *, day, strengths, project_window=None):
             continue
         peers = priors[day, pid]
         if project_window is None:
-            prediction = forecast_components(_totals(prior), peers, row['review_minutes'], strengths)
+            personal = _totals(prior)
+            minutes = row['review_minutes']
+            opportunity = None
+            if shot_anchor_weight:
+                anchor = shot_anchors.get(row['id'])
+                if anchor is None or not isfinite(anchor) or anchor < 0:
+                    excluded['missing_shot_anchor'] += 1
+                    continue
+                historical = minutes * personal['shot_opportunities'] / personal['minutes']
+                opportunity = (1 - shot_anchor_weight) * historical + shot_anchor_weight * anchor
+            prediction = forecast_components(personal, peers, minutes, strengths, shot_opportunities=opportunity)
         else:
             prediction = project_window(prior, peers, row['review_minutes'], strengths)
         if prediction is None:
