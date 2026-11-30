@@ -81,8 +81,8 @@ def test_single_game_uses_original_mvp_salary_rules(archive):
     lines = CONTEST.splitlines()
     single_contest = '\n'.join([
         lines[0] + ',MVP 1.5x Salary',
-        lines[1].replace('WR/FLEX', 'MVP - 1.5X POINTS/ANYFLEX') + '9300',
-        lines[2].replace('WR/FLEX', 'MVP - 1.5X POINTS/ANYFLEX') + '9600',
+        lines[1].replace('WR/FLEX', 'MVP - 1.5X POINTS/ANYFLEX') + ',9300',
+        lines[2].replace('WR/FLEX', 'MVP - 1.5X POINTS/ANYFLEX') + ',9600',
     ])
     receipt = build_receiving_shadow(
         archive, single_contest, DAILY, IDENTITY, POLICY,
@@ -90,3 +90,12 @@ def test_single_game_uses_original_mvp_salary_rules(archive):
     )
     assert receipt['single_game'] is True
     assert receipt['coverage']['predicted'] == 1
+
+
+def test_crosswalk_cannot_reuse_identity_for_two_players(archive):
+    ambiguous = IDENTITY + '\n137125-2,00-0031234,NYG,2026-11-29T16:01:00Z,official roster'
+    with pytest.raises(ValueError, match='Ambiguous or mismatched contest identity'):
+        build_receiving_shadow(
+            archive, CONTEST, DAILY, ambiguous, POLICY,
+            contest_id='137125', season=2026, week=12, captured_at='2026-11-29T17:50:00Z',
+        )

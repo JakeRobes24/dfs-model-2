@@ -48,12 +48,12 @@ def _crosswalk(raw, ids, capture):
         pid, gid = row['id'], row['gsis_id']
         club = team(row['team'])
         if (pid in result or pid not in ids or club != ids[pid] or not re.fullmatch(r'00-\d{7}', gid or '')
-                or (club, gid) in seen or not (row['source'] or '').strip()):
+                or gid in seen or not (row['source'] or '').strip()):
             raise ValueError('Ambiguous or mismatched contest identity')
         observed = _stamp(row['observed_at'])
         if observed > capture:
             raise ValueError('Identity evidence observed after capture')
-        seen.add((club, gid))
+        seen.add(gid)
         result[pid] = {'gsis_id': gid, 'source': row['source'], 'observed_at': observed.isoformat()}
     return result
 
