@@ -376,3 +376,7 @@ See [executed rushing comparison](validation/nov30-nfl-rushing-workload-band.md)
 ## November 30 season component forward capture
 
 See [forward component capture](validation/nov30-season-component-forward-capture.md). Verified original archived reference and summary hashes; fixed pooled reference, six most recent of eight validated observed boxes, identical reviewed minutes. New transfer variant (not identical original position-conditioned replay). Freeze three challengers in existing pretip packet, export and grade on common verified played support against DAILY/reviewed; declaration day exploratory, later five-date/100-pair review gate. Three synthetic integration tests added, CI pending. All eight predecessor workflows passed. No actual capture or live scoring change; preserve RC1 and 55 sources.
+
+## November 30 forward NFL pass/rush component transfer
+
+See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.md). Fixed DAILY attempts/carries, original full contest and verified history, frozen rate/count/event strengths, explicit coverage and exact receipt replay. Subtotals only; separate expected rushing TD count/event probability; four future weeks/100 pairs per position for review, never promotion. Three synthetic tests pending CI; all eight predecessor workflows passed. No actual slate capture, deployment or live scoring changes. Preserve RC1 and 55 sources.
