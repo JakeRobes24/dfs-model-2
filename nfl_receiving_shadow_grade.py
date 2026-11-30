@@ -18,7 +18,7 @@ from nfl_receiving_shadow_capture import _stamp, METHOD_PREFIXES
 METHODS = ('daily', *METHOD_PREFIXES)
 FIELDS = ('receptions','receiving_yards','receiving_tds')
 WEIGHTS = {'receptions':.5,'receiving_yards':.1,'receiving_tds':6.}
-DECLARED = _stamp('2026-11-30T00:00:00-05:00')
+DECLARED = _stamp('2026-12-01T00:00:00-05:00')
 
 
 def _digest(data):
@@ -43,8 +43,8 @@ def _counts(row, targets, *, actual=False):
     if not all(_num(row.get(k)) for k in FIELDS):
         raise ValueError('Missing receiving component')
     c,y,t=(row[k] for k in FIELDS)
-    if not 0<=t<=c<=targets:
-        raise ValueError('Incoherent receiving counts')
+    if c<0 or t<0 or (actual and not 0<=t<=c<=targets):
+        raise ValueError('Invalid receiving counts')
     if actual and (any(int(v)!=v for v in (targets,c,y,t)) or (c==0 and y!=0)):
         raise ValueError('Invalid actual counts')
     return {k:float(row[k]) for k in FIELDS}
@@ -101,7 +101,7 @@ def grade_receiving(receipt_raw, contest_raw, daily_raw, actuals, *, evidence=No
                 or not capture<=_stamp(evidence['observed_at'])<min(tips.values())):
             raise ValueError('Independent receipt evidence mismatch or late observation')
         scope='timed' if capture>=DECLARED else 'predeclaration'
-    predictions={}; gsis=set()
+    predictions={}; gsis=set(); incoherent=Counter()
     for r in receipt['projections']:
         pid=r['id']; p=pool.get(pid)
         if (p is None or pid in predictions or status[pid]!='forecast' or p['issues']
@@ -127,6 +127,11 @@ def grade_receiving(receipt_raw, contest_raw, daily_raw, actuals, *, evidence=No
             if not _close(v.get('receiving_fd'),_fd(c)) or not _close(v.get('any_receiving_td_probability'),_prob(c)):
                 raise ValueError('Frozen forecast arithmetic mismatch')
             variants[m]={**c,'receiving_fd':_fd(c),'any_receiving_td_probability':_prob(c)}
+        # Independent component estimates can violate expected count constraints.
+        # Retain exact values on common support; disclose rather than repair them.
+        for label,v in variants.items():
+            if not 0<=v['receiving_tds']<=v['receptions']<=r['daily_targets']:
+                incoherent[label]+=1
         predictions[pid]=(r,variants)
     if set(predictions)!={pid for pid,s in status.items() if s=='forecast'}:
         raise ValueError('Frozen forecast support mismatch')
@@ -173,7 +178,8 @@ def grade_receiving(receipt_raw, contest_raw, daily_raw, actuals, *, evidence=No
     return dict(schema='nfl-receiving-grade-v1',scope=scope,certified=False,contest_id=cid,
                 season=season,week=week,single_game=receipt['single_game'],policy_sha256=hashes['policy'],
                 receipt_sha256=digest,contest_players=len(pool),frozen_supported=len(predictions),
-                outcome_coverage=dict(counts),metrics=_metrics(pairs),pairs=pairs)
+                outcome_coverage=dict(counts),incoherent_forecasts={m:incoherent[m] for m in METHODS},
+                metrics=_metrics(pairs),pairs=pairs)
 
 
 def _metrics(pairs):

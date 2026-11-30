@@ -55,3 +55,13 @@ def test_aggregation_no_duplicate_week_or_automatic_promotion(archive):
         aggregate_grades([g,g])
     result=aggregate_grades([dict(g,scope='timed')])[0]
     assert result['review_status']=='insufficient_prospective_evidence'
+
+
+def test_incoherent_component_forecast_is_retained_and_flagged(archive):
+    r=receipt(archive)
+    v=r['projections'][0]['forecasts']['history_direct']
+    v['receptions']=7
+    v['receiving_fd']=.5*v['receptions']+.1*v['receiving_yards']+6*v['receiving_tds']
+    g=grade(r,[actual()])
+    assert g['incoherent_forecasts']['history_direct']==1
+    assert g['metrics']['history_direct']['n']==1
