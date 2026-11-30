@@ -336,3 +336,7 @@ See [source review and matched target shares](validation/nov30-free-source-expan
 ## November 30 broader NBA historical acquisition
 
 See [SportsDataverse season acquisition](validation/nov30-hoopr-history-expansion.md). Four public release fingerprints verified; direct container download blocked. Add bounded runner and strict schedule/box identity reconciliation with six consecutive earlier scheduled team games, separate DNP and missing outcomes, cross-season minutes/rate evaluation. Runner and four synthetic regressions pending. No new actuals or scoring claims; retain source candidate status and all RC1 priorities.
+
+## November 30 acquired season-scale NBA history and role transfer
+
+See [verified acquisition and executed role replay](validation/nov30-hoopr-role-transfer.md). 1,478 reconciled games, 32,216 played rows, 10,394 prior fit and 2,462 later replay observations. All eight predecessor workflows passed, full original ZIP and digests verified and preserved. Recency gain modest. Role subgroup 1,358/290: last-role persistence modest overall gain, worsens 66 switches; perfect-role diagnostic improves but uses target outcome, never pre-lock evidence. Three local tests pass, committed research module, CI pending. No live changes; prioritize confirmed official starters and future prospective measurement, retain all RC1 work.
