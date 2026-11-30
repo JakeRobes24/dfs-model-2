@@ -304,3 +304,7 @@ See [fixed prospective capture](validation/nov30-adaptive-minutes-prospective.md
 ## November 30 NFL receiving forward evaluation
 
 See [original-export receiving grader](validation/nov30-nfl-receiving-forward-grade.md). Exact frozen receipt and original exports now have a dedicated common-support receiving component/FD/TD Brier grader with separate coverage and provenance scopes, and weekly aggregation. Earlier 73/470 and 8/50 dry-run forecasts remain exploratory; no actual new outcomes or production promotion. Capture real original receipts and grade verified future outcomes; four weeks and 100 pairs trigger independent review only. Full regression pending. All existing priorities preserved.
+
+## November 30 NBA individual volatility and grading repair
+
+See [player-specific volatility replay](validation/nov30-nba-player-volatility.md). 224 train/240 holdout, executed Python and three focused research tests. Minutes interval score improves modestly, especially high-volatility coverage; production and total FD interval scores worsen. No live change. Archive includes 20 negative box-derived scores: corrected finite negative-score rejection in frozen-pool actuals grader with regression. Preserve distinct DNP/missing rules. Collect verified injury/role and fresh outcomes; retain original RC1 and all earlier priorities.
