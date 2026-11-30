@@ -296,3 +296,7 @@ See [executed opponent-rate replay](validation/nov30-nfl-opponent-rate-shadow.md
 ## November 30 adaptive NBA minutes and production rates
 
 See [historical adaptive window benchmark](validation/nov30-nba-adaptive-rate-shadow.md). 464 chronological matched observations; four local tests passed. Retain six-game production comparator and minutes-only rotation-proxy shadow: pooled FD MAE 9.0063→8.8274 but equal-date gain negligible; 93 shifted rows 8.6233→8.1616. No new live weights; collect complete prospective roles, injury information, minutes and production receipts. Preserve all NBA/NFL and RC1 priorities.
+
+## November 30 prospective adaptive NBA minutes integration
+
+See [fixed prospective capture](validation/nov30-adaptive-minutes-prospective.md). Existing capture/export/multi-slate path now freezes a six-game control and adaptive minutes challenger on validated eight-game history, keeping all reviewed scores unchanged. Declaration day exploratory; subsequent dates prospective. At least five dates and 100 common pairs before independent review, with explicit shifted-player evidence. No live policy change; actual upcoming capture and post-slate grading required. Retain original RC1 and prior research.
