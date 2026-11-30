@@ -53,7 +53,7 @@ def load(root, *, limits=None):
     by={(r.game_id,r.team,r.player_id):r for r in subset.itertuples()}
     return manifest,teams,totals,by,dict(schedule_games=len(games),unmatched_stat_rows=unmatched,team_totals=len(totals),matched_skill_rows=len(by))
 
-def make_pairs(teams,totals,by,minimum):
+def make_pairs(teams,totals,by,minimum, *, include_snap_history=False):
     if minimum not in (0,4):raise ValueError('Use broad (0) or restricted (4) prior support')
     exclusions=Counter();out=[]
     for (g,t,p),r in by.items():
@@ -71,7 +71,19 @@ def make_pairs(teams,totals,by,minimum):
             v=np.array([getattr(x,m) for x in hist]);y=np.array([getattr(x,yard) for x in hist]);s=np.array([x.offense_snaps for x in hist]);tm=np.array([x[m] for x in a]);ot=np.array([x[m] for x in b]);actual=getattr(r,m);actual_y=getattr(r,yard)
             if not all(np.isfinite(x).all() for x in (v,y,s,tm,ot,[actual,actual_y])) or (tm<=0).any() or (v>tm).any() or (v>s).any() or actual>r.offense_snaps:exclusions['invalid_component']+=1;continue
             if v.sum()<minimum:exclusions['low_prior_volume']+=1;continue
-            out.append(dict(season=r.season,week=r.week,game=g,team=t,id=p,position=r.position,metric=m,actual=float(actual),actual_yards=float(actual_y),baseline=float(v.mean()),share4=float(v.sum()/tm.sum()),share2=float(v[-2:].sum()/tm[-2:].sum()),team4=float(tm.mean()),opp4=float(ot.mean())))
+            row = dict(season=r.season,week=r.week,game=g,team=t,id=p,position=r.position,metric=m,actual=float(actual),actual_yards=float(actual_y),baseline=float(v.mean()),share4=float(v.sum()/tm.sum()),share2=float(v[-2:].sum()/tm[-2:].sum()),team4=float(tm.mean()),opp4=float(ot.mean()))
+            if include_snap_history:
+                shares = np.array([game.offense_pct for game in hist], dtype=float)
+                if not (np.isfinite(shares).all() and ((shares > 0) & (shares <= 1)).all()):
+                    exclusions['invalid_prior_snap_share'] += 1
+                    continue
+                old_share, recent_share = shares[:2].mean(), shares[2:].mean()
+                change = recent_share - old_share
+                persistent = (abs(change) >= .08 and
+                              ((shares[2:] > old_share).all() or (shares[2:] < old_share).all()))
+                row.update(snap4=float(shares.mean()), snap2=float(recent_share),
+                           persistent_snap_shift=bool(persistent))
+            out.append(row)
     return pd.DataFrame(out),dict(exclusions)
 
 def build(root,minimum=0, *, limits=None):

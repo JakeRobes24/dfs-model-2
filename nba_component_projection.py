@@ -170,7 +170,7 @@ def evaluate_history(records, *, train_before, cutoff):
     }
 
 
-def evaluate_contest(records, contest, *, day, strengths):
+def evaluate_contest(records, contest, *, day, strengths, project_window=None):
     """Apply the frozen model to reviewed minutes on matched archived contest rows."""
     groups, daily, _ = component_history_groups(records, day)
     names = defaultdict(set)
@@ -201,7 +201,11 @@ def evaluate_contest(records, contest, *, day, strengths):
                 or any(dates[r['day']] != 1 or not r['complete'] for r in prior)):
             excluded['insufficient_history'] += 1
             continue
-        prediction = forecast_components(_totals(prior), priors[day, pid], row['review_minutes'], strengths)
+        peers = priors[day, pid]
+        if project_window is None:
+            prediction = forecast_components(_totals(prior), peers, row['review_minutes'], strengths)
+        else:
+            prediction = project_window(prior, peers, row['review_minutes'], strengths)
         if prediction is None:
             excluded['insufficient_opportunities'] += 1
             continue
