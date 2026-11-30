@@ -332,3 +332,7 @@ See [executed retrospective replay](validation/nov30-nfl-injury-practice-status.
 ## November 30 free numerical source expansion
 
 See [source review and matched target shares](validation/nov30-free-source-expansion.md). Registry 51→55 (four candidate-only sources); Gameplan 10/10 selected Week 11 target counts and rounded shares agree with archived nflverse data, shared upstream not independent. hoopR candidate for larger NBA historical acquisition, SlateSims and NFL Data Warehouse advisory only. Existing StatRankings and HeatRadar limitations rechecked. No production changes; previous seven workflows passed, new CI pending. Preserve all prior RC1 and predictive requirements.
+
+## November 30 broader NBA historical acquisition
+
+See [SportsDataverse season acquisition](validation/nov30-hoopr-history-expansion.md). Four public release fingerprints verified; direct container download blocked. Add bounded runner and strict schedule/box identity reconciliation with six consecutive earlier scheduled team games, separate DNP and missing outcomes, cross-season minutes/rate evaluation. Runner and four synthetic regressions pending. No new actuals or scoring claims; retain source candidate status and all RC1 priorities.
