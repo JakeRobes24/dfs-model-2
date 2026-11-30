@@ -344,3 +344,7 @@ See [verified acquisition and executed role replay](validation/nov30-hoopr-role-
 ## November 30 season-scale NBA production components
 
 See [executed component replay](validation/nov30-nba-season-components.md). 4,515 reference/5,879 tuning/2,462 later evaluation. FD equal-date MAE 8.0472→7.9671 direct→7.9122 factorized; 21/28 dates improve. Points, rebounds, assists, steals, turnovers improve; shot proxy and blocks worsen. Reused current-season holdout, no prospective or live reviewed comparison. Exact archive and three local tests preserved; extracted guarded core and four tests committed, CI pending. All eight prior workflows passed; no live changes. Preserve RC1 and 55 sources.
+
+## November 30 season-scale NBA absence budget
+
+See [executed retrospective absence replay](validation/nov30-nba-season-absence.md). 923 training/139 later evaluation, both fitted fractions .25. Proportional minutes MAE 5.0313→4.9729, FD 8.5710→8.5103; under-25 subgroup improves, 25+ worsens. Explicit target DNP hindsight, not pre-lock injury evidence. No automatic boost. Full ZIP, three local tests and private numerical evidence preserved; new repository core CI pending. All eight predecessor workflows passed. Keep existing RC1 and 55-source registry, no live scoring changes.
