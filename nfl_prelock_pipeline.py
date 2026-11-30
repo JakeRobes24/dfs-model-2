@@ -9,6 +9,7 @@ from nfl_contest_import import import_nfl_contest, attach_nfl_projections
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
 from nfl_roster_evidence import reconcile_roster
+from nfl_candidate_receipt import build_nfl_candidate_receipt
 
 
 def _timestamp(value):
@@ -23,7 +24,10 @@ def _timestamp(value):
 
 def run_nfl_prelock_pipeline(contest_csv, projections, candidates, *,
                              contest_id, slate_date, source_version, cutoff_utc, official_status_evidence=None,
-                             game_day_roster_evidence=None, roster_status_by_id=None):
+                             game_day_roster_evidence=None, roster_status_by_id=None,
+                             receipt_capture_utc=None, receipt_lock_utc=None):
+    if (receipt_capture_utc is None) != (receipt_lock_utc is None):
+        raise ValueError('Receipt capture and lock timestamps are both required')
     contest = import_nfl_contest(contest_csv, expected_contest_id=contest_id)
     reconciled = attach_nfl_projections(contest, projections, slate_date=slate_date,
                                         source_version=source_version)
@@ -156,6 +160,19 @@ def run_nfl_prelock_pipeline(contest_csv, projections, candidates, *,
     report["rankings"] = compare_prelock_candidates(snapshot, candidates)
     report["ready"] = True
     report["certified"] = not unverified and not uncertain_status
+    if receipt_capture_utc is not None:
+        scores = {r["candidate_id"]: r["projected_fd"] for r in report["rankings"]}
+        entries = [dict(lineup=c["candidate_id"], slot=slot, id=pid,
+                        reported_total=scores[c["candidate_id"]], created_utc=c["created_utc"])
+                   for c in candidates for slot, pid in c["slots"].items()]
+        report["candidate_receipt"] = build_nfl_candidate_receipt(
+            contest_csv, projections, entries, contest_id=str(contest_id),
+            slate_date=slate_date, source_version=source_version, format_name="NFL_MAIN",
+            decision_cutoff=cutoff_utc, captured_at=receipt_capture_utc, lock_utc=receipt_lock_utc,
+            context=dict(status_evidence_mode=report["status_evidence_mode"],
+                         official_status_evidence=official_status_evidence,
+                         game_day_roster_evidence=game_day_roster_evidence,
+                         roster_status_by_id=roster_status_by_id))
     if not report["certified"]:
         report["certification_warning"] = (
             "Preliminary comparison only: projection provenance or player status "
