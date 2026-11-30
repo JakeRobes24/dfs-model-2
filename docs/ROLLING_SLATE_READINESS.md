@@ -348,3 +348,7 @@ See [executed component replay](validation/nov30-nba-season-components.md). 4,51
 ## November 30 season-scale NBA absence budget
 
 See [executed retrospective absence replay](validation/nov30-nba-season-absence.md). 923 training/139 later evaluation, both fitted fractions .25. Proportional minutes MAE 5.0313→4.9729, FD 8.5710→8.5103; under-25 subgroup improves, 25+ worsens. Explicit target DNP hindsight, not pre-lock injury evidence. No automatic boost. Full ZIP, three local tests and private numerical evidence preserved; new repository core CI pending. All eight predecessor workflows passed. Keep existing RC1 and 55-source registry, no live scoring changes.
+
+## November 30 NBA season-scale forecast uncertainty
+
+See [executed range calibration replay](validation/nov30-nba-season-uncertainty.md). 10,394 prior calibration and 2,462 later evaluation, fixed 80% ranges. Band FD interval score 36.4875→35.5274; coverage 81.09→80.07%; P90 loss essentially unchanged. Direct individual volatility scaling rejected on both minutes and FD proper interval scores. Conditional played and reused historical holdout; no new ceiling/availability or live policy claim. Four local tests and exact archive preserved; five core tests pending CI. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
