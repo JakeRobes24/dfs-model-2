@@ -58,7 +58,18 @@ def test_classic_full_pool_alternatives_and_team_composition():
     out=optimize_reviewed_nfl(c,d,**kw,number=2)
     assert out['status']=='complete'
     best=out['candidates'][0]
-    assert best['projected_fd']==134
+    pool=out['review']['accepted_players']
+    scores=[]
+    for group in combinations(pool,9):
+        positions=[r['positions'][0] for r in group]
+        teams=[r['team'] for r in group]
+        if (positions.count('QB')==positions.count('DEF')==1
+                and positions.count('RB')>=2 and positions.count('WR')>=3 and positions.count('TE')>=1
+                and len(set(teams))>=3 and max(teams.count(t) for t in set(teams))<=4
+                and sum(r['salary'] for r in group)<=60000):
+            scores.append(sum(r['projection_fd'] for r in group))
+    assert len(scores)==16
+    assert best['projected_fd']==max(scores)==136
     assert best['salary']==45000
     assert len(best['entries'])==9
     assert len(set(best['player_ids']))==9
