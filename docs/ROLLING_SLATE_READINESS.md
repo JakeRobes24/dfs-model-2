@@ -1,5 +1,13 @@
 # Rolling slate readiness and development priorities
 
+## November 30 confirmed role and touchdown calibration follow-up
+
+The [latest replay](validation/nov30-confirmed-roles-and-td-calibration.md) isolates changed starter roles and separates NFL touchdown model fitting, calibration and later-season testing. Confirmed-role history was too thin for a graded Nov. 27 contest comparison. The NFL adjustment brought little improvement in 2024 and selected the current probability mapping in 2026.
+
+- **NBA / development and slate operations:** preserve complete timed starters and scratch evidence by exact team and game. The executable role-switch challenger remains experimental. Seek prospective support and compare against reviewed minutes before changing a team allocation.
+- **NFL / development and slate operations:** the direct touchdown capture remains the active shadow workflow. Grade future main and single-game events at equivalent opportunity and receiving-score support with probability bands. Continue expanding timed route and workload coverage before inferring individual reassignment.
+- **Release and historical evidence:** retain the [RC1 acceptance matrix](RC1_ACCEPTANCE.md), organizer workstreams and November 29 recovery queue below. Capture the owner-authenticated hosted archive roundtrip and exact lock receipts when available. Current checkpoints are in [draft PR #12](https://github.com/JakeRobes24/dfs-model-2/pull/12) and the [private role and calibration receipt](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/research-evidence/2026-11-30/confirmed-role-and-td-calibration-validation.json). MLB stays deferred.
+
 ## November 30 organizer follow-up and team budgets
 
 The [organizer handoff](https://github.com/JakeRobes24/dfs-model-2-history/blob/9b8eb6bf0d6b985efd982cae01d0f1fcf9f1a27a/project-control/2026-11-30-organizer-audit-handoff.md) supplements the current index. The [team-budget replay](validation/nov30-team-rotation-budgets.md) adds an explicit unassigned bucket and chronological recency fit to prior team-share and regulation-minute research. The NBA historical candidate beat the simple averages but trailed the reviewed Nov. 29 minutes. NFL gains were small and regular-player transfer was mixed. Keep both as shadow candidates. Development owns the next independent prospective test on timed rotation and absence information.
