@@ -88,7 +88,8 @@ def capture_pool(pool, audit, schedule, slate, captured_at, input_hashes, *, mar
     from nba_shadow_research import freeze_component_rate
     from nba_pooled_history_shadow import freeze_pooled_history
     from nba_adaptive_window_capture import freeze_adaptive_minutes
-    return freeze_adaptive_minutes(freeze_pooled_history(freeze_component_rate(freeze_history_windows(freeze_consensus_history(archived)))))
+    from nba_season_component_capture import freeze_season_components
+    return freeze_season_components(freeze_adaptive_minutes(freeze_pooled_history(freeze_component_rate(freeze_history_windows(freeze_consensus_history(archived))))))
 
 
 def build_replay_rows(pool, results, slate):
@@ -137,7 +138,8 @@ def build_replay_rows(pool, results, slate):
     readiness_fields = {'history_eight_attached','history_eight_age_days','history_eight_usable',
                         'history_eight_recent_usable','history_four_attached','history_four_age_days',
                         'history_pooled_usable'}
-    optional_fields = set(ADAPTIVE_MINUTES_FIELDS) | readiness_fields | set(POOLED_HISTORY_FIELDS) | set(COMPONENT_CAPTURE_FIELDS) | set(REFERENCE_ARCHIVE_FIELDS) | set(HISTORY_WINDOW_FIELDS) | set(CONSENSUS_HISTORY_FIELDS) | set(LARGE_MINUTES_CAPTURE_FIELDS) | set(OWNERSHIP_FIELDS) | set(METHOD_COLUMNS) | set(FEATURES) | set(OPPORTUNITY_FEATURES) | set(COMBINED_FIELDS) | set(COMPONENT_FIELDS) | {'daily_box_'+k for k in COMPONENT_STATS} | {
+    from nba_season_component_capture import FROZEN_FIELDS as SEASON_COMPONENT_FIELDS
+    optional_fields = set(SEASON_COMPONENT_FIELDS) | set(ADAPTIVE_MINUTES_FIELDS) | readiness_fields | set(POOLED_HISTORY_FIELDS) | set(COMPONENT_CAPTURE_FIELDS) | set(REFERENCE_ARCHIVE_FIELDS) | set(HISTORY_WINDOW_FIELDS) | set(CONSENSUS_HISTORY_FIELDS) | set(LARGE_MINUTES_CAPTURE_FIELDS) | set(OWNERSHIP_FIELDS) | set(METHOD_COLUMNS) | set(FEATURES) | set(OPPORTUNITY_FEATURES) | set(COMBINED_FIELDS) | set(COMPONENT_FIELDS) | {'daily_box_'+k for k in COMPONENT_STATS} | {
         'replay_player_props_json', 'projection_sources_json', 'projection_scored_at_utc', 'injury_flag',
         'propsims_distribution_json', 'matchwiz_reference_json', 'replay_source_acquisition_json',
     }

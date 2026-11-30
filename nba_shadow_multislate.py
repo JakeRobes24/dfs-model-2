@@ -15,6 +15,8 @@ from nba_window_shadow import compare_frozen_history_windows, POLICIES as HISTOR
 
 from nba_adaptive_window_capture import compare_frozen_adaptive_minutes, FROZEN_FIELDS as ADAPTIVE_FIELDS, POLICIES as ADAPTIVE_POLICIES, DECLARED as ADAPTIVE_DECLARED
 
+from nba_season_component_capture import compare_frozen_season_components, FROZEN_FIELDS as SEASON_FIELDS, POLICIES as SEASON_POLICIES, DECLARED as SEASON_DECLARED
+
 # The fixed policy was introduced on this date; earlier replays are exploratory.
 POLICY_DECLARED = date(2026, 11, 24)
 MIN_DATES = 5
@@ -82,6 +84,8 @@ def compare_across_slates(replays):
             report = pd.concat([report, compare_frozen_pooled_history(frame)], ignore_index=True)
         if set(ADAPTIVE_FIELDS) <= set(frame):
             report = pd.concat([report, compare_frozen_adaptive_minutes(frame)], ignore_index=True)
+        if set(SEASON_FIELDS) <= set(frame):
+            report = pd.concat([report, compare_frozen_season_components(frame)], ignore_index=True)
         report['Date'] = day.isoformat()
         report['Period'] = 'Prospective' if day > POLICY_DECLARED else 'Exploratory'
         if day <= date(2026,11,25):
@@ -95,6 +99,8 @@ def compare_across_slates(replays):
             report.loc[report.Policy.isin(POOLED_POLICIES),'Period'] = 'Exploratory'
         if day <= ADAPTIVE_DECLARED:
             report.loc[report.Policy.isin(ADAPTIVE_POLICIES),'Period'] = 'Exploratory'
+        if day <= SEASON_DECLARED:
+            report.loc[report.Policy.isin(SEASON_POLICIES),'Period'] = 'Exploratory'
         reports.append(report)
     daily = pd.concat(reports, ignore_index=True)
     for col in ['Eligible played with baseline', 'DAILY MAE', 'Reviewed MAE', 'Shadow MAE',

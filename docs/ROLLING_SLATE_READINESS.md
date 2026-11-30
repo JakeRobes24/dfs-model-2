@@ -372,3 +372,7 @@ See [executed passing component replay](validation/nov30-nfl-qb-coherent.md). 16
 ## November 30 NFL rushing workload-band efficiency
 
 See [executed rushing comparison](validation/nov30-nfl-rushing-workload-band.md). 241 reference/491 tuning/291 later played RB observations. Equal-week yardage MAE 24.6332→24.4055 pooled→24.4449 workload-band, same volume. No incremental aggregate gain over pooled, retain simpler shadow comparator. Three local tests and 873 test forecasts archived; extracted core regression pending. All eight predecessor workflows passed. Reused historical holdout, no live change. Preserve RC1 and 55 sources.
+
+## November 30 season component forward capture
+
+See [forward component capture](validation/nov30-season-component-forward-capture.md). Verified original archived reference and summary hashes; fixed pooled reference, six most recent of eight validated observed boxes, identical reviewed minutes. New transfer variant (not identical original position-conditioned replay). Freeze three challengers in existing pretip packet, export and grade on common verified played support against DAILY/reviewed; declaration day exploratory, later five-date/100-pair review gate. Three synthetic integration tests added, CI pending. All eight predecessor workflows passed. No actual capture or live scoring change; preserve RC1 and 55 sources.
