@@ -328,3 +328,7 @@ See [executed shot volume replay](validation/nov30-nba-team-shot-budget.md). 26 
 ## November 30 NFL practice and injury report workload
 
 See [executed retrospective replay](validation/nov30-nfl-injury-practice-status.md). Both archived injury seasons lack report timestamps. Four-prior-positive-snap support: 2026 Questionable 45 positive/16 missing, missing stays unknown. Conditional snap-share MAE .144459→.135577 on 45 played rows, 91 prior fits; limited practice is only supported separate group. No live availability probability or workload change. Three archive tests passed; guarded reviewer and separate regression committed. Prior seven CI workflows passed. Preserve all RC1 and research priorities; obtain independent pregame evidence.
+
+## November 30 free numerical source expansion
+
+See [source review and matched target shares](validation/nov30-free-source-expansion.md). Registry 51→55 (four candidate-only sources); Gameplan 10/10 selected Week 11 target counts and rounded shares agree with archived nflverse data, shared upstream not independent. hoopR candidate for larger NBA historical acquisition, SlateSims and NFL Data Warehouse advisory only. Existing StatRankings and HeatRadar limitations rechecked. No production changes; previous seven workflows passed, new CI pending. Preserve all prior RC1 and predictive requirements.

@@ -454,13 +454,13 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     from slate_research import POINT_SOURCE_GROUPS
     from research_source_registry import NBA_FORECAST_PROVIDERS
     inventory = source_inventory().set_index('Source')
-    assert len(inventory) == len(SOURCES) == 51
+    assert len(inventory) == len(SOURCES) == 55
     assert inventory.index.is_unique
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
         'Integrated advisory reference': 7,
         'Manual or historical research': 15,
-        'Candidate / further verification': 21,
+        'Candidate / further verification': 25,
     }
     accepted = set(inventory.index[inventory['NBA eligible point family']])
     assert accepted == {NBA_FORECAST_PROVIDERS[k] for k in POINT_SOURCE_GROUPS.values()}
@@ -496,3 +496,20 @@ def test_new_nba_depth_sources_do_not_vote_or_imply_complete_fd_rates():
         assert not inventory.loc[name,'NBA eligible automatic minutes provider']
     assert 'DraftKings scoring' in nba.loc['TipoffLab','Research purpose']
     assert 'turnovers not exposed' in nba.loc['Statz','Research purpose']
+
+
+def test_new_nov30_sources_are_candidates_without_automatic_votes():
+    from research_source_registry import source_inventory, research_checklist
+    inv=source_inventory().set_index('Source')
+    names=('Fantasy Football Gameplan','hoopR / SportsDataverse','SlateSims','NFL Data Warehouse')
+    for name in names:
+        r=inv.loc[name]
+        assert r['Highest established use']=='Candidate / further verification'
+        assert not r['NBA eligible point family']
+        assert not r['NBA eligible automatic minutes provider']
+        assert not r['NFL automatic point consensus']
+    nfl=research_checklist('NFL').set_index('Source')
+    assert 'Shared nflverse/FTN lineage' in nfl.loc[names[0],'Research purpose']
+    assert 'not charted routes' in nfl.loc[names[2],'Research purpose']
+    assert names[1] in research_checklist('NBA').Source.tolist()
+    assert names[1] not in nfl.index
