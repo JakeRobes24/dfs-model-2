@@ -388,3 +388,7 @@ See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.m
 ## November 30 NFL pass/rush coverage diagnosis
 
 [Coverage decomposition](validation/nov30-nfl-pass-rush-coverage.md): 63 DAILY-stage exclusions across two original contests; exact issue combinations and salary-only research cohort now separately tracked with original hashes and whole-pool accounting. No live relaxation; prior eight workflows passed, new tests pending. Preserve RC1 and 55 sources.
+
+## November 30 immutable NFL receipt input packet
+
+[Packet utility](validation/nov30-nfl-pass-rush-packet.md) preserves original exports, crosswalk, receipt and exact hashed historical files plus code version; grade from the frozen bytes, not refreshed data. Three tests added, CI pending; no claim of actual new timed receipt or repackaging earlier evidence. Keep private; no scoring or production change.
