@@ -368,3 +368,7 @@ See [executed red-zone budget replay](validation/nov30-nfl-redzone-budget.md). 7
 ## November 30 QB passing opportunity and efficiency
 
 See [executed passing component replay](validation/nov30-nfl-qb-coherent.md). 160 training, 121 later 2025, 145 2026 test rows. Equal-week yardage MAE 60.9136→58.0327 volume-only→56.6594 direct pooling→56.8380 factorized; completion MAE 4.7555→4.3846. Prefer simpler direct rate; no new live adjustment or independently prospective claim. Five local tests and 580 forecasts archived; extracted core CI pending. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
+
+## November 30 NFL rushing workload-band efficiency
+
+See [executed rushing comparison](validation/nov30-nfl-rushing-workload-band.md). 241 reference/491 tuning/291 later played RB observations. Equal-week yardage MAE 24.6332→24.4055 pooled→24.4449 workload-band, same volume. No incremental aggregate gain over pooled, retain simpler shadow comparator. Three local tests and 873 test forecasts archived; extracted core regression pending. All eight predecessor workflows passed. Reused historical holdout, no live change. Preserve RC1 and 55 sources.
