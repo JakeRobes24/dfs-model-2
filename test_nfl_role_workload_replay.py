@@ -20,10 +20,10 @@ def test_history_uses_two_recent_prior_games_and_ignores_target_snap_share():
     teams, totals, observations = {}, {}, {}
     for week, snap_share in enumerate((.30, .40, .44, .62, .12), 1):
         for team in ('A', 'B'):
-            game = f'{team}-{week}'
+            game = f'G-{week}'
             teams[2025, team, week] = (game, 'B' if team == 'A' else 'A')
             totals[game, team] = {'carries': 25, 'targets': 33}
-        observations[f'A-{week}', 'A', 'one'] = SimpleNamespace(
+        observations[f'G-{week}', 'A', 'one'] = SimpleNamespace(
             season=2025, week=week, opponent_team='B', position='RB', offense_snaps=20,
             offense_pct=snap_share, carries=5, targets=4, rushing_yards=20, receiving_yards=12,
         )
@@ -31,7 +31,7 @@ def test_history_uses_two_recent_prior_games_and_ignores_target_snap_share():
     assert len(result) == 2
     assert result.snap2.tolist() == pytest.approx([.53, .53])
     assert all(result.persistent_snap_shift)
-    observations['A-5', 'A', 'one'].offense_pct = .92
+    observations['G-5', 'A', 'one'].offense_pct = .92
     changed, _ = make_pairs(teams, totals, observations, 0, include_snap_history=True)
     pd.testing.assert_frame_equal(result, changed)
 

@@ -143,7 +143,7 @@ def _valid_past(row, position):
             and (row.receptions > 0 or row.receiving_yards == 0))
 
 
-def _contest_history(contest, teams, observations, *, season, week):
+def _contest_history(contest, teams, observations, *, season, week, identity_label='week12_roster_exact'):
     earlier = {}
     by_player = {}
     for (_, _, pid), row in observations.items():
@@ -158,7 +158,7 @@ def _contest_history(contest, teams, observations, *, season, week):
         if position not in POS:
             excluded['unsupported_position'] += 1
             continue
-        if row['identity_match'] != 'week12_roster_exact' or not isinstance(pid, str):
+        if row['identity_match'] != identity_label or not isinstance(pid, str):
             excluded['unverified_player_identity'] += 1
             continue
         if not row['daily_exact_total_match']:
