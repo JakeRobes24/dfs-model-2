@@ -384,3 +384,7 @@ See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.m
 ## November 30 NFL forward grade support correction
 
 [Zero-workload audit](validation/nov30-nfl-pass-rush-zero-workload.md): accept explicit zero attempts/carries for verified played outcomes, no missing-to-zero; require finite positive integer offensive snaps. Added regression. All eight predecessor workflows passed. Private original-export dry run submitted; results pending. No live changes.
+
+## November 30 NFL pass/rush coverage diagnosis
+
+[Coverage decomposition](validation/nov30-nfl-pass-rush-coverage.md): 63 DAILY-stage exclusions across two original contests; exact issue combinations and salary-only research cohort now separately tracked with original hashes and whole-pool accounting. No live relaxation; prior eight workflows passed, new tests pending. Preserve RC1 and 55 sources.
