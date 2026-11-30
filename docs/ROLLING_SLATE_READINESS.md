@@ -292,3 +292,7 @@ See [receiving and workload shadow](validation/nov30-nfl-receiving-workload-shad
 ## November 30 NFL opponent-adjusted rate research
 
 See [executed opponent-rate replay](validation/nov30-nfl-opponent-rate-shadow.md). Verified eight raw source-file hashes; 1,226 paired observations and two local tests. Positional rate shrinkage reduces QB/RB yardage MAE versus raw rates. Blanket opponent correction worsens QB yardage MAE and RB fitted weight zero; retain experimental shrinkage comparator, no new live weight. Continue prospective injury, volume, verified defensive context and full scoring; preserve all previous roadmap and RC1 priorities.
+
+## November 30 adaptive NBA minutes and production rates
+
+See [historical adaptive window benchmark](validation/nov30-nba-adaptive-rate-shadow.md). 464 chronological matched observations; four local tests passed. Retain six-game production comparator and minutes-only rotation-proxy shadow: pooled FD MAE 9.0063→8.8274 but equal-date gain negligible; 93 shifted rows 8.6233→8.1616. No new live weights; collect complete prospective roles, injury information, minutes and production receipts. Preserve all NBA/NFL and RC1 priorities.
