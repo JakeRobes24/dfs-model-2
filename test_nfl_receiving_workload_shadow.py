@@ -9,9 +9,7 @@ def test_zero_shrink_coherent_equals_direct():
 
 def seasons():
     return {str(y):[dict(id=f"00-{i:07}",position="WR",team="NYG",traded=False,t=50,r=30,
-                        y=300+i,w=12) for i in range(25)] for y in range(2023,2027)} | {
-        str(y):[dict(id=f"00-{i:07}",position="RB",team="NYG",traded=False,t=50,r=30,
-                    y=300+i,w=12) for i in range(25)] for y in []}
+                        y=300+i,a=450,w=12) for i in range(25)] for y in range(2023,2027)}
 
 
 def test_receiving_fit_independent_of_holdout():
