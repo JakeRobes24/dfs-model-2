@@ -364,3 +364,7 @@ See [executed event probability replay](validation/nov30-nfl-td-probability.md).
 ## November 30 NFL red-zone target allocation
 
 See [executed red-zone budget replay](validation/nov30-nfl-redzone-budget.md). 785 reconciled team records; 984 training and 539 later evaluation rows. Equal-week target MAE .646512→.643611, 5/7 weeks improve, TE worsens slightly. Conditional played and reused historical dates, incomplete team coverage, no touchdown or live scoring claim. Three local tests passed; extracted core and new regression pending. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
+
+## November 30 QB passing opportunity and efficiency
+
+See [executed passing component replay](validation/nov30-nfl-qb-coherent.md). 160 training, 121 later 2025, 145 2026 test rows. Equal-week yardage MAE 60.9136→58.0327 volume-only→56.6594 direct pooling→56.8380 factorized; completion MAE 4.7555→4.3846. Prefer simpler direct rate; no new live adjustment or independently prospective claim. Five local tests and 580 forecasts archived; extracted core CI pending. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
