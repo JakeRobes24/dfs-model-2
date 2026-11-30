@@ -360,3 +360,7 @@ See [executed joint replay](validation/nov30-nba-season-joint.md). 4,515 margina
 ## November 30 NFL passing/rushing event probabilities
 
 See [executed event probability replay](validation/nov30-nfl-td-probability.md). QB 145 and RB 307 held-out rows; pooled Poisson event Brier improves QB TD .16501→.15103, INT .29989→.25881, RB TD .20694→.18682; RB count MAE slightly worse. Extra dispersion fails held-out improvement, retain simple shadow challenger only. Six local tests and 2,985 forecasts archived. All eight predecessor workflows passed, new core CI pending. Reused conditional-played support, no prospective or live improvement claim. Preserve RC1 and 55 sources.
+
+## November 30 NFL red-zone target allocation
+
+See [executed red-zone budget replay](validation/nov30-nfl-redzone-budget.md). 785 reconciled team records; 984 training and 539 later evaluation rows. Equal-week target MAE .646512→.643611, 5/7 weeks improve, TE worsens slightly. Conditional played and reused historical dates, incomplete team coverage, no touchdown or live scoring claim. Three local tests passed; extracted core and new regression pending. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
