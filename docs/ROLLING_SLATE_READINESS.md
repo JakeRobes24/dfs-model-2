@@ -340,3 +340,7 @@ See [SportsDataverse season acquisition](validation/nov30-hoopr-history-expansio
 ## November 30 acquired season-scale NBA history and role transfer
 
 See [verified acquisition and executed role replay](validation/nov30-hoopr-role-transfer.md). 1,478 reconciled games, 32,216 played rows, 10,394 prior fit and 2,462 later replay observations. All eight predecessor workflows passed, full original ZIP and digests verified and preserved. Recency gain modest. Role subgroup 1,358/290: last-role persistence modest overall gain, worsens 66 switches; perfect-role diagnostic improves but uses target outcome, never pre-lock evidence. Three local tests pass, committed research module, CI pending. No live changes; prioritize confirmed official starters and future prospective measurement, retain all RC1 work.
+
+## November 30 season-scale NBA production components
+
+See [executed component replay](validation/nov30-nba-season-components.md). 4,515 reference/5,879 tuning/2,462 later evaluation. FD equal-date MAE 8.0472→7.9671 direct→7.9122 factorized; 21/28 dates improve. Points, rebounds, assists, steals, turnovers improve; shot proxy and blocks worsen. Reused current-season holdout, no prospective or live reviewed comparison. Exact archive and three local tests preserved; extracted guarded core and four tests committed, CI pending. All eight prior workflows passed; no live changes. Preserve RC1 and 55 sources.
