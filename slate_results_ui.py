@@ -242,6 +242,11 @@ def render_post_slate():
             st.dataframe(errors.round(2), hide_index=True)
             from nba_shadow_research import compare_shadow_forecasts
             if len(finals) == len(games):
+                from nba_confirmed_role_shadow import compare_frozen_role_shadow
+                role_review = compare_frozen_role_shadow(replay)
+                if not role_review.empty:
+                    st.caption('Confirmed role experiment. Each comparison uses the same verified players who changed roles.')
+                    st.dataframe(role_review.round(2), hide_index=True)
                 shadow = compare_shadow_forecasts(replay)
                 if not shadow.empty:
                     st.caption('Exploratory fixed policies, compared on identical supported played-player rows. No scoring weights are changed. Coverage differs between policies; single-slate results do not validate a policy.')

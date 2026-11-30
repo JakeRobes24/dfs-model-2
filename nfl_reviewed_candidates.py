@@ -5,17 +5,20 @@ from nfl_daily_audit import audit_nfl_daily, team, game
 from nfl_projection_review import stamp, nonempty, review_nfl_projections
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
+from nfl_roster_evidence import reconcile_roster
 from nfl_workload_scenarios import compare_mvp_assignments
 
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
-                         cutoff_utc,daily_capture,evidence,candidates,salary_cap,review_only=False):
+                         cutoff_utc,daily_capture,evidence,candidates,salary_cap,review_only=False,
+                         game_day_roster_evidence=None):
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
     Header-labeled DAILY scores stay unchanged. Missing scores require two
     reviewed independent families; unresolved source conflicts block ranking.
     This is a research-only comparison, not an official availability check,
-    contest-rule certification, optimizer or live release.
+    contest-rule certification, optimizer or live release. Supplied game-day
+    evidence enables strict roster review before any ranking.
     """
     date.fromisoformat(slate_date)
     cutoff=stamp(cutoff_utc)
@@ -33,13 +36,29 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         raise ValueError("DAILY capture stale or post-cutoff")
     review=review_nfl_projections(audit,evidence,cutoff_utc=cutoff_utc,slate_date=slate_date)
     by_id={r["player_id"]:r for r in review["rows"]}
+    roster_review = None
+    roster_decisions = {}
+    if game_day_roster_evidence is not None:
+        if (not isinstance(game_day_roster_evidence, list)
+                or any(not isinstance(row, dict) for row in game_day_roster_evidence)):
+            raise ValueError("Game-day roster evidence must be a list of records")
+        roster_review = reconcile_roster([
+            dict(player_id=p["player_id"], team=p["team"], game=p["game"], contest_status=p["status"])
+            for p in audit["players"]
+        ], game_day_roster_evidence, cutoff_utc=cutoff_utc)
+        roster_decisions = {r["player_id"]:r["decision"] for r in roster_review["rows"]}
     accepted=[]
     unresolved=[]
     excluded=[]
     for p in audit["players"]:
         pid=p["player_id"]
-        if p["status"]=="out":
+        decision = roster_decisions.get(pid)
+        if decision == "confirmed_inactive" or (p["status"] == "out"
+                and decision in (None, "contest_out_unverified")):
             excluded.append(pid)
+            continue
+        if decision is not None and decision != "confirmed_active":
+            unresolved.append({"player_id": pid, "player": p["player"], "reason": decision})
             continue
         r=by_id[pid]
         # A numeric score does not resolve conflicting contest/export identity
@@ -74,11 +93,13 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     report={"contest_id":str(contest_id),"slate_date":slate_date,"cutoff_utc":cutoff_utc,
             "contest_sha256":audit["contest_sha256"],"daily_sha256":audit["daily_sha256"],
             "daily_capture":daily_capture,"source_review":review,"salary_cap":salary_cap,
-            "eligible_players":audit["eligible_players"],"accepted_players":accepted,
+            "eligible_players":len(audit["players"])-len(excluded),
+            "contest_export_eligible_players":audit["eligible_players"],"roster_review":roster_review,
+            "accepted_players":accepted,
             "excluded_out_ids":excluded,"unresolved":unresolved,"rankings":[],
             "ready":False,"certified":False,
             "warning":"Experimental fixed-roster comparison only. No official status certification, full contest-rule certification or live recommendation."}
-    if unresolved or not accepted or len(accepted)!=audit["eligible_players"]:
+    if unresolved or not accepted or len(accepted)!=report["eligible_players"]:
         return report
     if review_only:
         if candidates:
@@ -111,7 +132,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         snapshot=build_nfl_snapshot(accepted,contest_id=str(contest_id),slate_date=slate_date,
                                     source_version="experimental-reviewed",cutoff_utc=cutoff_utc,
                                     salary_cap=salary_cap,
-                                    expected_player_ids=[p["player_id"] for p in audit["players"] if p["status"]!="out"])
+                                    expected_player_ids=[p["player_id"] for p in accepted])
         report["rankings"]=compare_prelock_candidates(snapshot,candidates)
     report["ready"]=True
     return report

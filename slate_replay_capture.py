@@ -89,7 +89,12 @@ def capture_pool(pool, audit, schedule, slate, captured_at, input_hashes, *, mar
     from nba_pooled_history_shadow import freeze_pooled_history
     from nba_adaptive_window_capture import freeze_adaptive_minutes
     from nba_season_component_capture import freeze_season_components
-    return freeze_season_components(freeze_adaptive_minutes(freeze_pooled_history(freeze_component_rate(freeze_history_windows(freeze_consensus_history(archived))))))
+    from nba_confirmed_role_shadow import freeze_role_shadow
+    for freeze in (freeze_consensus_history, freeze_history_windows, freeze_component_rate,
+                   freeze_pooled_history, freeze_adaptive_minutes, freeze_season_components,
+                   freeze_role_shadow):
+        archived = freeze(archived)
+    return archived
 
 
 def build_replay_rows(pool, results, slate):
@@ -139,9 +144,11 @@ def build_replay_rows(pool, results, slate):
                         'history_eight_recent_usable','history_four_attached','history_four_age_days',
                         'history_pooled_usable'}
     from nba_season_component_capture import FROZEN_FIELDS as SEASON_COMPONENT_FIELDS
-    optional_fields = set(SEASON_COMPONENT_FIELDS) | set(ADAPTIVE_MINUTES_FIELDS) | readiness_fields | set(POOLED_HISTORY_FIELDS) | set(COMPONENT_CAPTURE_FIELDS) | set(REFERENCE_ARCHIVE_FIELDS) | set(HISTORY_WINDOW_FIELDS) | set(CONSENSUS_HISTORY_FIELDS) | set(LARGE_MINUTES_CAPTURE_FIELDS) | set(OWNERSHIP_FIELDS) | set(METHOD_COLUMNS) | set(FEATURES) | set(OPPORTUNITY_FEATURES) | set(COMBINED_FIELDS) | set(COMPONENT_FIELDS) | {'daily_box_'+k for k in COMPONENT_STATS} | {
+    from nba_confirmed_role_shadow import FROZEN_FIELDS as CONFIRMED_ROLE_FIELDS
+    optional_fields = set(CONFIRMED_ROLE_FIELDS) | set(SEASON_COMPONENT_FIELDS) | set(ADAPTIVE_MINUTES_FIELDS) | readiness_fields | set(POOLED_HISTORY_FIELDS) | set(COMPONENT_CAPTURE_FIELDS) | set(REFERENCE_ARCHIVE_FIELDS) | set(HISTORY_WINDOW_FIELDS) | set(CONSENSUS_HISTORY_FIELDS) | set(LARGE_MINUTES_CAPTURE_FIELDS) | set(OWNERSHIP_FIELDS) | set(METHOD_COLUMNS) | set(FEATURES) | set(OPPORTUNITY_FEATURES) | set(COMBINED_FIELDS) | set(COMPONENT_FIELDS) | {'daily_box_'+k for k in COMPONENT_STATS} | {
         'replay_player_props_json', 'projection_sources_json', 'projection_scored_at_utc', 'injury_flag',
         'propsims_distribution_json', 'matchwiz_reference_json', 'replay_source_acquisition_json',
+        'replay_optimizer_execution_json',
     }
     rows = pool[sorted(projection_fields | replay_fields | (optional_fields & set(pool)))].copy()
     rows['eligible'] = rows.eligible.astype(str).str.lower().eq('true')

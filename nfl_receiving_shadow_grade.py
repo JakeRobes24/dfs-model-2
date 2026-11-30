@@ -1,7 +1,7 @@
 """Grade exact frozen NFL receiving receipts on identical verified outcomes.
 
 A matching hash establishes byte identity, not independent timestamp authenticity.
-No full-score forecast, injury prediction, policy fitting, or automatic promotion.
+An optional full-score sensitivity holds all nonreceiving terms and bonuses fixed.
 """
 import argparse
 from collections import Counter
@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 from statistics import mean
 
+from game_cluster_validation import review_game_clusters
+from nfl_boxscore_reconciliation import compare_outcome
 from nfl_daily_audit import audit_nfl_daily, game, team, raw_bytes
 from nfl_receiving_shadow_capture import _stamp, METHOD_PREFIXES
 
@@ -62,12 +64,60 @@ def _close(x,y):
     return _num(x) and _num(y) and isclose(x,y,rel_tol=1e-9,abs_tol=1e-8)
 
 
+def _full_outcome(actual, receiving):
+    evidence = actual.get('full_scoring')
+    if evidence is None:
+        return None, 'missing'
+    if not isinstance(evidence, dict):
+        return None, 'invalid'
+    box = evidence.get('box_stats')
+    operator = evidence.get('operator_points')
+    if (not _num(operator) or not _required_text(evidence.get('operator_source'))
+            or evidence.get('operator_verified') is not True):
+        operator = None
+    if box is None:
+        return (operator, 'operator_observed') if operator is not None else (None, 'unverified')
+    if not isinstance(box, dict) or not _required_text(evidence.get('box_source')):
+        return None, 'invalid'
+    keys = ('receptions', 'rec_yards', 'rec_td')
+    if any(box.get(k) != receiving[r] for k,r in zip(keys,FIELDS)):
+        return None, 'conflict'
+    try:
+        result = compare_outcome(stats=box, screenshot_fd=operator)
+    except ValueError:
+        return None, 'invalid'
+    if result['conflict']:
+        return None, 'conflict'
+    return float(result['review_fd']), result['provenance']
+
+
+def _full_sensitivity(pairs):
+    """Compare the same players by replacing just DAILY's receiving subtotal."""
+    counts = Counter(p['actual']['full_fd_provenance'] for p in pairs)
+    matched = [p for p in pairs if p['actual']['full_fd'] is not None]
+    def metrics(sample):
+        return {method: review_game_clusters([
+            dict(id=p['id'], game=p['game'], actual=p['actual']['full_fd'], baseline=p['daily_fd'],
+                 adjusted=p['daily_fd'] + p['forecasts'][method]['receiving_fd']
+                 - p['forecasts']['daily']['receiving_fd'])
+            for p in sample]) for method in METHOD_PREFIXES}
+
+    return dict(
+        scoring_scope='Only the nonbonus receiving subtotal is replaced. Original DAILY bonuses and other scoring terms remain fixed.',
+        outcome_coverage=dict(counts),
+        metrics=metrics(matched),
+        positive_daily_metrics=metrics([p for p in matched if p['daily_fd'] > 0]),
+    )
+
+
 def grade_receiving(receipt_raw, contest_raw, daily_raw, actuals, *, evidence=None):
     """Require original exports, exact receipt IDs, final sourced outcomes.
 
     Optional independent receipt evidence is a dict with receipt_sha256,
     observed_at, source, record_id and provenance_verified=True. The caller
     must actually verify it. Missing evidence remains recovered/exploratory.
+    Actual rows may also include full_scoring with independently verified
+    operator points and/or a source-labeled complete integer scoring box.
     """
     raw=raw_bytes(receipt_raw)
     receipt=json.loads(raw)
@@ -171,15 +221,17 @@ def grade_receiving(receipt_raw, contest_raw, daily_raw, actuals, *, evidence=No
         if a['targets']>a['offense_snaps']:
             counts['missing_or_invalid_components']+=1
             continue
+        full_fd, full_provenance = _full_outcome(a, c)
         counts['paired']+=1
         pairs.append(dict(id=pid,gsis_id=a['gsis_id'],game=r['game'],position=r['position'],
-                          actual={**c,'targets':a['targets'],'receiving_fd':_fd(c)},
-                          daily_targets=r['daily_targets'],forecasts=forecasts))
+                          actual={**c,'targets':a['targets'],'receiving_fd':_fd(c),
+                                  'full_fd':full_fd,'full_fd_provenance':full_provenance},
+                          daily_fd=r['daily_fd'],daily_targets=r['daily_targets'],forecasts=forecasts))
     return dict(schema='nfl-receiving-grade-v1',scope=scope,certified=False,contest_id=cid,
                 season=season,week=week,single_game=receipt['single_game'],policy_sha256=hashes['policy'],
                 receipt_sha256=digest,contest_players=len(pool),frozen_supported=len(predictions),
                 outcome_coverage=dict(counts),incoherent_forecasts={m:incoherent[m] for m in METHODS},
-                metrics=_metrics(pairs),pairs=pairs)
+                metrics=_metrics(pairs),full_fd_sensitivity=_full_sensitivity(pairs),pairs=pairs)
 
 
 def _metrics(pairs):

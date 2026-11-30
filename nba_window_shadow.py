@@ -63,7 +63,8 @@ def attach_window_inputs(pool, rotations, slate):
         if any(dc[r['game_date']]!=1 for r in latest):
             encoded.append('[]')
             continue
-        fields=sorted(FIELDS|{'nba_id','team','player','game','game_date','source','minutes'})
+        fields=sorted(FIELDS|{'nba_id','team','player','game','game_date','source','minutes',
+                              'started','historical_role_source'})
         entries=[{k:r.get(k) for k in fields} for r in latest]
         try:
             encoded.append(json.dumps(entries,allow_nan=False,separators=(',',':')))

@@ -454,13 +454,13 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     from slate_research import POINT_SOURCE_GROUPS
     from research_source_registry import NBA_FORECAST_PROVIDERS
     inventory = source_inventory().set_index('Source')
-    assert len(inventory) == len(SOURCES) == 55
+    assert len(inventory) == len(SOURCES) == 56
     assert inventory.index.is_unique
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
         'Integrated advisory reference': 7,
         'Manual or historical research': 15,
-        'Candidate / further verification': 25,
+        'Candidate / further verification': 26,
     }
     accepted = set(inventory.index[inventory['NBA eligible point family']])
     assert accepted == {NBA_FORECAST_PROVIDERS[k] for k in POINT_SOURCE_GROUPS.values()}
@@ -468,7 +468,7 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
         'RotoWire', 'NBA House', 'PropSims', 'RotoGrinders'}
     assert not inventory['NFL automatic point consensus'].any()
     assert 'conditional verified' in inventory.loc['LineupExperts','Model contribution']
-    for name in ('Vektor Labs', 'Parlae', 'Volt Fantasy', 'Malter Analytics', 'Dimers', 'Huffalytics'):
+    for name in ('Vektor Labs', 'Parlae', 'Volt Fantasy', 'Malter Analytics', 'Dimers', 'Huffalytics', 'Statsbench'):
         assert inventory.loc[name,'Highest established use'] == 'Candidate / further verification'
         assert not inventory.loc[name,'NBA eligible point family']
         assert not inventory.loc[name,'NBA eligible automatic minutes provider']

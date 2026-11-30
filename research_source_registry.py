@@ -62,10 +62,12 @@ SOURCES = (
     ('hoopR / SportsDataverse','Historical acquisition candidate','Not applicable','Downloadable ESPN-derived historical schedule, boxes and play-by-play, plus NBA Stats lineup and possession datasets. Different season conventions; validate exact game/player crosswalk and completeness. Not independently downloaded or tested.'),
     ('SlateSims','Not applicable','Public historical usage candidate','Public aggregate usage leaders; advanced views may require free email. Routes reconstructed from on-field dropbacks, not charted routes. Shared nflverse/ffopportunity provenance; no independent projection vote.'),
     ('NFL Data Warehouse','Not applicable','Public historical usage candidate','Advertised weekly game-log and CSV export with opportunities and efficiency; inspected response contains no numeric player table. Supplied input lineage and expected-point scoring unverified. No automatic vote.'),
+    ('Statsbench','Not applicable','Public postgame snap-count candidate','Week 12 offensive snaps and rounded shares matched 25 spot checks against NFL gamebooks and an official club snap report. Retrieve and save the dated opponent/week section; upstream lineage and release lag unverified. Postgame research only, no projection or independent vote.'),
 )
 # Verified public access paths; links are not evidence of current coverage.
 # Recovered historical reference paths are not proof of present-day availability.
 HISTORICAL_RESEARCH_LINKS = {
+    'Statsbench': 'https://blog.statsbench.com/nfl-snap-counts/',
     'Fantasy Football Gameplan': 'https://fantasygameplan.com/usage',
     'hoopR / SportsDataverse': 'https://hoopr.sportsdataverse.org/articles/getting-started-hoopR.html',
     'SlateSims': 'https://slatesims.com/nfl.html',

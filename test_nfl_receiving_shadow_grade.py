@@ -65,3 +65,35 @@ def test_incoherent_component_forecast_is_retained_and_flagged(archive):
     g=grade(r,[actual()])
     assert g['incoherent_forecasts']['history_direct']==1
     assert g['metrics']['history_direct']['n']==1
+
+
+def test_full_score_sensitivity_is_optional_and_preserves_receiving_grade(archive):
+    from nfl_boxscore_reconciliation import FIELDS
+
+    r = receipt(archive)
+    box = dict.fromkeys(FIELDS, 0)
+    box.update(receptions=4, rec_yards=60, rec_td=1, rush_yards=101)
+    full = dict(box_stats=box, box_source='Official final scoring box', operator_points=27.1,
+                operator_source='Verified FanDuel final', operator_verified=True)
+    baseline = grade(r, [actual()])
+    reported = grade(r, [dict(actual(), full_scoring=full)])
+    assert reported['metrics'] == baseline['metrics']
+    pair = reported['pairs'][0]
+    assert pair['actual']['full_fd'] == 27.1
+    assert reported['full_fd_sensitivity']['outcome_coverage'] == {'operator_observed': 1}
+    effect = reported['full_fd_sensitivity']['metrics']['td_calibrated']
+    delta = (pair['forecasts']['td_calibrated']['receiving_fd']
+             - pair['forecasts']['daily']['receiving_fd'])
+    assert effect['baseline_mae'] == pytest.approx(abs(pair['daily_fd'] - 27.1))
+    assert effect['adjusted_mae'] == pytest.approx(abs(pair['daily_fd'] + delta - 27.1))
+    assert effect['games'] == 1
+    assert effect['leave_one_game_out'] == {}
+    for conflict in (dict(full, operator_points=44.), dict(full, box_stats=dict(box, receptions=5))):
+        graded = grade(r, [dict(actual(), full_scoring=conflict)])
+        assert graded['metrics'] == baseline['metrics']
+        assert graded['full_fd_sensitivity']['outcome_coverage'] == {'conflict': 1}
+        assert graded['full_fd_sensitivity']['metrics']['td_calibrated']['n'] == 0
+    operator_only = {k:v for k,v in full.items() if k.startswith('operator_')}
+    assert grade(r, [dict(actual(), full_scoring=operator_only)])['pairs'][0]['actual']['full_fd'] == 27.1
+    assert grade(r, [dict(actual(), full_scoring=dict(
+        operator_only, operator_verified=False))])['pairs'][0]['actual']['full_fd'] is None

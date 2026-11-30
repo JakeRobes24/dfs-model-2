@@ -1,4 +1,5 @@
 """Isolated Streamlit NFL import preview, not the production entry point."""
+from hashlib import sha256
 import json
 import pandas as pd
 import streamlit as st
@@ -232,3 +233,49 @@ if contest and daily and contest_id:
                         st.dataframe(pd.DataFrame(result["unresolved"]),hide_index=True)
                     st.download_button("Download fixed-candidate review",json.dumps(result,indent=2),
                                        file_name="nfl_candidate_review.json",mime="application/json")
+
+        with st.expander("Full-pool lineup alternatives"):
+            st.caption("Research comparison by mean FanDuel points. Supply final game-day roster evidence to verify active-player coverage before solving.")
+            bundle = st.file_uploader("Full-pool review bundle JSON", type=["json"])
+            if bundle:
+                from nfl_full_pool_challenger import optimize_reviewed_nfl
+
+                bundle_bytes = bundle.getvalue()
+                scope = (report["contest_id"], report["contest_sha256"], report["daily_sha256"],
+                         mode, sha256(bundle_bytes).hexdigest())
+                if st.button("Find legal full-pool alternatives"):
+                    st.session_state.pop("nfl_full_pool_review", None)
+                    try:
+                        args = json.loads(bundle_bytes)
+                        result = optimize_reviewed_nfl(
+                            contest.getvalue(), daily.getvalue(), contest_id=contest_id,
+                            single_game=mode=="Single game",
+                            **{k:args[k] for k in ("slate_date", "cutoff_utc", "daily_capture",
+                                                   "evidence", "salary_cap")},
+                            **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence")
+                               if k in args})
+                    except (ValueError, TypeError, KeyError, UnicodeError) as exc:
+                        st.error(str(exc))
+                    else:
+                        st.session_state["nfl_full_pool_review"] = scope, result
+
+                saved = st.session_state.get("nfl_full_pool_review")
+                if saved and saved[0] == scope:
+                    result = saved[1]
+                    st.caption(result["warning"])
+                    if result["status"] == "blocked_by_incomplete_review":
+                        st.info("Resolve the listed availability, identity or projection gaps to compare the complete pool.")
+                        st.dataframe(pd.DataFrame(result["review"]["unresolved"]), hide_index=True)
+                    else:
+                        if result["status"] != "complete":
+                            st.info(f"Alternative search ended early ({result.get('stopped_reason', result['status'])}).")
+                        names = {p["player_id"]:p["player"] for p in result["review"]["accepted_players"]}
+                        for candidate in result["candidates"]:
+                            st.write(f"{candidate['candidate_id']} · ${candidate['salary']:,} · "
+                                     f"{candidate['projected_fd']:.2f} mean FD · {candidate['status'].replace('_', ' ')}")
+                            st.dataframe(pd.DataFrame([
+                                {"Slot":entry["slot"], "Player":names[entry["id"]]}
+                                for entry in candidate["entries"]]), hide_index=True)
+                    st.download_button("Download full-pool review and exclusions", json.dumps(result, indent=2),
+                                       file_name=f"{report['contest_id']}-full-pool-challenge.json",
+                                       mime="application/json")

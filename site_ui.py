@@ -1,5 +1,5 @@
 """Shared Streamlit entry point for production and development preview."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from time import monotonic
 from hashlib import sha256
@@ -941,6 +941,15 @@ def render_slate(history_slot):
                         raise ValueError('Lock changed during optimization. Do not enter these pre-tip candidates.')
                 if not result[0].empty:
                     st.session_state[key] = (candidate_key, result, signature)
+                    st.session_state['slate_optimizer_execution'] = (candidate_key, {
+                        'version': 1, 'objective': objective, 'requested_lineups': 4,
+                        'objective_weights': ({'adjusted_fd_points': .75, 'ceiling_fd_points': .25}
+                                              if objective == 'gpp_objective' else {'adjusted_fd_points': 1.}),
+                        'max_overlap': overlap, 'exclude_low_confidence': exclude,
+                        'time_budget_seconds': budget, 'salary_cap': 60000,
+                        'slots': SLOTS, 'optimized_at_utc': datetime.now(timezone.utc).isoformat(),
+                        'input_signature': signature,
+                    })
                     if can_reuse_candidates(result):
                         # Preserve a complete proven-optimal portfolio independently of changing
                         # research inputs. Never relabel its old projections as current.
@@ -1407,6 +1416,11 @@ def render_slate(history_slot):
                 st.warning(f'Ownership comparison unavailable: {exc}')
     hashes = (sha256(contest_bytes).hexdigest(), sha256(daily_bytes).hexdigest())
     archive_pool = archive_ownership(reviewed_export, *archived_ownership) if archived_ownership else reviewed_export
+    execution = st.session_state.get('slate_optimizer_execution')
+    if lineups is not None and execution is not None and execution[0] == candidate_key:
+        archive_pool = archive_pool.assign(replay_optimizer_execution_json=json.dumps(
+            {**execution[1], 'generated_lineups_csv_sha256': sha256(lineups.to_csv(index=False).encode()).hexdigest()},
+            sort_keys=True))
     if archived_matchwiz is not None:
         from matchwiz_reference import freeze_matchwiz_reference
         archive_pool = freeze_matchwiz_reference(archive_pool, archived_matchwiz, slate, datetime.now(ET))

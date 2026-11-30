@@ -1,5 +1,8 @@
 from itertools import combinations
 from hashlib import sha256
+import json
+from pathlib import Path
+
 import pytest
 from nfl_full_pool_challenger import optimize_reviewed_nfl
 from test_nfl_reviewed_candidates import HEAD,DAILY,DATE,TIME,fixture
@@ -90,3 +93,54 @@ def test_two_team_classic_fixture_cannot_be_optimized():
     kw.pop('candidates')
     r=optimize_reviewed_nfl(c,d,**kw,number=1)
     assert r['stopped_reason']=='infeasible'
+
+
+def roster_rows(pool, *, inactive_id):
+    return [dict(player_id=p['player_id'], team=p['team'], game=p['game'],
+                 status='inactive' if p['player_id']==inactive_id else 'active',
+                 official=True, source='Official final gameday roster', record_id='official-1',
+                 published_at=TIME, observed_at=TIME) for p in pool]
+
+
+def test_full_pool_applies_timed_official_inactive_before_optimization():
+    c,d,kw = single()
+    without = optimize_reviewed_nfl(c,d,**kw,number=1)
+    removed = without['candidates'][0]['player_ids'][0]
+    roster = roster_rows(without['review']['accepted_players'], inactive_id=removed)
+    strict = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster)
+    assert strict['status']=='complete'
+    assert strict['review']['excluded_out_ids']==[removed]
+    assert strict['review']['contest_export_eligible_players']==7
+    assert strict['review']['eligible_players']==6
+    assert removed not in strict['candidates'][0]['player_ids']
+    assert strict['execution_settings']['roster_evidence_supplied'] is True
+    blocked = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster[1:])
+    assert blocked['status']=='blocked_by_incomplete_review'
+    assert blocked['review']['unresolved'][0]['reason']=='unresolved_requires_game_day_evidence'
+    conflicting = [*roster, dict(next(r for r in roster if r['player_id']==removed),status='active')]
+    blocked = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=conflicting)
+    assert blocked['review']['unresolved'][0]['reason']=='conflicting_official_status_review'
+
+
+def test_nfl_staging_exposes_exact_single_game_alternatives():
+    from streamlit.testing.v1 import AppTest
+
+    c,d,kw = single()
+    initial = optimize_reviewed_nfl(c,d,**kw,number=1)
+    game_day = roster_rows(initial['review']['accepted_players'], inactive_id=None)
+    fields = ('slate_date','cutoff_utc','daily_capture','evidence','salary_cap')
+    bundle = dict({key:kw[key] for key in fields}, number=2, game_day_roster_evidence=game_day)
+    app = AppTest.from_file(str(Path(__file__).with_name('app_nfl_staging.py'))).run()
+    app.radio[0].set_value('Single game')
+    app.text_input[0].set_value(kw['contest_id'])
+    app.file_uploader[0].upload('contest.csv', c, 'text/csv')
+    app.file_uploader[1].upload('daily.csv', d, 'text/csv')
+    app.run()
+    next(w for w in app.file_uploader if w.label=='Full-pool review bundle JSON').upload(
+        'bundle.json', json.dumps(bundle).encode(), 'application/json').run()
+    next(w for w in app.button if w.label=='Find legal full-pool alternatives').click().run()
+    assert not app.exception
+    assert any('candidate_1' in row.value and '80.00 mean FD' in row.value for row in app.markdown)
+    assert len(app.session_state['nfl_full_pool_review'][1]['exclusion_challenges'])==6
+    app.file_uploader[1].upload('other.csv', d+b'\n', 'text/csv').run()
+    assert not any('80.00 mean FD' in row.value for row in app.markdown)

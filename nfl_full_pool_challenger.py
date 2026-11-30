@@ -120,12 +120,15 @@ def _solve(rows,single_game,cap,prior,overlap,excluded,seconds):
 
 def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
                           cutoff_utc,daily_capture,evidence,salary_cap,number=4,
-                          max_overlap=None,time_budget_seconds=30,challenge_each=True):
+                          max_overlap=None,time_budget_seconds=30,challenge_each=True,
+                          game_day_roster_evidence=None):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
     optional overlap is a caller constraint, not evidence of optimal diversity.
-    Challenge each first-roster player by re-solving the entire eligible pool
+    Supply game-day evidence to exclude confirmed inactives and require explicit
+    activity on the remaining eligible players. Challenge each first-roster
+    player by re-solving the entire eligible pool
     with that player excluded. Report unknown or infeasible honestly.
     """
     size=6 if single_game else 9
@@ -135,10 +138,14 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         raise ValueError('Invalid candidate or solve budget')
     report=compare_reviewed_nfl(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
         slate_date=slate_date,cutoff_utc=cutoff_utc,daily_capture=daily_capture,evidence=evidence,
-        candidates=[],salary_cap=salary_cap,review_only=True)
+        candidates=[],salary_cap=salary_cap,review_only=True,
+        game_day_roster_evidence=game_day_roster_evidence)
     out=dict(review=report,format='NFL_SINGLE' if single_game else 'NFL_MAIN',objective='mean_fd',
              candidates=[],exclusion_challenges=[],certified=False,
              warning='Mean-point research challenger only; no official availability, ownership or payout certification.')
+    out['execution_settings'] = dict(number=number, max_overlap=overlap,
+                                     time_budget_seconds=time_budget_seconds, challenge_each=challenge_each,
+                                     roster_evidence_supplied=game_day_roster_evidence is not None)
     if not report['ready']:
         out['status']='blocked_by_incomplete_review'
         return out
