@@ -8,6 +8,20 @@ The [private two-sport replay](https://github.com/JakeRobes24/dfs-model-2-histor
 
 Next predictive test: add independently observed starting and teammate-absence roles and subsequent timestamps to the archived pool, then compare performance in ordinary rotations, confirmed role transitions and in-game injuries separately. Verify rebound chances, potential assists and shot opportunities before proposing live weight changes.
 
+
+## NBA original DAILY shot opportunities
+
+Reconciled the original November 29 FanDuel and DAILY exports to the archived 3:30 p.m. component review. The source had verified minutes, FD projection and shot-attempt support on 98 of 99 rows. Forecast shot opportunities equal field-goal attempts plus 0.44 times free-throw attempts, scaled from original DAILY minutes to the same reviewed minutes used in every model. Hold the shooting conversion model and the other five production forecasts fixed. Compare the history-only opportunity estimate, a fixed 50/50 blend, and the DAILY shot rate outright.
+
+| Method | Matched player-games | FD point MAE | FD point MAE excluding one in-game injury |
+| --- | ---: | ---: | ---: |
+| Archived reviewed forecast | 72 | 7.347 | 7.033 |
+| History-only opportunity | 72 | 7.783 | 7.445 |
+| Half DAILY shot rate | 72 | 7.865 | 7.541 |
+| Full DAILY shot rate | 72 | 7.979 | 7.671 |
+
+Both shot anchors worsened total FD error and neither improved the 20% blend into the archived reviewed forecast. Reject fixed DAILY shot anchoring for live use on this evidence. The executable replay accepts future verified export pairs. Retain the historical engine and prioritize independently timed role-aware shot, free throw and chance forecasts. The replay is one slate and five games, with no actual shot-count or independent expected-shot-quality evaluation. [Private replay](https://github.com/JakeRobes24/dfs-model-2-history/actions/runs/46442089896)
+
 ## NFL role-conditioned carries and targets
 
 The challenger transfers snap share only when both most recent games are on the same side of the older two-game mean and the difference between the two means is at least eight percentage points. The fit separates team opportunity and individual workload, freezes opponent weight, and fits recent opportunity share and snap-shift strength together by position and outcome. A position-only ablation isolates the extra snap information. Four immediate preceding team games, exact schedule and ID reconciliation, and target positive snaps define the retrospective support. The target snap share never enters the predictor.
