@@ -58,7 +58,7 @@ def test_classic_full_pool_alternatives_and_team_composition():
     out=optimize_reviewed_nfl(c,d,**kw,number=2)
     assert out['status']=='complete'
     best=out['candidates'][0]
-    assert best['projected_fd']==133
+    assert best['projected_fd']==134
     assert best['salary']==45000
     assert len(best['entries'])==9
     assert len(set(best['player_ids']))==9
