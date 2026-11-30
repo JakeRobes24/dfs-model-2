@@ -1,5 +1,22 @@
 # Rolling slate readiness and development priorities
 
+## November 30 organizer follow-up and team budgets
+
+The [organizer handoff](https://github.com/JakeRobes24/dfs-model-2-history/blob/9b8eb6bf0d6b985efd982cae01d0f1fcf9f1a27a/project-control/2026-11-30-organizer-audit-handoff.md) supplements the current index. The [team-budget replay](validation/nov30-team-rotation-budgets.md) adds an explicit unassigned bucket and chronological recency fit to prior team-share and regulation-minute research. The NBA historical candidate beat the simple averages but trailed the reviewed Nov. 29 minutes. NFL gains were small and regular-player transfer was mixed. Keep both as shadow candidates. Development owns the next independent prospective test on timed rotation and absence information.
+
+| Organizer requirement | Existing coverage, status and next action |
+| --- | --- |
+| Coherent team opportunity | [Earlier NBA budget audit](validation/nov28-team-minute-allocation.md) and [NFL team shares](validation/nov29-nfl-team-share-opportunity.md) already exist. The new executable replay preserves named plus unassigned workload. Development will test explicit role-linked allocations for scratches, separate overtime and verify shot/rebound/assist and NFL play/attempt/route denominators. |
+| Player and role uncertainty | Existing availability, distribution and portfolio experiments are research. Development will validate separate DNP, in-game injury, workload and rate errors, clustered by role/salary with shrinkage and independent future samples. |
+| Dynamic source reliability | The registry and paired component reviews exist. Development will extend matched, timestamped role/market cohorts and freeze weights before testing. |
+| Deterioration monitoring | Existing revision and forecast stability diagnostics cover parts of the request. This replay preserves comparable MAE, RMSE and signed bias by date or week. Development will add sustained minimum-support drift detection and interval coverage before enabling a live alert. |
+| Improvement attribution | Matched ablations and archived replays remain the standard. The new NFL report distinguishes the average weekly-share comparison from the exact incumbent on regulars. Development will continue game/date sensitivity and record retain/refine/reject decisions. |
+| Long versus short windows | Earlier player-window and snap-shift tests remain available. The new fit compares two and four team observations with a frozen holdout. Development will test verified role changes before adopting recency weights. |
+| Prospective unseen testing | Existing lock, shadow and candidate receipts provide the capture path. Slate operations will freeze original DAILY, forecasts, input provenance and candidate ranges before lock, then grade genuinely unseen outcomes. |
+| Personal decisions and top finishers | Both remain tracked in the current index and mandatory standards below. Slate operations will preserve exact entries and available top-10 lineups. Development will compare decision quality without extrapolating sampled leaders to ownership. |
+
+The [RC1 acceptance matrix](RC1_ACCEPTANCE.md) still governs release. Hosted owner save and fresh recovery remain open, along with uncertified Nov. 29 lock receipts. The next validated model and history heads are recorded in the [private team-budget checkpoint](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/research-evidence/2026-11-30/team-rotation-budget-validation.json) and [draft PR #12](https://github.com/JakeRobes24/dfs-model-2/pull/12). MLB remains deferred.
+
 ## Current index — November 30 predictive development and RC1
 
 This index governs the current development and post-slate review. The older dated decisions below preserve the sequence of policy changes. Continue NBA and NFL together. MLB remains deferred. Slate operations run the normal workflow while development tests improvements separately.
