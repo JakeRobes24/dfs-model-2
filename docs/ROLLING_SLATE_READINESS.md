@@ -324,3 +324,7 @@ See [executed marginal calibration replay](validation/nov30-nfl-marginal-scale.m
 ## November 30 NBA team shot opportunity budget
 
 See [executed shot volume replay](validation/nov30-nba-team-shot-budget.md). 26 training and 36 evaluation team observations, 242 held-out matched players, three local tests. Opponent blend modestly improves player opportunity MAE 3.2242→3.1548 equal-date, but team equal-date MAE worsens 4.7637→4.7944. No promotion or new live weight. Preserve explicit team budget, continue independently timed injury/role and forward shot-volume comparisons. All seven predecessor workflows passed; latest CI pending. All prior RC1 and predictive work preserved.
+
+## November 30 NFL practice and injury report workload
+
+See [executed retrospective replay](validation/nov30-nfl-injury-practice-status.md). Both archived injury seasons lack report timestamps. Four-prior-positive-snap support: 2026 Questionable 45 positive/16 missing, missing stays unknown. Conditional snap-share MAE .144459→.135577 on 45 played rows, 91 prior fits; limited practice is only supported separate group. No live availability probability or workload change. Three archive tests passed; guarded reviewer and separate regression committed. Prior seven CI workflows passed. Preserve all RC1 and research priorities; obtain independent pregame evidence.
