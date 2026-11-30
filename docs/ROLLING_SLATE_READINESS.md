@@ -352,3 +352,7 @@ See [executed retrospective absence replay](validation/nov30-nba-season-absence.
 ## November 30 NBA season-scale forecast uncertainty
 
 See [executed range calibration replay](validation/nov30-nba-season-uncertainty.md). 10,394 prior calibration and 2,462 later evaluation, fixed 80% ranges. Band FD interval score 36.4875→35.5274; coverage 81.09→80.07%; P90 loss essentially unchanged. Direct individual volatility scaling rejected on both minutes and FD proper interval scores. Conditional played and reused historical holdout; no new ceiling/availability or live policy claim. Four local tests and exact archive preserved; five core tests pending CI. All eight predecessor workflows passed. Preserve RC1 and 55 sources.
+
+## November 30 season-scale NBA joint covariance
+
+See [executed joint replay](validation/nov30-nba-season-joint.md). 4,515 marginal reference/5,879 pair calibration/2,462 evaluation rows, 208 games. Same-team rho .05448, opponent .00527; same-team top4 coverage 75.72→78.61% and CRPS 13.1251→13.1016, all-supported worsens. All CRPS delta intervals include zero; no promotion. Four local tests passed, full evidence archived; new CI pending. All eight predecessor workflows passed. Conditional played and reused holdout; preserve original RC1, 55 sources and slate timing.
