@@ -3,6 +3,7 @@ import hashlib
 import json
 from collections import Counter
 from statistics import mean
+from math import isfinite
 from nfl_pass_rush_capture import build_capture,valid_counts,FIELDS,WEIGHTS,DECLARED,VERSION
 from nfl_receiving_shadow_capture import _stamp
 
@@ -31,8 +32,9 @@ def grade(receipt_raw,archive,contest_raw,daily_raw,identity_raw,actuals,*,evide
             coverage['unverified_final']+=1;continue
         if a.get('participation')!='played':coverage['not_verified_played']+=1;continue
         c={k:a.get(k) for k in FIELDS[pos]}
-        if not valid_counts(c,pos,True) or type(a.get('offense_snaps')) not in (int,float) or not 0<c[FIELDS[pos][0]]<=a['offense_snaps']:
-            coverage['incomplete_or_zero_workload']+=1;continue
+        snaps=a.get('offense_snaps')
+        if not valid_counts(c,pos,True) or type(snaps) not in (int,float) or not isfinite(snaps) or snaps<=0 or snaps!=int(snaps) or not 0<=c[FIELDS[pos][0]]<=snaps:
+            coverage['incomplete_or_invalid_workload']+=1;continue
         coverage['paired']+=1
         pairs.append(dict(id=p['id'],position=pos,game=p['game'],actual=c,subtotal=sum(c[k]*w for k,w in WEIGHTS[pos].items()),forecasts=p['forecasts']))
     return dict(schema='nfl-pass-rush-grade-v1',scope=scope,certified=False,contest_id=r['contest_id'],season=r['season'],week=r['week'],single_game=r['single_game'],receipt_sha256=digest,coverage=dict(coverage),frozen_supported=len(r['projections']),metrics=metrics(pairs),pairs=pairs)

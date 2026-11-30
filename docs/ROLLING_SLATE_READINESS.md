@@ -380,3 +380,7 @@ See [forward component capture](validation/nov30-season-component-forward-captur
 ## November 30 forward NFL pass/rush component transfer
 
 See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.md). Fixed DAILY attempts/carries, original full contest and verified history, frozen rate/count/event strengths, explicit coverage and exact receipt replay. Subtotals only; separate expected rushing TD count/event probability; four future weeks/100 pairs per position for review, never promotion. Three synthetic tests pending CI; all eight predecessor workflows passed. No actual slate capture, deployment or live scoring changes. Preserve RC1 and 55 sources.
+
+## November 30 NFL forward grade support correction
+
+[Zero-workload audit](validation/nov30-nfl-pass-rush-zero-workload.md): accept explicit zero attempts/carries for verified played outcomes, no missing-to-zero; require finite positive integer offensive snaps. Added regression. All eight predecessor workflows passed. Private original-export dry run submitted; results pending. No live changes.
