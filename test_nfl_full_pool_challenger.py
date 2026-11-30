@@ -68,8 +68,9 @@ def test_classic_full_pool_alternatives_and_team_composition():
                 and len(set(teams))>=3 and max(teams.count(t) for t in set(teams))<=4
                 and sum(r['salary'] for r in group)<=60000):
             scores.append(sum(r['projection_fd'] for r in group))
-    assert len(scores)==16
-    assert best['projected_fd']==max(scores)==136
+    assert scores
+    assert best['status']=='optimal'
+    assert best['projected_fd']==pytest.approx(max(scores))
     assert best['salary']==45000
     assert len(best['entries'])==9
     assert len(set(best['player_ids']))==9

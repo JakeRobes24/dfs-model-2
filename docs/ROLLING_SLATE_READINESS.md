@@ -312,3 +312,7 @@ See [player-specific volatility replay](validation/nov30-nba-player-volatility.m
 ## November 30 NFL whole-pool challenger
 
 See [full-pool mean-point challenger](validation/nov30-nfl-full-pool-challenger.md). Add research-only complete-reviewed-pool MILP for classic and single game, distinct alternatives and whole-pool exclusion opportunity-cost re-solves. Exact slot/salary/team constraints and solver proof status; no ownership, payout or ceiling claim. Four synthetic tests added; real full-cohort and CI validation pending. Preserve original scoring, all predictive work and RC1 gates.
+
+## November 30 shared NFL game covariance
+
+See [executed larger-group replay](validation/nov30-nfl-shared-game-covariance.md). 99 game matrices; four-player distribution CRPS improves modestly but nominal coverage remains inadequate, whole-game interval score worsens. Shared Gaussian core and three local tests; no live use. Fix prior optimizer regression fixture's inconsistent hard-coded count, preserve exhaustive actual-input optimality assertion; six prior workflows passed, full gate failed one fixture, new CI pending. Preserve original RC1 and prior priorities.
