@@ -288,3 +288,7 @@ See [matched source and uncertainty replay](validation/nov30-source-uncertainty-
 ## November 30 NFL receiving coherence and workload intervals
 
 See [receiving and workload shadow](validation/nov30-nfl-receiving-workload-shadow.md). Prior-season shrinkage improves receiving subtotal per target on 180 held-out player-seasons; direct/coherent nearly tied. Conditional workload ranges improve interval score on 34 selected player-games per metric (carries, targets, snaps). Reused samples, no weekly full-score or prospective evidence; retain shadows only. Continue passing/rushing, injury-adjusted opportunity, source timing and current live-slate priorities; no MLB or production change. All earlier roadmap entries preserved.
+
+## November 30 NFL opponent-adjusted rate research
+
+See [executed opponent-rate replay](validation/nov30-nfl-opponent-rate-shadow.md). Verified eight raw source-file hashes; 1,226 paired observations and two local tests. Positional rate shrinkage reduces QB/RB yardage MAE versus raw rates. Blanket opponent correction worsens QB yardage MAE and RB fitted weight zero; retain experimental shrinkage comparator, no new live weight. Continue prospective injury, volume, verified defensive context and full scoring; preserve all previous roadmap and RC1 priorities.
