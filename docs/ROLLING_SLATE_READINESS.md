@@ -320,3 +320,7 @@ See [executed larger-group replay](validation/nov30-nfl-shared-game-covariance.m
 ## November 30 NFL forecast-band uncertainty
 
 See [executed marginal calibration replay](validation/nov30-nfl-marginal-scale.md). 1,153 calibration/1,216 evaluation players; 99 games; three local tests. Fixed position/forecast-band variance improves proper scores; leading four same-team coverage 72.77→78.53%, leading four game coverage 64.65→72.73%. Reused history, no live scoring or simulator adoption. Calibration-only relation support and shared covariance maintained. Predecessor all seven CI workflows passed; new CI pending. Preserve original RC1 and all previous predictive work; upcoming slate preparation remains priority at agreed cutoff.
+
+## November 30 NBA team shot opportunity budget
+
+See [executed shot volume replay](validation/nov30-nba-team-shot-budget.md). 26 training and 36 evaluation team observations, 242 held-out matched players, three local tests. Opponent blend modestly improves player opportunity MAE 3.2242→3.1548 equal-date, but team equal-date MAE worsens 4.7637→4.7944. No promotion or new live weight. Preserve explicit team budget, continue independently timed injury/role and forward shot-volume comparisons. All seven predecessor workflows passed; latest CI pending. All prior RC1 and predictive work preserved.
