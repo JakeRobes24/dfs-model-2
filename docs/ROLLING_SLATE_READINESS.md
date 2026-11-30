@@ -1,5 +1,13 @@
 # Rolling slate readiness and development priorities
 
+## November 30 joint NBA and NFL predictive development
+
+The November 29 post-slate work moves development from attribution to executable challengers. The [production challenger validation](validation/nov30-nba-nfl-production-challengers.md) records the new six-stat NBA forecast and two NFL receiving and touchdown challengers, chronological tests and matched contest replays. Preserve the existing live model. Treat the November 28 diagnostic-only and November 29 single-slate freeze sections below as dated checkpoints. MLB remains deferred.
+
+1. NBA: keep separate production components for shadow research. The existing pooled-history benchmark and archived reviewed slate forecast led their matched comparisons. Capture independent pregame shot volume, rebound chances, potential assists, and confirmed role or absence evidence. Test these alongside injury-adjusted minutes on several later frozen slates.
+2. NFL: advance direct receiving touchdown calibration as the simpler shadow candidate and preserve the coherent receiving comparator. Validate changes in targets, routes, red-zone workload, passing and rushing on future archived full contests and exact lock receipts. Maintain the untouched original DAILY baseline and retain a separate single-game cohort.
+3. Preserve the 51-source research registry and explicit source provenance. Compare independent, fresh observations before weighting feeds. Keep the November 29 historical queue open for new verified records, and continue collecting candidate ranges, personal and entered lineups, and top finishers for the simulation and exposure work.
+
 ## Sunday November 29 transition — scoring freeze and slate handoff
 
 The [Sunday slate handoff](validation/nov29-sunday-slate-handoff.md) freezes today's operational boundary at the verified 09ad70b research checkpoint. All seven gates passed. Preserve Saturday's NBA model unchanged for Sunday's repeat test; NFL research remains advisory or shadow only. Pause discretionary development until exact contest and DAILY inputs arrive; execute the usual full-pool slate workflow and late-news checks. Resume both sports' development after Sunday post-slate reviews. No production merge, live scoring promotion or MLB development.

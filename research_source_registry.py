@@ -36,6 +36,7 @@ SOURCES = (
     ('FF Today','Not applicable','Public research candidate','Weekly offensive stat projections. Verify publication time and FanDuel scoring before exact slate comparison'),
     ('DailyFantasy.tips','Not applicable','Public research candidate','Platform-specific points, salary and provider IDs. Blends two unnamed sources. Require timezone and exact contest verification'),
     ('FTN via nflverse','Not applicable','Historical research','Play charting. Primary-read field failed the 2026 exact-target audit; validate coding before using first-read rates'),
+    ('nflverse public data releases','Not applicable','Historical research','Schedule, player identifiers, weekly counting stats, snaps and passing pressure. Validate exact season, game and player, freeze source bytes, and treat related derivatives as one source family'),
     ('PBP Stats','Historical research','Not applicable','Possession and usage data with partial historical game coverage. Verify official schedule and complete prior team games'),
     ('Fantasy Life Utilization','Not applicable','Manual research candidate','Historical snaps, routes, targets and red-zone opportunities. Game log subscription gate; verify authorized dated exports before use'),
     ('ffopportunity / ffverse','Not applicable','Historical research candidate','2025 and 2026 weekly opportunities verified. NFL model-derived fantasy components require exact volume and yardage matching. Historical source with unverified publication lag'),
@@ -97,6 +98,7 @@ RESEARCH_LINKS = {
     'FF Today': 'https://www.fftoday.com/rankings/',
     'DailyFantasy.tips': 'https://dailyfantasy.tips/nfl/',
     'FTN via nflverse': 'https://nflreadr.nflverse.com/reference/load_ftn_charting.html',
+    'nflverse public data releases': 'https://github.com/nflverse/nflverse-data/releases',
     'PBP Stats': 'https://api.pbpstats.com/docs',
     'Fantasy Life Utilization': 'https://www.fantasylife.com/nfl/utilization-report/game-log',
     'ffopportunity / ffverse': 'https://ffopportunity.ffverse.com/',
@@ -196,7 +198,7 @@ INTEGRATED_REFERENCE = {
 MANUAL_HISTORICAL = {
     'Courtside', 'Drop Coverage', 'DraftEdge', 'RotoQL / stat-api',
     'Linemate', 'WalterPicks', 'TheCapper', 'The Fantasy Footballers',
-    'Fantasy Points', 'FantasySharks', 'Upper Hand Fantasy', 'FTN via nflverse',
+    'Fantasy Points', 'FantasySharks', 'Upper Hand Fantasy', 'FTN via nflverse', 'nflverse public data releases',
     'PBP Stats', 'SumerSports',
 }
 NBA_POINT_FAMILIES = {'Daily Fantasy Fuel', 'PropSims', 'RotoGrinders', 'LineupExperts'}
