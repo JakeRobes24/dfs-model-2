@@ -8,7 +8,7 @@ from nfl_prelock_challenger import compare_prelock_candidates
 from nfl_workload_scenarios import compare_mvp_assignments
 
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
-                         cutoff_utc,daily_capture,evidence,candidates,salary_cap):
+                         cutoff_utc,daily_capture,evidence,candidates,salary_cap,review_only=False):
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
@@ -79,6 +79,11 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             "ready":False,"certified":False,
             "warning":"Experimental fixed-roster comparison only. No official status certification, full contest-rule certification or live recommendation."}
     if unresolved or not accepted or len(accepted)!=audit["eligible_players"]:
+        return report
+    if review_only:
+        if candidates:
+            raise ValueError("Review-only mode cannot rank fixed candidates")
+        report["ready"]=True
         return report
     if not isinstance(candidates,list) or not candidates or any(not isinstance(c,dict) for c in candidates):
         raise ValueError("Supply at least one fixed candidate")

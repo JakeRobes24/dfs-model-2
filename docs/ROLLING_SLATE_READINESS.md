@@ -308,3 +308,7 @@ See [original-export receiving grader](validation/nov30-nfl-receiving-forward-gr
 ## November 30 NBA individual volatility and grading repair
 
 See [player-specific volatility replay](validation/nov30-nba-player-volatility.md). 224 train/240 holdout, executed Python and three focused research tests. Minutes interval score improves modestly, especially high-volatility coverage; production and total FD interval scores worsen. No live change. Archive includes 20 negative box-derived scores: corrected finite negative-score rejection in frozen-pool actuals grader with regression. Preserve distinct DNP/missing rules. Collect verified injury/role and fresh outcomes; retain original RC1 and all earlier priorities.
+
+## November 30 NFL whole-pool challenger
+
+See [full-pool mean-point challenger](validation/nov30-nfl-full-pool-challenger.md). Add research-only complete-reviewed-pool MILP for classic and single game, distinct alternatives and whole-pool exclusion opportunity-cost re-solves. Exact slot/salary/team constraints and solver proof status; no ownership, payout or ceiling claim. Four synthetic tests added; real full-cohort and CI validation pending. Preserve original scoring, all predictive work and RC1 gates.

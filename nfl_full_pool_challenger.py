@@ -1,0 +1,165 @@
+"""Exact mean-point NFL full-pool challenger, research only.
+
+No payout model, ownership, simulated ceiling, official status certification,
+entry submission or production scoring changes. Use original reviewed inputs.
+"""
+from collections import Counter
+from math import isfinite
+from time import monotonic
+
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import coo_matrix
+
+from nfl_reviewed_candidates import compare_reviewed_nfl
+from nfl_projection_review import stamp
+from nfl_workload_scenarios import compare_mvp_assignments
+
+CLASSIC = {'QB':1,'RB':2,'WR':3,'TE':1,'FLEX':1,'DEF':1}
+SINGLE = {'MVP':1,'FLEX':5}
+
+
+def _finite(v):
+    return type(v) in (int,float) and isfinite(v)
+
+
+def _check_pool(report,single_game):
+    rows=report['accepted_players']
+    ids=[r['player_id'] for r in rows]
+    if (not report['ready'] or report['unresolved'] or not rows or
+            len(rows)!=report['eligible_players'] or len(ids)!=len(set(ids))):
+        raise ValueError('Complete reviewed eligible pool required')
+    cutoff=stamp(report['cutoff_utc'])
+    for r in rows:
+        if (r['contest_id']!=report['contest_id'] or r['slate_date']!=report['slate_date']
+                or r['status'] in {'out','inactive','suspended','ir'}
+                or type(r['salary']) is not int or r['salary']<=0
+                or not _finite(r['projection_fd']) or not -30<=r['projection_fd']<=150
+                or stamp(r['asof_utc'])>cutoff):
+            raise ValueError('Invalid reviewed player')
+        if single_game:
+            if (set(r['roster_eligibility'])!={'MVP - 1.5X POINTS','ANYFLEX'}
+                    or type(r.get('mvp_salary')) is not int or 2*r['mvp_salary']!=3*r['salary']):
+                raise ValueError('Invalid single-game pricing or eligibility')
+        else:
+            pos=set(r['positions']); allowed=set(r['roster_eligibility'])
+            if len(pos)!=1 or not pos<=set(CLASSIC)-{'FLEX'} or not pos<=allowed or not allowed<=pos|({'FLEX'} if pos&{'RB','WR','TE'} else set()):
+                raise ValueError('Invalid classic eligibility')
+    if single_game and (len({r['game'] for r in rows})!=1 or len({r['team'] for r in rows})!=2):
+        raise ValueError('Single-game pool must contain both teams in one game')
+    return sorted(rows,key=lambda r:r['player_id'])
+
+
+def _problem(rows,single_game,cap,prior,overlap,excluded):
+    slots=SINGLE if single_game else CLASSIC
+    variables=[]
+    for i,r in enumerate(rows):
+        if r['player_id'] in excluded:continue
+        for s in slots:
+            if not single_game and s not in r['roster_eligibility']:continue
+            m=1.5 if s=='MVP' else 1
+            variables.append((i,s,r['mvp_salary'] if s=='MVP' else r['salary'],m*r['projection_fd']))
+    if not variables:return None
+    ri=[];ci=[];vals=[];lower=[];upper=[]
+    def add(indices,lo,hi,coeff=None):
+        j=len(lower);lower.append(lo);upper.append(hi)
+        for k in indices:
+            ri.append(j);ci.append(k);vals.append(1. if coeff is None else coeff(k))
+    for s,count in slots.items():
+        add([j for j,v in enumerate(variables) if v[1]==s],count,count)
+    for i in range(len(rows)):
+        add([j for j,v in enumerate(variables) if v[0]==i],0,1)
+    add(range(len(variables)),0,cap,lambda j:variables[j][2])
+    for t in sorted({r['team'] for r in rows}):
+        add([j for j,v in enumerate(variables) if rows[v[0]]['team']==t],1 if single_game else 0,5 if single_game else 4)
+    for previous in prior:
+        add([j for j,v in enumerate(variables) if rows[v[0]]['player_id'] in previous],0,overlap)
+    A=coo_matrix((vals,(ri,ci)),shape=(len(lower),len(variables))).tocsc()
+    return variables,LinearConstraint(A,np.array(lower),np.array(upper))
+
+
+def _solve(rows,single_game,cap,prior,overlap,excluded,seconds):
+    if seconds<=0:return dict(status='budget_exhausted')
+    setup=_problem(rows,single_game,cap,prior,overlap,excluded)
+    if setup is None:return dict(status='infeasible')
+    variables, constraints=setup
+    n=len(variables)
+    result=milp(c=-np.array([v[3] for v in variables]),integrality=np.ones(n),
+                bounds=Bounds(np.zeros(n),np.ones(n)),constraints=constraints,
+                options={'time_limit':seconds,'mip_rel_gap':0.0})
+    if result.status==2:return dict(status='infeasible')
+    if result.x is None:return dict(status='no_solution',solver_status=int(result.status))
+    if result.status not in (0,1):return dict(status='solver_error',solver_status=int(result.status))
+    if not np.isfinite(result.x).all() or not np.allclose(result.x,np.rint(result.x),atol=1e-6,rtol=0):
+        return dict(status='invalid_incumbent')
+    selected=[v for v,x in zip(variables,result.x) if x>.5]
+    chosen=[rows[v[0]] for v in selected]
+    ids=[r['player_id'] for r in chosen]
+    salary=sum(v[2] for v in selected); score=sum(v[3] for v in selected)
+    count=Counter(v[1] for v in selected); clubs=Counter(r['team'] for r in chosen)
+    if (count!=Counter(SINGLE if single_game else CLASSIC) or len(ids)!=len(set(ids))
+            or salary>cap or set(ids)&excluded or any(len(set(ids)&p)>overlap for p in prior)
+            or (single_game and len(clubs)!=2)
+            or (not single_game and (len(clubs)<3 or max(clubs.values())>4))):
+        raise RuntimeError('Independent solution validation failed')
+    entries=[];counts=Counter()
+    for i,s,_,_ in selected:
+        counts[s]+=1
+        label=s+str(counts[s]) if not single_game and s in ('RB','WR') else s
+        entries.append(dict(slot=label,id=rows[i]['player_id']))
+    if single_game:
+        mvp=next(e['id'] for e in entries if e['slot']=='MVP')
+        options=compare_mvp_assignments(rows,ids,{r['player_id']:r['projection_fd'] for r in rows},salary_cap=cap)
+        match=next((x for x in options if x['mvp']==mvp),None)
+        if match is None or match['salary']!=salary or abs(match['projected_fd']-score)>1e-7:
+            raise RuntimeError('Independent MVP validation failed')
+    return dict(status='optimal' if result.status==0 else 'feasible_not_proven_optimal',
+                entries=entries,player_ids=ids,salary=salary,projected_fd=score,
+                mip_gap=float(result.mip_gap) if getattr(result,'mip_gap',None) is not None and isfinite(result.mip_gap) else None)
+
+
+def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
+                          cutoff_utc,daily_capture,evidence,salary_cap,number=4,
+                          max_overlap=None,time_budget_seconds=30,challenge_each=True):
+    """Generate sequential distinct mean-point alternatives and exclusion tests.
+
+    No arbitrary exposure caps by default beyond distinct player sets. The
+    optional overlap is a caller constraint, not evidence of optimal diversity.
+    Challenge each first-roster player by re-solving the entire eligible pool
+    with that player excluded. Report unknown or infeasible honestly.
+    """
+    size=6 if single_game else 9
+    overlap=size-1 if max_overlap is None else max_overlap
+    if (type(number) is not int or not 1<=number<=20 or type(overlap) is not int or not 0<=overlap<size
+            or not _finite(time_budget_seconds) or time_budget_seconds<=0):
+        raise ValueError('Invalid candidate or solve budget')
+    report=compare_reviewed_nfl(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
+        slate_date=slate_date,cutoff_utc=cutoff_utc,daily_capture=daily_capture,evidence=evidence,
+        candidates=[],salary_cap=salary_cap,review_only=True)
+    out=dict(review=report,format='NFL_SINGLE' if single_game else 'NFL_MAIN',objective='mean_fd',
+             candidates=[],exclusion_challenges=[],certified=False,
+             warning='Mean-point research challenger only; no official availability, ownership or payout certification.')
+    if not report['ready']:
+        out['status']='blocked_by_incomplete_review'
+        return out
+    rows=_check_pool(report,single_game)
+    deadline=monotonic()+time_budget_seconds; prior=[]
+    for i in range(number):
+        result=_solve(rows,single_game,salary_cap,prior,overlap,set(),deadline-monotonic())
+        if 'entries' not in result:
+            out['stopped_reason']=result['status'];break
+        out['candidates'].append(dict(candidate_id=f'candidate_{i+1}',**result))
+        prior.append(set(result['player_ids']))
+    out['status']='complete' if len(prior)==number else 'partial'
+    if prior and challenge_each:
+        best=out['candidates'][0]
+        for pid in best['player_ids']:
+            result=_solve(rows,single_game,salary_cap,[],overlap,{pid},deadline-monotonic())
+            if 'entries' in result:
+                result['removed_ids']=sorted(prior[0]-set(result['player_ids']))
+                result['added_ids']=sorted(set(result['player_ids'])-prior[0])
+                result['mean_point_cost']=best['projected_fd']-result['projected_fd']
+                result['cost_proven']=best['status']==result['status']=='optimal'
+            out['exclusion_challenges'].append(dict(excluded_id=pid,**result))
+    out['exposure_counts']=dict(Counter(pid for r in out['candidates'] for pid in r['player_ids']))
+    return out
