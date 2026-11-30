@@ -392,3 +392,7 @@ See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.m
 ## November 30 immutable NFL receipt input packet
 
 [Packet utility](validation/nov30-nfl-pass-rush-packet.md) preserves original exports, crosswalk, receipt and exact hashed historical files plus code version; grade from the frozen bytes, not refreshed data. Three tests added, CI pending; no claim of actual new timed receipt or repackaging earlier evidence. Keep private; no scoring or production change.
+
+## November 30 season-scale NBA role-rate ablation
+
+[Executed rate ablation](validation/nov30-nba-season-role-rate.md): 4513 reference/5878 tune/2459 later played observations. Equal-date FD MAE six 7.91758, uniform recent blend 7.93394, regime blend 7.92369. No consistent gain, no promotion; same reused dates and common projected minutes. Three local tests passed, exact script/paired rows archived, new CI pending. All eight predecessor workflows passed. Preserve RC1 and all 55 sources.
