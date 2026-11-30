@@ -300,3 +300,7 @@ See [historical adaptive window benchmark](validation/nov30-nba-adaptive-rate-sh
 ## November 30 prospective adaptive NBA minutes integration
 
 See [fixed prospective capture](validation/nov30-adaptive-minutes-prospective.md). Existing capture/export/multi-slate path now freezes a six-game control and adaptive minutes challenger on validated eight-game history, keeping all reviewed scores unchanged. Declaration day exploratory; subsequent dates prospective. At least five dates and 100 common pairs before independent review, with explicit shifted-player evidence. No live policy change; actual upcoming capture and post-slate grading required. Retain original RC1 and prior research.
+
+## November 30 NFL receiving forward evaluation
+
+See [original-export receiving grader](validation/nov30-nfl-receiving-forward-grade.md). Exact frozen receipt and original exports now have a dedicated common-support receiving component/FD/TD Brier grader with separate coverage and provenance scopes, and weekly aggregation. Earlier 73/470 and 8/50 dry-run forecasts remain exploratory; no actual new outcomes or production promotion. Capture real original receipts and grade verified future outcomes; four weeks and 100 pairs trigger independent review only. Full regression pending. All existing priorities preserved.
