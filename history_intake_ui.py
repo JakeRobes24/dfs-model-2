@@ -10,6 +10,7 @@ from history_intake import (MAX_PACKET, check_recovery_receipt, list_slate_packe
                             recovery_packet_path, retry_recovery_packet, submit_reviewed_slate)
 from history_panel import NOV20_BACKFILL, NOV20_ORIGINAL, owner_can_view_history
 from slate_replay_capture import capture_pool
+from capture_candidate_audit import validate_nba_capture_candidates
 from slate_research import games_for_date
 
 PRODUCTION_CALLBACK = 'https://dfs-model-2-d9e8r22wzuea8frj2jpxxo.streamlit.app/oauth2callback'
@@ -58,6 +59,7 @@ def render_slate_archive(pool, *, slate_date=None, generated_lineups=None, repla
                         archived = capture_pool(pool, audit, schedule, slate_date, datetime.now(timezone.utc),
                                                 input_hashes, market_events=market_events)
                         if archived.replay_before_full_slate_tip.all():
+                            validate_nba_capture_candidates(archived, generated_lineups)
                             packet = make_submission(archived, slate_date, lineups=lineup_csv)
                             st.session_state['history_auto_pending'] = {fingerprint: packet}
                     if packet is None:
