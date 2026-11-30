@@ -75,6 +75,30 @@ class GateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_gate(outcomes=a)
 
+    def test_nonparticipant_does_not_dilute_played_accuracy(self):
+        r = self.run_gate()
+        self.assertEqual(r['verified_nonparticipant_n'], 1)
+        self.assertEqual(r['verified_played_n'], 2)
+        self.assertEqual(r['played_common_support']['n'], 1)
+        self.assertEqual(r['played_common_support']['mae'], {'daily':4.0,'blend':2.0})
+        self.assertEqual(r['eligible_played_common_support']['n'], 1)
+
+    def test_approximate_and_conflict_fail_closed(self):
+        a = [dict(x) for x in self.actual]
+        a[0]['approximate'] = True
+        a[2]['evidence_conflict'] = True
+        r = self.run_gate(outcomes=a)
+        self.assertEqual(r['approximate_outcome_ids'], ['1-a'])
+        self.assertEqual(r['conflicting_outcome_ids'], ['1-c'])
+        self.assertEqual(r['unresolved_ids'], ['1-a','1-c'])
+        self.assertEqual(r['common_support']['n'], 0)
+
+    def test_eligible_requires_affirmative_value(self):
+        r = self.run_gate(frozen_csv=self.csv.replace(b'true,A', b',A'), expected_sha256=None)
+        self.assertEqual(r['played_common_support']['n'], 1)
+        self.assertEqual(r['eligible_played_common_support']['n'], 0)
+        self.assertIsNone(self.run_gate(eligible_field=None)['eligible_played_common_support'])
+
     def test_no_common_support(self):
         r = self.run_gate(outcomes=[self.actual[1]])
         self.assertIn('no_common_forecast_outcome_support',r['blockers'])

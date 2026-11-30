@@ -41,6 +41,9 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
     outcomes: mappings with id, participation (played/confirmed_dnp/
         confirmed_inactive/unknown), actual_fd, source, verified (True only
         after independent final outcome verification), and optional injury flag.
+    Explicit approximate=True or evidence_conflict=True records are unresolved.
+    Report all verified, played-only, injury-excluded played, and (if provided)
+    positively eligible played cohorts separately.
     expected_ids: complete set from original contest export, not from outcomes.
     eligible_field: optional explicit true/false frozen eligibility column;
         status_field: optional archived status column. Neither changes scoring.
@@ -68,10 +71,21 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
     frozen = _index(reader, expected, 'forecast')
     observed = _index(outcomes, expected, 'outcome')
     actuals, unresolved, injuries, excluded_played = {}, [], [], []
+    played, nonparticipants, approximate, conflicts = [], [], [], []
     for pid in sorted(expected):
         row = observed.get(pid, {})
         participation = row.get('participation')
         score = _number(row.get('actual_fd'))
+        # Explicitly approximate or conflicting evidence never enters verified metrics,
+        # even if a caller accidentally sets verified=True. Legacy rows retain semantics.
+        if row.get('evidence_conflict') is True:
+            conflicts.append(pid)
+            unresolved.append(pid)
+            continue
+        if row.get('approximate') is True:
+            approximate.append(pid)
+            unresolved.append(pid)
+            continue
         if (row.get('verified') is not True or not str(row.get('source') or '').strip()
                 or participation not in {'played', 'confirmed_dnp', 'confirmed_inactive'}
                 or score is None):
@@ -80,6 +94,7 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
         if participation != 'played' and score != 0:
             raise ValueError(f'Nonzero result for confirmed nonparticipant {pid}')
         actuals[pid] = score
+        (played if participation == 'played' else nonparticipants).append(pid)
         if row.get('in_game_injury') is True:
             injuries.append(pid)
         if participation == 'played' and eligible_field:
@@ -94,6 +109,10 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
                                          if cohort else None for f in fields},
                 'bias': {f: mean(_number(frozen[p][f])-actuals[p] for p in cohort)
                          if cohort else None for f in fields}}
+    played_common = [p for p in common if p in played]
+    # Eligibility must be affirmative, not merely missing or not explicitly false.
+    eligible_played = ([p for p in played_common if str(frozen[p].get(eligible_field)).strip().lower() in {'true', '1'}]
+                       if eligible_field else None)
     blockers = []
     if set(frozen) != expected:
         blockers.append('missing_frozen_player_records')
@@ -113,6 +132,13 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
             'verified_outcome_n': len(actuals), 'unresolved_ids': unresolved,
             'missing_forecast_ids': missing_forecast,
             'common_support': metrics(common),
+            'played_common_support': metrics(played_common),
+            'played_excluding_injuries': metrics([p for p in played_common if p not in injuries]),
+            'eligible_played_common_support': metrics(eligible_played) if eligible_played is not None else None,
+            'verified_played_n': len(played),
+            'verified_nonparticipant_n': len(nonparticipants),
+            'approximate_outcome_ids': approximate,
+            'conflicting_outcome_ids': conflicts,
             'excluding_confirmed_in_game_injuries': metrics([p for p in common if p not in injuries]),
             'excluded_at_capture_but_played': excluded_played,
             'sha256': digest, 'blockers': blockers,
