@@ -316,3 +316,7 @@ See [full-pool mean-point challenger](validation/nov30-nfl-full-pool-challenger.
 ## November 30 shared NFL game covariance
 
 See [executed larger-group replay](validation/nov30-nfl-shared-game-covariance.md). 99 game matrices; four-player distribution CRPS improves modestly but nominal coverage remains inadequate, whole-game interval score worsens. Shared Gaussian core and three local tests; no live use. Fix prior optimizer regression fixture's inconsistent hard-coded count, preserve exhaustive actual-input optimality assertion; six prior workflows passed, full gate failed one fixture, new CI pending. Preserve original RC1 and prior priorities.
+
+## November 30 NFL forecast-band uncertainty
+
+See [executed marginal calibration replay](validation/nov30-nfl-marginal-scale.md). 1,153 calibration/1,216 evaluation players; 99 games; three local tests. Fixed position/forecast-band variance improves proper scores; leading four same-team coverage 72.77→78.53%, leading four game coverage 64.65→72.73%. Reused history, no live scoring or simulator adoption. Calibration-only relation support and shared covariance maintained. Predecessor all seven CI workflows passed; new CI pending. Preserve original RC1 and all previous predictive work; upcoming slate preparation remains priority at agreed cutoff.
