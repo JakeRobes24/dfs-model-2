@@ -284,3 +284,7 @@ The [rolling forecast monitor](validation/rolling-forecast-monitor.md) adds an e
 ## November 30 source reliability and uncertainty shadow
 
 See [matched source and uncertainty replay](validation/nov30-source-uncertainty-shadow.md). Reject increased PropSims weight on 34 held-out rows after fitting 95 prior matches. Conditional residual intervals improved interval score on 91 held-out played rows with unchanged coverage; retain as shadow only, preserve cohort misses. Generic player-specific extension requires verified identity and five prior dates; no real personal calibration established. Collect fresh comparable NBA/NFL forecast and range receipts; retain all existing predictive priorities, RC1 and registry. No live scoring or deployment change.
+
+## November 30 NFL receiving coherence and workload intervals
+
+See [receiving and workload shadow](validation/nov30-nfl-receiving-workload-shadow.md). Prior-season shrinkage improves receiving subtotal per target on 180 held-out player-seasons; direct/coherent nearly tied. Conditional workload ranges improve interval score on 34 selected player-games per metric (carries, targets, snaps). Reused samples, no weekly full-score or prospective evidence; retain shadows only. Continue passing/rushing, injury-adjusted opportunity, source timing and current live-slate priorities; no MLB or production change. All earlier roadmap entries preserved.
