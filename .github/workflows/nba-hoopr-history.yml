@@ -21,8 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Acquire digest-pinned season data and run chronological replay
-        run: python nba_hoopr_history.py --profile nov30-2010z --output research-output
+      - name: Capture the published asset versions and run the fixed-cutoff replay
+        run: python nba_hoopr_history.py --profile release --output research-output
       - name: Preserve acquisition and evaluation evidence
         if: always()
         uses: actions/upload-artifact@v4

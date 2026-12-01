@@ -86,3 +86,79 @@ def test_capture_profile_diff_is_explicit_and_does_not_modify_original():
 
     assert set(PROFILE_DELTAS['nov30-2010z'])=={'player_box_2027.csv'}
     assert PROFILE_DELTAS['nov30-2010z']['player_box_2027.csv'][2]!=ASSETS['player_box_2027.csv'][2]
+
+
+def test_rolling_metadata_freezes_current_assets_and_requires_completed_year_pins(monkeypatch):
+    import json
+    import nba_hoopr_history as capture
+
+    def response(request, timeout):
+        tag=request.full_url.rsplit('/',1)[-1]
+        matches=[]
+        for i,(name,(kind,size,digest)) in enumerate(ASSETS.items(),start=1):
+            if kind!=tag:
+                continue
+            if name in capture.CURRENT_SEASON:
+                size+=1
+                digest='a'*64
+            matches.append(dict(name=name,size=size,digest='sha256:'+digest,id=i,
+                                state='uploaded',updated_at='2026-12-01T00:00:00Z',
+                                browser_download_url=capture.ROOT+tag+'/'+name))
+        return io.BytesIO(json.dumps(dict(tag_name=tag, assets=matches)).encode())
+
+    monkeypatch.setattr(capture,'urlopen',response)
+    frozen=capture.release_manifest()
+    assert set(frozen)==set(ASSETS)
+    assert {frozen[n]['digest'] for n in capture.CURRENT_SEASON}=={'a'*64}
+    assert frozen['player_box_2026.csv']['digest']==ASSETS['player_box_2026.csv'][2]
+
+    def wrong_completed_asset(request,timeout):
+        raw=json.load(response(request,timeout))
+        for a in raw['assets']:
+            if a['name']=='player_box_2026.csv':
+                a['digest']='sha256:'+'b'*64
+        return io.BytesIO(json.dumps(raw).encode())
+
+    monkeypatch.setattr(capture,'urlopen',wrong_completed_asset)
+    with pytest.raises(ValueError,match='Completed-season pin changed'):
+        capture.release_manifest()
+
+
+def test_rolling_download_retries_stale_bytes_but_stays_on_frozen_digest(monkeypatch,tmp_path):
+    import nba_hoopr_history as capture
+    calls=[]
+    def fetch(request,timeout):
+        calls.append(request.full_url)
+        return io.BytesIO(b'older' if len(calls)==1 else b'exact')
+    monkeypatch.setattr(capture,'urlopen',fetch)
+    name='player_box_2027.csv'
+    got=capture.download(name,tmp_path,profile='release',
+                         resolved=dict(tag=ASSETS[name][0],size=5,digest=capture.sha(b'exact')))
+    assert got['sha256']==capture.sha(b'exact')
+    assert len(calls)==2 and calls[1].split('?')[0]==calls[0]
+
+
+def test_offline_archive_rejects_unpinned_rolling_and_tampered_static(monkeypatch,tmp_path):
+    import json
+    from zipfile import ZipFile
+    import nba_hoopr_history as capture
+
+    name='player_box_2027.csv'
+    new=b'hello'
+    monkeypatch.setattr(capture,'ASSETS',{name:('tag',len(new),capture.sha(new))})
+    source=tmp_path/'archive.zip'
+    with ZipFile(source,'w') as z:
+        z.writestr(name,new)
+        z.writestr('summary.json',json.dumps({'release_profile':'release','errors':{},
+                   'provenance':{name:{'bytes':len(new),'sha256':capture.sha(new)}}}))
+    fingerprint=capture.sha(source.read_bytes())
+    for profile in ('original','release'):
+        assert capture.archive_inputs(source,profile,fingerprint)==({name:new},fingerprint)
+    with pytest.raises(ValueError,match='independently saved'):
+        capture.archive_inputs(source,'release')
+    with pytest.raises(ValueError,match='archive fingerprint mismatch'):
+        capture.archive_inputs(source,'original','b'*64)
+    with ZipFile(source,'w') as z:
+        z.writestr(name,b'alter')
+    with pytest.raises(ValueError,match='member fingerprint mismatch'):
+        capture.archive_inputs(source,'original')

@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import mean
 from zipfile import ZipFile
 
+from nfl_multi_td_replay import multi_td_probability
 from nfl_play_opportunity_research import extract
 from nfl_public_weekly_research import YEARS, num
 from nfl_snap_pressure_research import calendar, records, stat_index
@@ -103,23 +104,28 @@ def evaluate(rows):
         if min(len(train),len(test))<50:
             result[channel]={'n':len(test),'status':'insufficient_support'}
             continue
-        def grade(group,w,location,mix=0):
+        def grade(group,w,location,mix=0,*,tails=False):
             if not group:
                 return {'n':0}
-            error=[]; Brier=[]
-            for r in group:
-                mu=forecast(r,w,field_position=location,mix_weight=mix)
-                error.append(abs(mu-r['actual']))
-                Brier.append((-expm1(-mu)-(r['actual']>0))**2)
-            return dict(n=len(group),events=sum(r['actual']>0 for r in group),
-                        mae=mean(error),brier=mean(Brier))
+            means = [forecast(r,w,field_position=location,mix_weight=mix) for r in group]
+            actuals = [r['actual'] for r in group]
+            result = dict(n=len(group),events=sum(t>0 for t in actuals),
+                          mae=mean(abs(mu-t) for mu,t in zip(means,actuals)),
+                          brier=mean((-expm1(-mu)-(t>0))**2 for mu,t in zip(means,actuals)))
+            if tails:
+                tail_probabilities = multi_td_probability(means)
+                result.update(multi_td_events=sum(t>=2 for t in actuals),
+                              multi_td_mean_probability=float(mean(tail_probabilities)),
+                              multi_td_brier=float(mean((p-(t>=2))**2
+                                                        for p,t in zip(tail_probabilities,actuals))))
+            return result
         fit={m:min(GRID,key=lambda w:(grade(train,w,m)['brier'],w)) for m in (False,True)}
         weights,mix=min(((w,m) for w in GRID for m in LOCATION_MIX),
                         key=lambda x:(grade(train,x[0],True,x[1])['brier'],x))
         def both(group):
-            return dict(overall_rate=grade(group,fit[False],False),
-                        location_rates=grade(group,fit[True],True),
-                        pooled_location_mix=grade(group,weights,True,mix))
+            return dict(overall_rate=grade(group,fit[False],False,tails=True),
+                        location_rates=grade(group,fit[True],True,tails=True),
+                        pooled_location_mix=grade(group,weights,True,mix,tails=True))
         result[channel]=dict(train=len(train),weights={'overall_rate':fit[False],'location_rates':fit[True],
                              'pooled_location_mix_rate':weights,'pooled_location_mix_share':mix},holdout=both(test),
                 by_position={p:both([r for r in test if r['position']==p]) for p in sorted(positions)})

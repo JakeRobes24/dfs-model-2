@@ -12,10 +12,12 @@ import io
 import json
 from math import isfinite
 from pathlib import Path
+import re
 from statistics import mean
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
+from zipfile import ZipFile
 
 ROOT = 'https://github.com/sportsdataverse/sportsdataverse-data/releases/download/'
 ASSETS = {
@@ -42,13 +44,61 @@ GRID=(0,.25,.5,.75,1)
 def sha(b):return hashlib.sha256(b).hexdigest()
 
 
-def download(name, folder, *, profile='original'):
-    assets = ASSETS if profile=='original' else {**ASSETS, **PROFILE_DELTAS[profile]}
-    tag,size,digest=assets[name]
-    url=ROOT+tag+'/'+name
+RELEASE_API = 'https://api.github.com/repos/sportsdataverse/sportsdataverse-data/releases/tags/'
+HEADERS = {'User-Agent': 'DFS-Model-2 historical-research', 'Cache-Control': 'no-cache'}
+CURRENT_SEASON = {'player_box_2027.csv', 'nba_schedule_2027.csv'}
+
+
+def profile_assets(profile):
+    return ASSETS if profile == 'original' else {**ASSETS, **PROFILE_DELTAS[profile]}
+
+
+def release_manifest():
+    """Resolve the published digests before download; freeze both same-run versions."""
+    resolved = {}
+    for tag in sorted({v[0] for v in ASSETS.values()}):
+        url = RELEASE_API + tag
+        headers = {**HEADERS, 'Accept': 'application/vnd.github+json'}
+        with urlopen(Request(url, headers=headers), timeout=20) as response:
+            raw = response.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError('Oversized GitHub release metadata')
+        release = json.loads(raw)
+        if release.get('tag_name') != tag:
+            raise ValueError('SportsDataverse release tag mismatch')
+        for name, (expected_tag, pinned_size, pinned_digest) in ASSETS.items():
+            if expected_tag != tag:
+                continue
+            matches = [a for a in release['assets'] if a.get('name') == name]
+            if len(matches) != 1:
+                raise ValueError('Missing or duplicate release asset: ' + name)
+            asset = matches[0]
+            digest = re.fullmatch(r'sha256:([0-9a-f]{64})', str(asset.get('digest')))
+            if (not digest or type(asset.get('size')) is not int or not 0 < asset['size'] <= 32_000_000
+                    or type(asset.get('id')) is not int or asset['id'] <= 0
+                    or asset.get('state') != 'uploaded'
+                    or asset.get('browser_download_url') != ROOT + tag + '/' + name):
+                raise ValueError('Invalid published release asset identity: ' + name)
+            stamp = datetime.fromisoformat(asset['updated_at'].replace('Z','+00:00'))
+            if stamp.tzinfo is None:
+                raise ValueError('Release asset update time lacks timezone: ' + name)
+            if name not in CURRENT_SEASON and (asset['size'], digest[1]) != (pinned_size, pinned_digest):
+                raise ValueError('Completed-season pin changed: ' + name)
+            resolved[name] = dict(tag=tag, size=asset['size'], digest=digest[1], asset_id=asset['id'],
+                                  updated_at=stamp.isoformat(), metadata_sha256=sha(raw),
+                                  metadata_observed_at=datetime.now(timezone.utc).isoformat())
+    return resolved
+
+
+def download(name, folder, *, profile='original', resolved=None):
+    if resolved is None:
+        tag, size, digest = profile_assets(profile)[name]
+    else:
+        tag, size, digest = (resolved[k] for k in ('tag','size','digest'))
+    url = ROOT + tag + '/' + name
+
     def read_asset(request_url):
-        headers = {'User-Agent': 'DFS-Model-2 historical-research', 'Cache-Control': 'no-cache'}
-        with urlopen(Request(request_url, headers=headers), timeout=40) as response:
+        with urlopen(Request(request_url, headers=HEADERS), timeout=40) as response:
             return response.read(size + 1)
 
     try:
@@ -58,10 +108,52 @@ def download(name, folder, *, profile='original'):
             raise
         exc.close()
         raw = read_asset(f'{url}?dfs_refresh={uuid4().hex}')
-    if len(raw)!=size or sha(raw)!=digest:
-        raise ValueError('Release asset changed or incomplete: '+name)
+    else:
+        # A stale redirect can deliver the last complete version. Retry only a
+        # rolling capture and verify against exactly the same frozen digest.
+        if resolved is not None and (len(raw) != size or sha(raw) != digest):
+            raw = read_asset(f'{url}?dfs_refresh={uuid4().hex}')
+    if len(raw) != size or sha(raw) != digest:
+        raise ValueError('Release asset changed or incomplete: ' + name)
     (folder/name).write_bytes(raw)
     return dict(url=url,bytes=size,sha256=digest,observed_at=datetime.now(timezone.utc).isoformat())
+
+
+def archive_inputs(path, profile, expected_digest=None):
+    """Read trusted static pins or an independently pinned rolling archive."""
+    if profile == 'release' and expected_digest is None:
+        raise ValueError('Release archive requires an independently saved SHA-256')
+    if path.stat().st_size > 64_000_000:
+        raise ValueError('Oversized replay archive')
+    raw = path.read_bytes()
+    archive_sha = sha(raw)
+    if expected_digest is not None and archive_sha != expected_digest:
+        raise ValueError('Replay archive fingerprint mismatch')
+    with ZipFile(io.BytesIO(raw)) as zipped:
+        names = zipped.namelist()
+        if len(names) != len(set(names)) or not set(ASSETS) <= set(names):
+            raise ValueError('Missing or duplicate replay archive members')
+        if profile == 'release':
+            if 'summary.json' not in names or zipped.getinfo('summary.json').file_size > 1_000_000:
+                raise ValueError('Missing or oversized rolling replay receipt')
+            prior = json.loads(zipped.read('summary.json'))
+            if prior.get('release_profile') != 'release' or prior.get('errors') != {}:
+                raise ValueError('Archive is not a successful rolling capture')
+            expected = prior['provenance']
+        else:
+            expected = {name:{'bytes':size, 'sha256':digest}
+                        for name, (_,size,digest) in profile_assets(profile).items()}
+        inputs = {}
+        for name in ASSETS:
+            pin = expected[name]
+            if (type(pin['bytes']) is not int or not 0 < pin['bytes'] <= 32_000_000
+                    or zipped.getinfo(name).file_size != pin['bytes']):
+                raise ValueError('Replay archive member size mismatch: ' + name)
+            value = zipped.read(name)
+            if sha(value) != pin['sha256']:
+                raise ValueError('Replay archive member fingerprint mismatch: ' + name)
+            inputs[name] = value
+    return inputs, archive_sha
 
 
 def read(raw, fields):
@@ -216,25 +308,46 @@ def evaluate(train,test):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--profile', choices=('original',*PROFILE_DELTAS), default='original')
-    a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=True)
-    meta={};report={'research_only':True,'release_profile':a.profile,'provenance':meta,'coverage':{},'errors':{}}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--profile',choices=('original',*PROFILE_DELTAS,'release'),default='original')
+    parser.add_argument('--archive',type=Path)
+    parser.add_argument('--archive-sha256')
+    parser.add_argument('--cutoff',type=date.fromisoformat,default=CUTOFF)
+    args=parser.parse_args()
+    if args.archive_sha256 is not None and (args.archive is None or not re.fullmatch(r'[0-9a-f]{64}',args.archive_sha256)):
+        parser.error('--archive-sha256 requires an archive and a 64-character SHA-256')
+    args.output.mkdir(parents=True,exist_ok=True)
+    meta={}
+    report=dict(research_only=True,release_profile=args.profile,cutoff_exclusive=args.cutoff.isoformat(),
+                provenance=meta,coverage={},errors={})
     try:
-        for name in ASSETS:meta[name]=download(name,a.output,profile=a.profile)
+        if args.archive is not None:
+            inputs, archive_sha = archive_inputs(args.archive,args.profile,args.archive_sha256)
+            report['archive_sha256']=archive_sha
+            meta.update({name:{'bytes':len(raw),'sha256':sha(raw)} for name,raw in inputs.items()})
+        else:
+            manifest=release_manifest() if args.profile=='release' else None
+            if manifest is not None:
+                report['published_asset_manifest']=manifest
+            for name in ASSETS:
+                meta[name]=download(name,args.output,profile=args.profile,
+                                    resolved=manifest[name] if manifest else None)
+            inputs={name:(args.output/name).read_bytes() for name in ASSETS}
         data={}; participation={2026:[],2027:[]}
         for year in (2026,2027):
-            rows,coverage=build((a.output/f'nba_schedule_{year}.csv').read_bytes(),(a.output/f'player_box_{year}.csv').read_bytes(),year,participation_rows=participation[year])
+            rows,coverage=build(inputs[f'nba_schedule_{year}.csv'],inputs[f'player_box_{year}.csv'],year,
+                                cutoff=args.cutoff,participation_rows=participation[year])
             data[year]=rows;report['coverage'][year]=coverage
         report['evaluation']=evaluate(data[2026],data[2027])
         from nba_hoopr_participation import evaluate as evaluate_participation,evaluate_production
         report['participation_evaluation']=evaluate_participation(participation[2026],participation[2027])
         report['unconditional_production_evaluation']=evaluate_production(participation[2026],participation[2027])
-        (a.output/'participation-replay.json').write_text(json.dumps(participation,allow_nan=False))
-        (a.output/'matched-replay.json').write_text(json.dumps(data,allow_nan=False))
+        (args.output/'participation-replay.json').write_text(json.dumps(participation,allow_nan=False))
+        (args.output/'matched-replay.json').write_text(json.dumps(data,allow_nan=False))
     except Exception as exc:
         report['errors']['acquisition_or_replay']=str(exc)
-    (a.output/'summary.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
+    (args.output/'summary.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
     print(json.dumps(report,indent=2,allow_nan=False))
     if report['errors']:raise SystemExit(1)
 

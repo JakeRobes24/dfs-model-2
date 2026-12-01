@@ -1,5 +1,12 @@
 # Rolling slate readiness and development priorities
 
+## December 1 SportsDataverse archive recovery and touchdown tail tests
+
+- **NBA archival reliability:** reproduce the exact historical ZIP offline. New research acquisition freezes upstream release metadata before transfer, verifies all four assets, and preserves completed-season pins and a fixed grading cutoff. Archive verification and historical replay remain usable when a moving asset changes.
+- **NBA forecast evidence:** completed the pending unconditional FD production run on 3,929 resolved later player-games. Combined prior-only availability and minutes update improved equal-date MAE from 7.36527 to 7.29885. Recent production-rate weight fit to zero. Continue prospective validation, official tracking and full-pool numerics. No live promotion.
+- **NFL:** the predicted two-touchdown tail held up better with overall rates than with location-stratified rates on 434 later rushing and 678 receiving rows. Preserve the input, grade and Brier results; continue high-value role, tracking, market and volume research.
+- **RC1 and preservation:** continue hosted save/restore, exact workflow and final-lock evidence, whole-pool alternatives, calibrated tournaments and post-slate learning. [Results and recovery command](validation/dec01-sportsdataverse-archive-recovery.md) · [Private checkpoint](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-12-01-sportsdataverse-archive-recovery.md)
+
 ## December 1 official tracking and touchdown conversion follow-through
 
 - **NBA:** added a repeatable public tracking capture with exact game/player joins, missing-source receipts, and one-date passing scopes. Replayed 1,863 data-supported player-games with a complete 218-game calendar. Reject the defended-rim blocks prior on 195 holdouts. Shot-contest mix adds little to generic shrinkage on 101 holdouts. Keep earlier rebound-chance and potential-assist priorities, and widen coverage before any live changes.
