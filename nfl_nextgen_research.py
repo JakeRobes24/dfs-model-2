@@ -246,6 +246,27 @@ def build_pairs(rows, teams):
     return pairs,dict(skip)
 
 
+def historical_coverage(kind, stats, matched, pairs):
+    """Positive-opportunity counting-stat denominator, not a DFS player pool."""
+    positions, volume = {'passing': (('QB',),'attempts'),
+                         'rushing': (('RB',),'carries'),
+                         'receiving': (('RB','WR','TE'),'targets')}[kind]
+    output = []
+    pair_keys = {(r['year'],r['week'],r['team'],r['id']) for r in pairs}
+    for year in LIMITS:
+        for pos in positions:
+            universe = {k for k,r in stats.items() if k[0]==year and r['position']==pos
+                        and r.get(volume) is not None and r[volume]>0}
+            n = len(universe)
+            hits = len(universe.intersection(matched))
+            evaluated = len(universe.intersection(pair_keys))
+            output.append(dict(year=year,position=pos,positive_opportunity_rows=n,
+                               matched_tracking_rows=hits,unmatched_tracking_rows=n-hits,
+                               four_game_pairs=evaluated,
+                               matched_pct=100*hits/n if n else None))
+    return output
+
+
 def evaluate(rows):
     train=[r for r in rows if r['year']==2025]
     holdout=[r for r in rows if r['year']==2026]
@@ -257,8 +278,15 @@ def evaluate(rows):
         return dict(status='insufficient_support',train_n=len(train),holdout_n=len(holdout))
     fit=min(GRID,key=lambda w:(loss(train,w),w))
     def summary(group):
+        # Actual-volume errors isolate efficiency retrospectively. These must
+        # never be used as pregame projected counts or as a selection input.
+        def conditional(w):
+            return mean(abs(r['actual']-r['actual_volume']*((1-w)*r['baseline_rate']+w*r['ngs_rate']))
+                        for r in group)
         return dict(n=len(group),players=len({r['id'] for r in group}),
                     baseline_mae=loss(group,0),candidate_mae=loss(group,fit),
+                    conditional_actual_volume_baseline_mae=conditional(0),
+                    conditional_actual_volume_candidate_mae=conditional(fit),
                     volume_mae=mean(abs(r['actual_volume']-r['forecast_volume']) for r in group))
     return dict(status='historical_research_only',weight=fit,train=summary(train),holdout=summary(holdout),
                 by_position={p:summary([r for r in holdout if r['position']==p]) for p in sorted({r['position'] for r in holdout})})
@@ -309,6 +337,7 @@ def main(output):
                 matched,skips=matched_rows(raw[kind],kind,stats)
                 pairs,excluded=build_pairs(matched,teams)
                 results[kind]=dict(matched=len(matched),exclusions=skips,pair_exclusions=excluded,
+                                   coverage=historical_coverage(kind,stats,matched,pairs),
                                    evaluation=evaluate(pairs))
                 (output/(kind+'-pairs.json')).write_text(json.dumps(pairs,allow_nan=False))
             except Exception as exc:

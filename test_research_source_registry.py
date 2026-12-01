@@ -459,8 +459,8 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
         'Integrated advisory reference': 7,
-        'Manual or historical research': 15,
-        'Candidate / further verification': 28,
+        'Manual or historical research': 16,
+        'Candidate / further verification': 27,
     }
     accepted = set(inventory.index[inventory['NBA eligible point family']])
     assert accepted == {NBA_FORECAST_PROVIDERS[k] for k in POINT_SOURCE_GROUPS.values()}
@@ -519,5 +519,6 @@ def test_ngs_registry_is_historical_not_a_second_projection_vote():
     row = source_inventory().set_index('Source').loc['NFL Next Gen Stats']
     assert not row['NFL automatic point consensus']
     assert 'thresholds' in row['Research purpose']
+    assert row['Highest established use'] == 'Manual or historical research'
     assert 'NFL Next Gen Stats' in set(research_checklist('NFL').Source)
     assert 'NFL Next Gen Stats' not in set(research_checklist('NBA').Source)

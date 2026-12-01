@@ -64,3 +64,23 @@ def test_gzip_normalization_and_merging_preserves_rows():
     assert parse_csv(merged)[0]==[dict(season='2025',week='1'),dict(season='2026',week='2')]
     with pytest.raises(ValueError):
         merge_assets([first,b'season,other\n2026,2\n'])
+
+
+def test_historical_coverage_counts_missing_positive_opportunity_rows():
+    from nfl_nextgen_research import historical_coverage
+    a=(2025,1,'KC','00-1'); b=(2025,1,'KC','00-2'); c=(2025,1,'KC','00-3')
+    stats={a:dict(position='QB',attempts=20),b:dict(position='QB',attempts=3),
+           c:dict(position='QB',attempts=0)}
+    rows=historical_coverage('passing',stats,{a:{}},[])
+    assert rows[0]['positive_opportunity_rows']==2
+    assert rows[0]['matched_tracking_rows']==1 and rows[0]['unmatched_tracking_rows']==1
+    assert rows[0]['matched_pct']==50 and rows[0]['four_game_pairs']==0
+    assert rows[1]['matched_pct'] is None
+
+def test_actual_volume_diagnostic_does_not_replace_forecast_volume():
+    rows=[dict(year=y,id=str(i),position='QB',forecast_volume=20,baseline_rate=.5,ngs_rate=.6,
+               actual=12,actual_volume=24) for y in (2025,2026) for i in range(60)]
+    r=evaluate(rows)
+    assert r['weight']==1 and r['holdout']['candidate_mae']==0
+    assert r['holdout']['conditional_actual_volume_baseline_mae']==0
+    assert r['holdout']['conditional_actual_volume_candidate_mae']>2

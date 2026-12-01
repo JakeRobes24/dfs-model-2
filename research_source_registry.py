@@ -63,7 +63,7 @@ SOURCES = (
     ('SlateSims','Not applicable','Public historical usage candidate','Public aggregate usage leaders; advanced views may require free email. Routes reconstructed from on-field dropbacks, not charted routes. Shared nflverse/ffopportunity provenance; no independent projection vote.'),
     ('NFL Data Warehouse','Not applicable','Public historical usage candidate','Advertised weekly game-log and CSV export with opportunities and efficiency; inspected response contains no numeric player table. Supplied input lineage and expected-point scoring unverified. No automatic vote.'),
     ('Statsbench','Not applicable','Public postgame snap-count candidate','Week 12 offensive snaps and rounded shares matched 25 spot checks against NFL gamebooks and an official club snap report. Retrieve and save the dated opponent/week section; upstream lineage and release lag unverified. Postgame research only, no projection or independent vote.'),
-    ('NFL Next Gen Stats','Not applicable','Public historical efficiency candidate','Weekly passing completion expectation, rushing expected yards and receiving separation/YAC metrics from NFL tracking via nflverse. Same underlying NGS lineage; minimum opportunity thresholds censor coverage. No automatic scoring vote; verify publication lag and exact weekly IDs.'),
+    ('NFL Next Gen Stats','Not applicable','Historical research','Verified automated weekly tracking acquisition: 839 passing, 850 rushing and 1876 receiving matched observations across 2025 and 2026 through week 11 (December 1 capture). Minimum opportunity thresholds censor coverage. Same NFL tracking lineage via nflverse; no automatic scoring vote. Verify publication lag before prospective use.'),
     ('StatSplits','Public postgame basic box candidate','Not applicable','Nov. 30 game-level basic production and minutes supported 115 exact contest joins over six final games. The inspected table has rounded minutes and omits steals, blocks and turnovers. Derived splits and input availability need verification before any pregame use.'),
 )
 # Verified public access paths; links are not evidence of current coverage.
@@ -213,7 +213,7 @@ MANUAL_HISTORICAL = {
     'Courtside', 'Drop Coverage', 'DraftEdge', 'RotoQL / stat-api',
     'Linemate', 'WalterPicks', 'TheCapper', 'The Fantasy Footballers',
     'Fantasy Points', 'FantasySharks', 'Upper Hand Fantasy', 'FTN via nflverse', 'nflverse public data releases',
-    'PBP Stats', 'SumerSports',
+    'PBP Stats', 'SumerSports', 'NFL Next Gen Stats',
 }
 NBA_POINT_FAMILIES = {'Daily Fantasy Fuel', 'PropSims', 'RotoGrinders', 'LineupExperts'}
 NBA_MINUTE_PROVIDERS = {'RotoWire', 'NBA House', 'PropSims', 'RotoGrinders'}

@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 verified NGS historical results
+
+- All ten workflows passed on 2b093bd3b1fbb42d5c4f315aac49d915d3a8e7c6. The public gzip assets were successfully acquired and preserved. Promote NGS to established historical research in the 58-source registry, not a live projection source.
+- Exact matched rows: passing 839, rushing 850, receiving 1876. Held-out 2026 component comparisons: completions 4.4963 to 4.4275 MAE (136 rows), rushing yards 29.5833 to 30.0736 (66), receiving yards 33.6933 to 33.3600 (97). WR improves but TE worsens; no scoring promotion. Add positive-opportunity coverage denominators and separate common-actual-volume efficiency diagnostics to the automated report. Do not tune on these same holdout outcomes.
+- [Verified NGS benchmark receipt](validation/dec01-nextgen-verified-results.md). Keep exact-input RC1 acceptance, NBA and NFL rate/opportunity improvements, market coverage, simulations, source access, personal logic and all earlier roadmap priorities active. No production deployment.
+
 ## December 1 Next Gen Stats release recovery
 
 - The first acquisition attempt downloaded counting stats and schedule but all three documented combined CSV URLs returned HTTP 404 (run 46595894154). Preserve the failed capture as evidence. The new importer reads the public release inventory, selects a complete season pair or published combined asset, supports CSV, gzip and parquet, preserves source bytes and hashes, and grades each available component separately. Tests and actual coverage remain pending; do not claim live NGS access or improved accuracy yet.
