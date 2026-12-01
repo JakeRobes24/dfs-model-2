@@ -4,6 +4,8 @@ on:
     paths:
       - 'nba_hoopr_history.py'
       - 'test_nba_hoopr_history.py'
+      - 'nba_hoopr_participation.py'
+      - 'test_nba_hoopr_participation.py'
       - '.github/workflows/nba-hoopr-history.yml'
   workflow_dispatch:
 permissions:

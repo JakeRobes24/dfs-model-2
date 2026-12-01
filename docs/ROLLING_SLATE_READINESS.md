@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 QB competitive results and NBA participation benchmark
+
+- Verified QB research run 46602480584: matched competitive rushing-volume MAE improved 1.831336 to 1.583904 in 2025 (292 rows), 1.616776 to 1.407895 in 2026 (152). Competitive red-zone and inside-five count MAE also improved modestly in both periods. [Results and limitations](validation/dec01-qb-competitive-results.md).
+- Add chronological NBA participation and unconditional minutes benchmark to digest-pinned SportsDataverse capture. Identify players exclusively from six prior complete team boxes; require explicit prior row identity, distinguish DNP from absent/unknown outcomes, retain missing target coverage. Fit recent-two versus prior-six participation frequency on earlier season Brier error, compare later season unconditional minutes on identical observed outcomes. Five regression cases added. No live availability or scoring change. Execution pending.
+- Continue original full NBA/NFL source, market, predictive, simulation, personal challenger, post-slate and RC1 hosted acceptance roadmap. MLB remains deferred.
+
 ## December 1 verified QB carry reconciliation and competitive workload study
 
 - Public research run 46602190834 confirms 2025 positive QB carry records 339/584 to 584/584, 2026 203/343 to 343/343, no lost matches and all recovered records have complete yardlines. Explicitly attributed kneels explain the mismatch. [Verified receipt](validation/dec01-qb-kneel-results.md).

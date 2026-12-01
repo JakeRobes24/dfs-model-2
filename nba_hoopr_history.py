@@ -94,7 +94,7 @@ def flag(v):
     raise ValueError('Unknown boolean flag')
 
 
-def build(schedule_raw, box_raw, year, *, cutoff=CUTOFF):
+def build(schedule_raw, box_raw, year, *, cutoff=CUTOFF, participation_rows=None):
     dates={}; teams=defaultdict(list); issues=Counter()
     for r in read(schedule_raw,SCHEDULE):
         if r['season']!=str(year) or r['season_type']!='2':continue
@@ -175,6 +175,11 @@ def build(schedule_raw, box_raw, year, *, cutoff=CUTOFF):
                     actual_minutes=p['minutes'],actual_fd=p['fd'],m6=mean(m),m2=mean(m[-2:]),
                     m4=mean(m[-4:]),old4=mean(m[:4]),rate6=sum(f)/sum(m),rate2=sum(f[-2:])/sum(m[-2:]),
                     prior_games=prev,prior_days=[d.isoformat() for d in days]))
+    if participation_rows is not None:
+        from nba_hoopr_participation import build_participation
+        participation,participation_excluded=build_participation(dates,teams,verified,year)
+        participation_rows.extend(participation)
+        issues.update({'participation_'+k:v for k,v in participation_excluded.items()})
     return pairs,dict(scheduled=len(dates),final=sum(g['complete'] for g in dates.values()),
         verified_games=len(verified),played_rows=sum(p is not None for g in verified.values() for r in g.values() for p in r.values()),
         explicit_dnp_rows=sum(p is None for g in verified.values() for r in g.values() for p in r.values()),
@@ -217,11 +222,14 @@ def main():
     meta={};report={'research_only':True,'release_profile':a.profile,'provenance':meta,'coverage':{},'errors':{}}
     try:
         for name in ASSETS:meta[name]=download(name,a.output,profile=a.profile)
-        data={}
+        data={}; participation={2026:[],2027:[]}
         for year in (2026,2027):
-            rows,coverage=build((a.output/f'nba_schedule_{year}.csv').read_bytes(),(a.output/f'player_box_{year}.csv').read_bytes(),year)
+            rows,coverage=build((a.output/f'nba_schedule_{year}.csv').read_bytes(),(a.output/f'player_box_{year}.csv').read_bytes(),year,participation_rows=participation[year])
             data[year]=rows;report['coverage'][year]=coverage
         report['evaluation']=evaluate(data[2026],data[2027])
+        from nba_hoopr_participation import evaluate as evaluate_participation
+        report['participation_evaluation']=evaluate_participation(participation[2026],participation[2027])
+        (a.output/'participation-replay.json').write_text(json.dumps(participation,allow_nan=False))
         (a.output/'matched-replay.json').write_text(json.dumps(data,allow_nan=False))
     except Exception as exc:
         report['errors']['acquisition_or_replay']=str(exc)
