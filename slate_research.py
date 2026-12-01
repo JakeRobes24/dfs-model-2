@@ -16,6 +16,7 @@ import pandas as pd
 import pdfplumber
 
 from model import consensus, norm
+from evidence import publication_times, unconditional_mask, validate_sources
 from prelock import REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
 
@@ -1119,15 +1120,13 @@ def points_consensus(projections, evidence, as_of):
     if frame.empty:
         return pd.DataFrame(columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
     frame['family'] = frame.source.map(POINT_SOURCE_GROUPS)
-    dated = frame.observed_at.astype('string').fillna('').str.strip()
-    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
-    frame['time'] = pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+    frame['time'] = publication_times(frame['published_at'] if 'published_at' in frame else frame.observed_at)
     frame['points'] = pd.to_numeric(frame.points, errors='coerce')
     # Minutes are paired only when supplied alongside the same provider's points.
     frame['paired_minutes'] = pd.to_numeric(frame.get('paired_minutes', pd.Series(index=frame.index, dtype=float)), errors='coerce')
     frame['paired_minutes'] = frame.paired_minutes.where(frame.paired_minutes.gt(0) & frame.paired_minutes.le(60))
     age = (pd.Timestamp(as_of) - frame.time).dt.total_seconds() / 3600
-    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150)].copy()
+    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150) & unconditional_mask(frame)].copy()
     news = pd.DataFrame(evidence)
     if not news.empty:
         affecting = news.loc[news.official.eq(True) & (
@@ -1182,6 +1181,15 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     if manual_history is not None:
         existing = {norm(name) for name in manual_history.player}
         history = pd.concat([history.loc[~history.player.map(norm).isin(existing)], manual_history], ignore_index=True)
+    if manual_minutes is not None:
+        checked = validate_sources(manual_minutes)
+        published = pd.to_datetime(checked.observed_at, utc=True, errors='coerce')
+        cutoff = pd.Timestamp(as_of)
+        if cutoff.tzinfo is None:
+            raise ValueError('Manual minutes require a timezone-aware as-of time')
+        accepted = (checked.valid_minutes & published.between(cutoff - pd.Timedelta(hours=6), cutoff)
+                    & checked.source.astype('string').fillna('').str.strip().ne(''))
+        manual_minutes = checked.loc[accepted].copy()
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
         result['recent_mpg'] = None
