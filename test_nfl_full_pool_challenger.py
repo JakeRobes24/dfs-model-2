@@ -133,9 +133,14 @@ def test_nfl_staging_exposes_exact_single_game_alternatives():
     app = AppTest.from_file(str(Path(__file__).with_name('app_nfl_staging.py'))).run()
     app.radio[0].set_value('Single game')
     app.text_input[0].set_value(kw['contest_id'])
-    app.file_uploader[0].upload('contest.csv', c, 'text/csv')
+    app.file_uploader[0].upload(f"{kw['slate_date']}-contest.csv", c, 'text/csv')
     app.file_uploader[1].upload('daily.csv', d, 'text/csv')
     app.run()
+    wrong = dict(bundle, slate_date='2025-01-01')
+    next(w for w in app.file_uploader if w.label=='Full-pool review bundle JSON').upload(
+        'wrong_date.json', json.dumps(wrong).encode(), 'application/json').run()
+    next(w for w in app.button if w.label=='Find legal full-pool alternatives').click().run()
+    assert any('slate date must match' in e.value for e in app.error)
     next(w for w in app.file_uploader if w.label=='Full-pool review bundle JSON').upload(
         'bundle.json', json.dumps(bundle).encode(), 'application/json').run()
     next(w for w in app.button if w.label=='Find legal full-pool alternatives').click().run()

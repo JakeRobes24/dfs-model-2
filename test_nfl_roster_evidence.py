@@ -42,3 +42,10 @@ def test_missing_source_or_naive_time_rejected():
 def test_duplicate_pool_rejected():
     with pytest.raises(ValueError):
         reconcile_roster([P,P], [E], cutoff_utc=CUTOFF)
+
+
+def test_recent_observation_does_not_rehabilitate_prior_matchup_report():
+    stale = dict(E, published_at='2026-11-22T16:30:00Z')
+    audit = result([stale])
+    assert audit['rejected'][0]['reason'] == 'stale_game_day_status'
+    assert audit['rows'][0]['decision'] == 'unresolved_requires_game_day_evidence'

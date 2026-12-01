@@ -13,7 +13,9 @@ import json
 from math import isfinite
 from pathlib import Path
 from statistics import mean
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 ROOT = 'https://github.com/sportsdataverse/sportsdataverse-data/releases/download/'
 ASSETS = {
@@ -35,8 +37,18 @@ def sha(b):return hashlib.sha256(b).hexdigest()
 def download(name, folder):
     tag,size,digest=ASSETS[name]
     url=ROOT+tag+'/'+name
-    with urlopen(Request(url,headers={'User-Agent':'DFS-Model-2 historical-research'}),timeout=40) as response:
-        raw=response.read(size+1)
+    def read_asset(request_url):
+        headers = {'User-Agent': 'DFS-Model-2 historical-research', 'Cache-Control': 'no-cache'}
+        with urlopen(Request(request_url, headers=headers), timeout=40) as response:
+            return response.read(size + 1)
+
+    try:
+        raw = read_asset(url)
+    except HTTPError as exc:
+        if exc.code != 618 or 'jwt:expired' not in str(exc.reason).lower():
+            raise
+        exc.close()
+        raw = read_asset(f'{url}?dfs_refresh={uuid4().hex}')
     if len(raw)!=size or sha(raw)!=digest:
         raise ValueError('Release asset changed or incomplete: '+name)
     (folder/name).write_bytes(raw)

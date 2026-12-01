@@ -215,3 +215,13 @@ def test_nba_site_refuses_first_solve_in_final_fifteen_minutes(monkeypatch):
     assert not app.exception
     assert any('final 15 minutes' in element.value for element in app.error)
     assert 'slate_results' not in app.session_state
+
+
+def test_portfolio_cannot_outlive_revised_simulations():
+    run = initial()
+    for stage in ('reconciliation', 'eligibility', 'projection_review', 'optimization', 'simulation', 'portfolio'):
+        run = add(run, stage, stage+'.json', b'original evidence')
+    revised = add(run, 'simulation', 'simulation.json', b'revised shared draws')
+    assert 'portfolio' not in revised[0]['stages']
+    assert 'portfolio.json' not in revised[1]
+    assert 'optimization' in revised[0]['stages']

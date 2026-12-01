@@ -260,6 +260,7 @@ def rotowire_research(slate, as_of):
     if slate != as_of.astimezone(ET).date():
         raise ValueError('Live starters require today’s slate')
     lineups = BeautifulSoup(fetch(RW_LINEUPS), 'html.parser')
+    retrieved = datetime.now(ET)
     main = lineups.select_one('main[data-gamedate]')
     if main is None or main['data-gamedate'] != slate.isoformat():
         raise ValueError('RotoWire returned a different slate')
@@ -267,7 +268,7 @@ def rotowire_research(slate, as_of):
     for game in main.select('.lineup.is-nba'):
         tip = game.select_one('.lineup__time')
         stamp = re.fullmatch(r'(\d{1,2}:\d{2} [AP]M) ET', tip.get_text(strip=True)) if tip else None
-        if not stamp or datetime.combine(slate, datetime.strptime(stamp[1], '%I:%M %p').time(), ET) <= as_of:
+        if not stamp or datetime.combine(slate, datetime.strptime(stamp[1], '%I:%M %p').time(), ET) <= max(as_of, retrieved):
             continue
         teams = []
         for side in ('is-visit', 'is-home'):
@@ -291,7 +292,8 @@ def rotowire_research(slate, as_of):
                     starters.append(player['title'])
             if len(set(starters)) == len(starters) == 5:
                 notes.extend(dict(player=name, team=team, game=matchup, source=RW_LINEUPS,
-                                  independent_group='rotowire', observed_at=as_of.isoformat(), official=True,
+                                  independent_group='rotowire', observed_at=retrieved.isoformat(),
+                                  retrieved_at=retrieved.isoformat(), official=True,
                                   status='', starter='starter', role='', minutes=None) for name in starters)
 
     try:

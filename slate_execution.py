@@ -23,7 +23,7 @@ STAGES = {
     'ownership': ('eligibility',),
     'optimization': ('projection_review',),
     'challengers': ('optimization',),
-    'portfolio': ('optimization',),
+    'portfolio': ('optimization', 'simulation'),
     'final_availability': ('eligibility',),
     'lock_and_swaps': ('eligibility',),
     'preservation': ('import',),

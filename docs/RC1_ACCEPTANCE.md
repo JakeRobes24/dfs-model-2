@@ -1,6 +1,6 @@
 # DFS Model 2.0 RC1 acceptance
 
-Updated November 30, 2026. [Original requirements](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-11-30-rc1-and-rolling-roadmap.md) · [Authoritative rolling roadmap](ROLLING_SLATE_READINESS.md) · [Draft development PR](https://github.com/JakeRobes24/dfs-model-2/pull/12)
+Updated December 1, 2026. [Original requirements](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-11-30-rc1-and-rolling-roadmap.md) · [Authoritative rolling roadmap](ROLLING_SLATE_READINESS.md) · [Draft development PR](https://github.com/JakeRobes24/dfs-model-2/pull/12)
 
 Model 1.0 is the original process. Model 2.0 Dev holds tested and experimental development. Model 2.0 RC1 is the first tested operational bundle accepted together. Model 2.0 Prod is the approved and verified deployed release. PR #7 was merged at 2d86b31 on November 25. A merge or a passing regression alone establishes neither hosted behavior nor formal RC1 acceptance. The acceptance package remains open.
 
@@ -19,3 +19,5 @@ Maintain the rolling roadmap at every development and post-slate batch. Record t
 The November 30 draft records NBA optimizer settings and captures eligible confirmed role changes prospectively. NFL staging now runs the whole-pool alternatives search and can require explicit active status before optimization. Local widget-runtime integration tests exercise both paths. The receiving replay now grades original exports on verified positive snaps and tracks the effect on full-score sensitivity. Formal RC1 acceptance still requires the owner-hosted persistence roundtrip and full exact-input trials for NBA and both NFL formats. [November 30 handoff and evidence](validation/nov30-live-utilization-handoff.md)
 
 The active-slate recovery draft adds captured settings, fingerprinted evidence and an owner-gated atomic checkpoint with local fault-injection tests. See the [execution map](RC1_EXECUTION_MAP.md) for active, preview, manual and shadow features and the remaining hosted acceptance steps. The November 30 recovery is an archived decision replay. It does not establish a final-lock certified workflow.
+
+December 1 adds team-level timed NBA confirmation coverage, stricter schedule and prior-candidate scoping, dated NFL roster and bundle validation, and portfolio receipt invalidation. The RotoWire receipt represents provider-confirmed starters. Official final availability, exact operator lock and entry receipts, and the hosted authenticated backup and recovery cycle remain acceptance gates. [Integrated draft and numerical validation](validation/dec01-availability-peripherals-multi-td.md)

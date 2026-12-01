@@ -1,5 +1,12 @@
 # Rolling slate readiness and development priorities
 
+## December 1 availability validation and production testing
+
+- **RC1:** capture the current, fully matched NBA provider-confirmed starting five by team, require unique aware tips, and tie late-news candidate reuse to both original upload fingerprints. Reject stale NFL game-day roster publications and bundles for the wrong date. Invalidate portfolio receipts when their simulation evidence changes. Local draft validation precedes the hosted owner/authentication drill and independent official lock and entered-roster verification.
+- **NBA:** at common projected minutes, a team-volume proxy failed to improve combined rebound and assist accuracy on 552 later rows. Preserve the rejected live transfer and prioritize independently timed rebound chances, potential assists, expected minutes, and teammate absence evidence.
+- **NFL:** pooled rushing plus receiving Poisson means improved RB multi-TD Brier scores over a flat rate in two later seasons. Retain as a prospective challenger. Extra dispersion was inconsistent. Club and league reports also resolved five exact November 30 roster statuses outside the prior selectable set. Continue route participation, workload, red-zone, and exact pregame calibration before changing GPP scores or source weights.
+- **Sources and historical work:** preserve all 57 registry entries, original DAILY, the November 29 v15 and November 30 incident archives, unresolved 144-player pool evidence, and prior top-finisher and personal lineup grades. Separate the pinned external NBA research acquisition from application checks. [December 1 validation](validation/dec01-availability-peripherals-multi-td.md) · [Private project control](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-12-01-availability-and-predictive-validation.md) · [Draft PR #12](https://github.com/JakeRobes24/dfs-model-2/pull/12)
+
 ## November 30 post-slate execution incident and recovery
 
 - **RC1 and live workflow:** use the [execution map](RC1_EXECUTION_MAP.md). The draft now keeps a versioned policy, reasons for the complete optimizer pool, a recovery ZIP, owner-gated atomic checkpointing and stage-level evidence. Operator lock, source holes and uncalibrated portfolio fields remain explicit. Local interruption and fresh-session recovery precede an authenticated staging roundtrip.

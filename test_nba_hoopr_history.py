@@ -51,3 +51,31 @@ def test_duplicate_and_pinned_assets():
     s,b=sample();s.append(s[0])
     with pytest.raises(ValueError,match='Duplicate'):build(dump(s),dump(b),2027)
     assert len(ASSETS)==4 and all(len(v[2])==64 for v in ASSETS.values())
+
+
+@pytest.mark.parametrize('same_bytes', [True, False])
+def test_expired_signed_redirect_retries_without_relaxing_pin(monkeypatch, tmp_path, same_bytes):
+    from urllib.error import HTTPError
+
+    import nba_hoopr_history as capture
+
+    name = 'player_box_2027.csv'
+    sample = b'exact'
+    monkeypatch.setitem(ASSETS, name, ('tag', len(sample), capture.sha(sample)))
+    calls = []
+
+    def fetch(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 618, 'jwt:expired', {}, None)
+        return io.BytesIO(sample if same_bytes else b'other')
+
+    monkeypatch.setattr(capture, 'urlopen', fetch)
+    if same_bytes:
+        assert capture.download(name, tmp_path)['sha256'] == capture.sha(sample)
+        assert (tmp_path/name).read_bytes() == sample
+    else:
+        with pytest.raises(ValueError, match='changed or incomplete'):
+            capture.download(name, tmp_path)
+        assert not (tmp_path/name).exists()
+    assert len(calls) == 2 and calls[1].split('?')[0] == calls[0]

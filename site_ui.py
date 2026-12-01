@@ -6,6 +6,7 @@ from time import monotonic
 from hashlib import sha256
 import json
 import re
+from collections import Counter
 
 import pandas as pd
 import streamlit as st
@@ -20,6 +21,8 @@ from model import SLOTS, allowed_slots, optimize, optimize_late_swap, optimizer_
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
+from nba_prelock_availability_receipt import audit_starters
+from nba_distribution_review import timestamp as aware_timestamp
 from slate_import import matchup_key, reconcile_exports, team_code
 from slate_execution import POLICY, deadlines, entry_blockers
 from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
@@ -50,19 +53,19 @@ def started_contest_games(schedule, games, now):
     """Match exact contest games and detect reported starts or elapsed tip times."""
     remaining = {matchup_key(game) for game in games}
     started = set()
-    matched = set()
+    matched = Counter()
     for entry in schedule:
         away, home = (team_code((entry.get(side) or {}).get('teamTricode', ''))
                       for side in ('awayTeam', 'homeTeam'))
         key = matchup_key(f'{away}@{home}')
-        tip = pd.to_datetime(entry.get('gameTimeUtc'), utc=True, errors='coerce')
-        if key not in remaining or pd.isna(tip) or tip.tz_convert(ET).date() != now.date():
+        tip = aware_timestamp(entry.get('gameTimeUtc'))
+        if key not in remaining or tip is None or tip.tz_convert(ET).date() != now.astimezone(ET).date():
             continue
-        matched.add(key)
-        actual = pd.to_datetime(entry.get('actualStartTimeUTC'), utc=True, errors='coerce')
-        if tip <= now or entry.get('gameStatus') in (2, 3) or (pd.notna(actual) and actual <= now):
+        matched[key] += 1
+        actual = aware_timestamp(entry.get('actualStartTimeUTC'))
+        if tip <= now or entry.get('gameStatus') in (2, 3) or (actual is not None and actual <= now):
             started.add(key)
-    return started, remaining <= matched
+    return started, all(matched[key] == 1 for key in remaining)
 
 
 @st.cache_data(ttl=300, max_entries=16, show_spinner=False)
@@ -446,7 +449,7 @@ def render_slate(history_slot):
         st.dataframe(solver_pool.loc[solver_pool.solver_decision.ne('selectable')], hide_index=True)
     if missing:
         st.warning(f'{missing} eligible players lack usable projections. Results are provisional until those players are reviewed.')
-    st.caption(f'{len(historical)} players with recent minutes evidence · {starters} official starters matched')
+    st.caption(f'{len(historical)} players with recent minutes evidence · {starters} reviewed starter marks')
     usable = scored.loc[scored.eligible & scored.adjusted_fd_points.gt(0)]
     blends = int(usable.blend_status.eq('60/40 blend applied').sum())
     independent_count = int(usable.projection_source_count.ge(2).sum())
@@ -845,9 +848,18 @@ def render_slate(history_slot):
                 table = deadlines(min(tips, key=pd.Timestamp))
                 st.dataframe([{'Review':k.replace('_',' '),'ET':pd.Timestamp(v).tz_convert(ET).strftime('%I:%M %p')}
                               for k,v in table.items()],hide_index=True)
+    starter_receipt = audit_starters(scored, notes, schedule, slate=slate, checked_at=now,
+                                     freshness_minutes=POLICY['NBA']['starter_capture_max_age_minutes'])
+    teams = starter_receipt['teams']
+    confirmed = starter_receipt['confirmed_teams']
     save_stage('NBA','final_availability','partial',
-               {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode()},
-               f'{starters} starter marks at this check. Late official confirmations and entry verification remain separate.')
+               {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode(),
+                'nba_starter_coverage.json':json.dumps(starter_receipt, sort_keys=True).encode()},
+               f'{confirmed}/{len(teams)} teams with a current, fully matched provider-confirmed five. Final availability and entry still require verification.')
+    if slate == now.date():
+        with st.expander('Current confirmed-starter coverage'):
+            st.caption(f'{confirmed}/{len(teams)} contest teams with five confirmed starters matched to the pool. Review unresolved status before entry.')
+            st.dataframe(pd.DataFrame(teams)[['team','game','tip','retrieved_at','reasons']], hide_index=True)
     minutes_shadow = None
     if complete and not started:
         from nba_research_triage import large_minutes_disagreement_shadow
@@ -862,10 +874,10 @@ def render_slate(history_slot):
     if not started:
         render_challenger(scored, exclude_uncertain=exclude)
     signature = sha256(f'{slate}:{overlap}:{exclude}:{objective}:'.encode() + scored.to_csv(index=False).encode()).hexdigest()
-    prepared_key = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest())
+    prepared_key = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest(), sha256(daily_bytes).hexdigest())
     from nba_checkpoint_changes import candidate_fingerprint, can_reuse_candidates
     try:
-        candidate_key = candidate_fingerprint(scored, (*prepared_key, sha256(daily_bytes).hexdigest()),
+        candidate_key = candidate_fingerprint(scored, prepared_key,
                                               overlap, exclude, objective)
     except ValueError:
         candidate_key = signature

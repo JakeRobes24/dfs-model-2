@@ -47,15 +47,23 @@ if contest and daily and contest_id:
         st.error(str(exc))
     else:
         match = re.search(r'\d{4}-\d{2}-\d{2}', contest.name)
-        recovered_slate = st.session_state.get('nfl_execution')
-        same = recovered_slate and recovered_slate[0]['contest_id']==str(contest_id)
-        day = (date.fromisoformat(recovered_slate[0]['slate_date']) if same else
-               datetime.now(ZoneInfo('America/New_York')).date())
+        recovered = st.session_state.get('nfl_execution')
+        same_inputs = (recovered and recovered[0]['contest_id']==str(contest_id)
+                       and (recovered[1]['contest.csv'], recovered[1]['daily.csv'])
+                       == (contest.getvalue(), daily.getvalue()))
+        day = date.fromisoformat(recovered[0]['slate_date']) if same_inputs else None
+        filename_day = None
         if match:
             try:
-                day = date.fromisoformat(match[0])
+                filename_day = date.fromisoformat(match[0])
             except ValueError:
                 st.warning('The upload filename does not contain a valid slate date.')
+        if filename_day is not None:
+            day = filename_day
+        else:
+            day = st.date_input('Slate date (ET)', day or datetime.now(ZoneInfo('America/New_York')).date(),
+                                key=f"nfl_slate_date_{report['contest_sha256']}")
+        st.caption(f"Contest {contest_id} · {day:%b %d, %Y} ET")
         pair = tuple(SlateUpload(item.name,item.getvalue()) for item in (contest,daily))
         start('NFL', day, contest_id, pair)
         save_stage('NFL','reconciliation','passed',
@@ -277,18 +285,20 @@ if contest and daily and contest_id:
                                        file_name="nfl_candidate_review.json",mime="application/json")
 
         with st.expander("Full-pool lineup alternatives"):
-            st.caption("Research comparison by mean FanDuel points. Supply final game-day roster evidence to verify active-player coverage before solving.")
+            st.caption("Research comparison by mean FanDuel points. Supply dated game-day roster evidence for this contest to review active-player coverage before solving.")
             bundle = st.file_uploader("Full-pool review bundle JSON", type=["json"])
             if bundle:
                 from nfl_full_pool_challenger import optimize_reviewed_nfl
 
                 bundle_bytes = bundle.getvalue()
                 scope = (report["contest_id"], report["contest_sha256"], report["daily_sha256"],
-                         mode, sha256(bundle_bytes).hexdigest())
+                         mode, day.isoformat(), sha256(bundle_bytes).hexdigest())
                 if st.button("Find legal full-pool alternatives"):
                     st.session_state.pop("nfl_full_pool_review", None)
                     try:
                         args = json.loads(bundle_bytes)
+                        if args['slate_date'] != day.isoformat():
+                            raise ValueError('Review bundle slate date must match the active contest date.')
                         result = optimize_reviewed_nfl(
                             contest.getvalue(), daily.getvalue(), contest_id=contest_id,
                             single_game=mode=="Single game",

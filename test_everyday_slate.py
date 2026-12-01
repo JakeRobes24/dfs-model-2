@@ -534,3 +534,13 @@ def test_nov25_verified_short_names_keep_contest_identity_and_team_guards():
         assert imported(contest,wrong_team).identity_match == 'unmatched'
         duplicate = pd.concat([daily,daily.iloc[[0]].assign(player=short)])
         assert imported(contest,duplicate).identity_match == 'ambiguous'
+
+
+def test_duplicate_or_naive_tip_does_not_certify_schedule():
+    from site_ui import started_contest_games
+
+    game = dict(awayTeam={'teamTricode':'NYK'}, homeTeam={'teamTricode':'BOS'},
+                gameTimeUtc=(AS_OF + pd.Timedelta(minutes=30)).isoformat(), gameStatus=1)
+    assert started_contest_games([game, game], ['NYK@BOS'], AS_OF) == (set(), False)
+    naive = dict(game, gameTimeUtc=(AS_OF + pd.Timedelta(minutes=30)).replace(tzinfo=None).isoformat())
+    assert started_contest_games([naive], ['NYK@BOS'], AS_OF) == (set(), False)

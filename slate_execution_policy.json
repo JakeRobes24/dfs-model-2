@@ -23,7 +23,8 @@
     "point_consensus_max_disagreement": 5,
     "simulation_seed": 42,
     "simulation_draws": 4000,
-    "initial_solver_seconds": 180
+    "initial_solver_seconds": 180,
+    "starter_capture_max_age_minutes": 5
   },
   "NFL": {
     "lineup_challenger_count": 4,

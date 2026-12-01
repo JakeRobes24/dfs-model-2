@@ -1,5 +1,5 @@
 """Advisory game-day roster reconciliation; never changes a frozen projection."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections import defaultdict
 
 
@@ -18,10 +18,12 @@ def reconcile_roster(players, evidence, *, cutoff_utc):
     Players: player_id, team, game, contest_status, roster_status. Evidence:
     player_id, team, game, status (active/inactive), official, source, record_id,
     published_at, observed_at. Caller must attest the source and game scope.
-    Missing status, practice squad elevation, or late outcomes cannot certify activity.
+    A publication must fall within 24 hours before cutoff. Missing status, practice
+    squad elevation, or late outcomes cannot certify activity.
     A contest OUT conflict requires review; never silently unlock an entry.
     """
     cutoff = _stamp(cutoff_utc)
+    earliest = cutoff - timedelta(hours=24)
     pool = {p['player_id']: p for p in players}
     if len(pool) != len(players) or not pool:
         raise ValueError('Unique contest IDs required')
@@ -41,6 +43,8 @@ def reconcile_roster(players, evidence, *, cutoff_utc):
                 published, observed = _stamp(e.get('published_at')), _stamp(e.get('observed_at'))
                 if not published <= observed <= cutoff:
                     reason = 'post_cutoff_or_invalid_chronology'
+                elif published < earliest:
+                    reason = 'stale_game_day_status'
             except (TypeError, ValueError):
                 reason = 'invalid_timestamp'
         if reason:
