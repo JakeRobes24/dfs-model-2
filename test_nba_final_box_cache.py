@@ -45,3 +45,27 @@ def test_recent_rotation_windows_reuse_only_successful_matching_final_boxes():
         third, status = recent_boxscores(slate, {'BOS@NYK'},days_back=1,box_cache=cache)
         assert third == rows and '1 recently' in status
         assert schedule.call_count == 3 and box.call_count == 2
+
+
+def test_ranked_history_refuses_to_bridge_unknown_calendar_date():
+    slate = date(2026,12,2)
+    first = slate-timedelta(days=1)
+    last = slate-timedelta(days=3)
+
+    def schedule(day):
+        if day not in (first,last):
+            raise TimeoutError('calendar missing')
+        return [dict(awayTeam={'teamTricode':'BOS'},homeTeam={'teamTricode':'NYK'},
+                     gameId=f'00226000{day.day:02}',gameStatus=3)]
+
+    def box(url):
+        return {'game': {'gameId': url.split('/')[-2].rsplit('-',1)[-1]}}
+
+    def rows(game,url):
+        return [dict(team='BOS',game_date=first if game['gameId'].endswith('01') else last)]
+
+    with patch('slate_research.games_for_date',side_effect=schedule), \
+         patch('slate_research.nba_page',side_effect=box), \
+         patch('slate_research.read_box',side_effect=rows):
+        result,_ = recent_boxscores(slate,{'BOS@NYK'},days_back=3,include_schedule_ranks=True)
+    assert {r['game_date']:r['prior_team_game_rank'] for r in result} == {first:1,last:None}

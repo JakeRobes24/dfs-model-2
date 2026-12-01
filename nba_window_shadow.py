@@ -115,10 +115,10 @@ def _row_predictions(row, slate):
     except (ValueError,TypeError,KeyError,OverflowError,AttributeError):
         return None
 
-def _capture_day(frame):
+def _capture_day(frame, inputs=INPUTS):
     required={'fanduel_id','team','fanduel_name','eligible','adjusted_minutes','adjusted_fd_points',
               'replay_captured_at_utc','replay_cutoff_utc','replay_timing','replay_before_full_slate_tip',
-              'replay_contest_sha256','replay_daily_sha256',*INPUTS}
+              'replay_contest_sha256','replay_daily_sha256',*inputs}
     if frame.empty or not required<=set(frame):
         return None
     if any(frame[k].nunique()!=1 or not frame[k].astype(str).str.fullmatch('[0-9a-f]{64}').all()

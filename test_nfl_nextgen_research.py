@@ -138,3 +138,15 @@ def test_offline_archive_rejects_wrong_outer_and_inner_fingerprints(tmp_path):
         archive_inputs(path,'0'*64)
     with pytest.raises(ValueError,match='source fingerprint mismatch: player_2025.csv'):
         archive_inputs(path,sha256(path.read_bytes()).hexdigest())
+
+
+def test_coverage_fit_uses_prior_volume_and_has_no_target_tracking_dependency():
+    from nfl_nextgen_research import evaluate_prior_coverage
+    rows = [dict(year=year,actual=40 if n==10 else 50,actual_volume=10,
+                 prior_tracked_volume=n,forecast_volume=10,baseline_rate=4,ngs_rate=5,
+                 target_tracked=i%2==0)
+            for year in (2025,2026) for n in (10,40) for i in range(50)]
+    report = evaluate_prior_coverage(rows)
+    assert (report['low_weight'],report['high_weight']) == (0.,1.)
+    assert report['holdout']['mae']['coverage_conditioned'] == 0
+    assert report == evaluate_prior_coverage([dict(r,target_tracked=not r['target_tracked']) for r in rows])

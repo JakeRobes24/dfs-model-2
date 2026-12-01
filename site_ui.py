@@ -83,7 +83,8 @@ def public_rotations(slate, games):
 @st.cache_data(ttl=1800, max_entries=8, show_spinner=False)
 def extended_rotations(slate, games):
     from nba_final_box_cache import FINAL_BOX_CACHE
-    return recent_boxscores(slate, set(games), game_limit=10, days_back=24, box_cache=FINAL_BOX_CACHE)
+    return recent_boxscores(slate, set(games), game_limit=10, days_back=24, box_cache=FINAL_BOX_CACHE,
+                            include_schedule_ranks=True)
 
 
 @st.cache_data(ttl=1800, max_entries=12, show_spinner=False)
@@ -578,6 +579,8 @@ def render_slate(history_slot):
     reviewed_export = freeze_research_features(scored, recent_rates, recent_absences, matchup)
     from nba_window_shadow import attach_window_inputs
     reviewed_export = attach_window_inputs(reviewed_export, rotation_rows, slate)
+    from nba_participation_capture import attach_participation_inputs
+    reviewed_export = attach_participation_inputs(reviewed_export, rotation_rows, slate)
     from nba_pooled_history_shadow import attach_pooled_history
     reviewed_export = attach_pooled_history(reviewed_export, rotation_rows, slate)
     from nba_history_readiness import history_readiness
@@ -587,9 +590,12 @@ def render_slate(history_slot):
     usable_windows = int(readiness.history_eight_usable.sum())
     recent_windows = int(readiness.history_eight_recent_usable.sum())
     pooled_windows = int(readiness.history_pooled_usable.sum())
+    participation_windows = int((reviewed_export.eligible &
+                                 reviewed_export.shadow_participation_history.ne('[]')).sum())
     st.caption(f'{len(readiness)} eligible players · Eight-game history: {attached} attached, '
                f'{usable_windows} usable, {recent_windows} also within seven days · '
-               f'{pooled_windows} usable four-game pooled component forecasts. '
+               f'{pooled_windows} usable four-game pooled component forecasts · '
+               f'{participation_windows} with six complete participation boxes. '
                'Research only; current scoring unchanged. Final pre-tip capture checks still apply.')
     if not queue.empty:
         queue = attach_rate_context(queue, recent_rates)

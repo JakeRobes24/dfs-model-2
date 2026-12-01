@@ -205,10 +205,13 @@ def read_box(game, url):
     return rows
 
 
-def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None):
+def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
+                     include_schedule_ranks=False):
     teams = {team for game in games for team in game.split('@')}
     previous = {team: [] for team in teams}
     schedule_loaded = 0
+    prior_ranks = {}
+    uninterrupted = True
 
     def dates(day):
         try:
@@ -238,6 +241,7 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
         days = [slate - timedelta(days=index) for index in range(1, days_back + 1)]
         for day, (entries, ok) in zip(days, workers.map(dates, days)):
             schedule_loaded += int(ok)
+            uninterrupted = uninterrupted and ok
             for game in entries:
                 away, home = [team_code(game[key]['teamTricode']) for key in ('awayTeam', 'homeTeam')]
                 game_id = str(game['gameId'])
@@ -246,6 +250,8 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
                 for team in {away, home} & teams:
                     if len(previous[team]) < game_limit:
                         previous[team].append((day, game_id, away, home))
+                        if include_schedule_ranks and uninterrupted:
+                            prior_ranks[game_id,team] = len(previous[team])
         scheduled = sorted({game for rows in previous.values() for game in rows})
         responses = list(workers.map(load, scheduled))
     cached_count = sum(hit for _, hit in responses)
@@ -253,7 +259,14 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
               f'{schedule_loaded}/{len(days)} dated schedule pages reached')
     if box_cache is not None:
         status += f' · {cached_count} recently verified final boxes reused'
-    return [row for rows, _ in responses for row in rows], status
+    if not include_schedule_ranks:
+        return [row for rows, _ in responses for row in rows], status
+    annotated = []
+    for (_, game_id, _, _), (rows, _) in zip(scheduled,responses):
+        for row in rows:
+            rank = prior_ranks.get((game_id,row['team']))
+            annotated.append(dict(row, prior_team_game_rank=rank))
+    return annotated, status
 
 
 def rotowire_research(slate, as_of):

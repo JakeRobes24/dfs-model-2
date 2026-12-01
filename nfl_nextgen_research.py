@@ -389,6 +389,41 @@ def evaluate_workload_efficiency(rows):
     return result
 
 
+def evaluate_prior_coverage(rows):
+    """Let forecast-time tracking coverage choose strength using only 2025."""
+    train = [r for r in rows if r['year']==2025]
+    holdout = [r for r in rows if r['year']==2026]
+    if len(train)<50 or len(holdout)<25:
+        return {'status':'insufficient_support'}
+
+    def high(row):
+        return row['prior_tracked_volume'] >= .75*4*row['forecast_volume']
+
+    def rate(row, weight):
+        return row['baseline_rate'] + weight*(row['ngs_rate']-row['baseline_rate'])
+
+    def fit(group):
+        return min(GRID,key=lambda w:(mean(abs(r['actual']-r['actual_volume']*rate(r,w))
+                                          for r in group),w))
+
+    fixed = fit(train)
+    train_groups = {band:[r for r in train if high(r)==band] for band in (False,True)}
+    weights = {band:fit(items) if len(items)>=50 else fixed for band,items in train_groups.items()}
+
+    def scores(group):
+        if not group:
+            return {'n':0}
+        policies = {'counting':lambda r:0,'fixed':lambda r:fixed,'coverage_conditioned':lambda r:weights[high(r)]}
+        return dict(n=len(group),mae={k:mean(abs(r['actual']-r['forecast_volume']*rate(r,w(r))) for r in group)
+                                      for k,w in policies.items()})
+
+    return dict(status='historical_research_only',fixed_weight=fixed,
+                low_weight=weights[False],high_weight=weights[True],
+                fit_rows=[len(train_groups[False]),len(train_groups[True])],
+                holdout=scores(holdout),low=scores([r for r in holdout if not high(r)]),
+                high=scores([r for r in holdout if high(r)]))
+
+
 def archive_inputs(path, expected_sha):
     """Rebuild from hash-checked source bytes, never from stored pair outcomes."""
     with path.open('rb') as source:
@@ -493,7 +528,8 @@ def main(output, archive=None, archive_sha256=None):
                                    evaluation=evaluate(pairs),
                                    workload_efficiency_evaluation=evaluate_workload_efficiency(pairs),
                                    counting_pair_exclusions=expanded_exclusions,
-                                   expanded_counting_evaluation=evaluate_workload_efficiency(expanded))
+                                   expanded_counting_evaluation=evaluate_workload_efficiency(expanded),
+                                   prior_coverage_evaluation=evaluate_prior_coverage(expanded))
                 (output/(kind+'-pairs.json')).write_text(json.dumps(pairs,allow_nan=False))
                 (output/(kind+'-counting-pairs.json')).write_text(json.dumps(expanded,allow_nan=False))
             except Exception as exc:
