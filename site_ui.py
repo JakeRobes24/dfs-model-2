@@ -461,13 +461,22 @@ def render_slate(history_slot):
     with st.expander('Exact contest coverage by research provider'):
         from slate_research import public_coverage
         coverage_table = public_coverage(scored, notes, projections)
+        from coverage_queue import coverage_queue, coverage_summary
+        player_coverage = coverage_queue(scored)
+        coverage_totals = coverage_summary(player_coverage)
         independent_full = bool(len(usable) and independent_count == int(scored.eligible.sum()))
         save_stage('NBA','independent_research','passed' if independent_full else 'partial',
                    {'nba_numeric_sources.csv':coverage_table.to_csv(index=False).encode(),
-                    'nba_source_attempts.json':json.dumps(source_status).encode()},
+                    'nba_source_attempts.json':json.dumps(source_status).encode(),
+                    'nba_player_coverage_queue.csv':player_coverage.to_csv(index=False).encode(),
+                    'nba_player_coverage_summary.json':json.dumps(coverage_totals).encode()},
                    f'{independent_count}/{int(scored.eligible.sum())} eligible players have two fresh matched families.')
         st.caption('Returned rows can include other contests or unmatched names. Matched eligible players are unique contest IDs, before freshness, disagreement and scoring checks. Zero coverage is not evidence that a player is unavailable.')
         st.dataframe(coverage_table, hide_index=True)
+        st.caption(f"{coverage_totals['eligible_independent_gap_or_unknown']} eligible players require independent-source review; {coverage_totals['eligible_missing_usable_forecast']} lack a usable projection.")
+        st.dataframe(player_coverage.loc[player_coverage.eligible & player_coverage.review_priority.ne('covered')].drop(columns='fanduel_id'), hide_index=True)
+        st.download_button('Download full player research queue', player_coverage.to_csv(index=False),
+                           file_name=f'{slate}-{contest_id}-player-research-queue.csv', mime='text/csv')
         st.download_button('Download source coverage', coverage_table.to_csv(index=False),
                            file_name=f'{slate}-{contest_id}-source-coverage.csv', mime='text/csv')
     with st.expander('Scoring coverage and blend exclusions'):
