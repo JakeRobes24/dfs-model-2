@@ -550,10 +550,6 @@ def render_slate(history_slot):
     recent_rates, recent_absences = opportunity_evidence(scored, rotation_rows, slate)
     review_now = datetime.now(ET)
     team_review = team_opportunity_review(scored, audit, review_now)
-    save_stage('NBA','historical_research','partial',
-               {'nba_rotation_history.json':pd.DataFrame(rotation_rows).to_json(orient='records').encode(),
-                'nba_production_context.json':pd.DataFrame(recent_rates).to_json(orient='records').encode()},
-               f'{len(historical)} matched rotation contexts. Complete component opportunity coverage is unverified.')
     save_stage('NBA','roles_and_allocation','partial',
                {'nba_team_opportunity.csv':team_review.to_csv(index=False).encode() or b'\n'},
                f'{len(team_review)} teammate opportunities reviewed. Coherent team redistribution remains experimental.')
@@ -565,6 +561,7 @@ def render_slate(history_slot):
             st.download_button('Download team opportunity review', team_review.to_csv(index=False),
                                file_name=f'{slate}-team-opportunity-review.csv', mime='text/csv')
     from nba_research_triage import full_pool_rate_review
+    rate_review = pd.DataFrame()
     try:
         rate_review=full_pool_rate_review(scored,recent_rates,review_now,team_review=team_review)
         with st.expander('Full-pool production-rate review'):
@@ -633,6 +630,7 @@ def render_slate(history_slot):
     archived_market_events = ()
     reference_status = {}
     reference_boards = {}
+    reference_queue = pd.DataFrame()
     reference_observed_at = checked_at
     if slate == now.date():
         with st.expander('Check all public projection reference boards'):
@@ -700,9 +698,46 @@ def render_slate(history_slot):
                     st.download_button('Download reference research priorities', reference_queue.to_csv(index=False),
                                        file_name=f'{slate}-{contest_id}-reference-review.csv', mime='text/csv',
                                        key='slate_reference_review_download')
+    # Save the combined review before entering the optimization section.
+    # Its inputs are already reviewed and no numerical scoring policy is changed.
+    from nba_daily_research_review import daily_review
+    try:
+        unified_review, unified_summary = daily_review(player_coverage, paired_players, rate_review,
+                                                       readiness, team_review, queue, reference_queue)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        st.warning(f'Combined research review unavailable: {exc}')
+        unified_evidence = {'nba_daily_review_status.json':json.dumps({'status':'unavailable','reason':str(exc)}).encode()}
+    else:
+        unified_evidence = {'nba_daily_player_review.csv':unified_review.to_csv(index=False).encode(),
+                            'nba_daily_review_summary.json':json.dumps(unified_summary,sort_keys=True).encode()}
+        with st.expander('Daily research priorities for the full eligible pool', expanded=True):
+            st.caption(f"{unified_summary['players_needing_review']}/{unified_summary['eligible_players']} eligible players have outstanding research checks. No scoring or eligibility changes are made here.")
+            st.dataframe(unified_review.loc[unified_review.gap_count.gt(0),
+                         ['fanduel_name','team','salary','adjusted_fd_points','review_reasons']], hide_index=True)
+            st.download_button('Download complete daily research priorities',unified_evidence['nba_daily_player_review.csv'],
+                               file_name=f'{slate}-{contest_id}-daily-research.csv',mime='text/csv')
+    from research_source_registry import research_checklist
+    checklist = research_checklist('NBA', [*source_status, *reference_status.items()])
+    from nba_reference_archive import freeze_reference_boards
+    frozen_references, early_reference_coverage = freeze_reference_boards(
+        scored, reference_boards, reference_status, slate, reference_observed_at)
+    historical_evidence = {
+        'nba_rotation_history.json':pd.DataFrame(rotation_rows).to_json(orient='records').encode(),
+        'nba_production_context.json':pd.DataFrame(recent_rates).to_json(orient='records').encode(),
+        'nba_rate_review.csv':rate_review.to_csv(index=False).encode(),
+        'nba_history_readiness.csv':readiness.to_csv(index=False).encode(),
+        'nba_paired_players.csv':paired_players.to_csv(index=False).encode(),
+        'nba_paired_providers.csv':paired_providers.to_csv(index=False).encode(),
+        'nba_disagreement_review.csv':queue.to_csv(index=False).encode(),
+        'nba_reference_review.csv':reference_queue.to_csv(index=False).encode(),
+        'nba_reference_forecasts.csv':frozen_references[['fanduel_id','replay_reference_forecasts_json',
+                                                       'replay_reference_coverage_json']].to_csv(index=False).encode(),
+        'nba_reference_coverage.csv':early_reference_coverage.to_csv(index=False).encode(),
+        'nba_research_checklist.csv':checklist.to_csv(index=False).encode(),
+        **unified_evidence}
+    save_stage('NBA','historical_research','partial',historical_evidence,
+               f'{len(historical)} matched rotation contexts; full-pool research review saved before optimization. Unverified gaps remain visible.')
     with st.expander('Complete saved NBA research checklist'):
-        from research_source_registry import research_checklist
-        checklist = research_checklist('NBA', [*source_status, *reference_status.items()])
         st.caption('This is the full saved research stack, not just accepted numerical estimates. A reference or manual source is not marked verified merely because it is listed.')
         st.dataframe(checklist, hide_index=True)
     with st.expander('Sources and checks'):

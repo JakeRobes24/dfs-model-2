@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 unified NBA daily research review
+
+- Verified all ten workflows for the previous NGS historical coverage and efficiency diagnostics. Continue prospective testing without promoting retrospective fits.
+- Consolidate existing NBA point, paired rate, observed production, historical readiness, teammate news, disagreement and reference priorities in the ordinary pre-optimization workflow. Preserve raw and derived advisory review receipts and source checklist before candidate generation; exact eligible IDs only. No source votes, scoring changes or exclusions introduced. Regression and fresh-session recovery tests added.
+- Continue the entire original RC1 and NBA/NFL roadmap, including provider acquisition, official availability, market calibration, prospective production and opportunity research, simulation, personal challenger and post-slate learning. Hosted acceptance remains open. No production change or MLB development.
+
 ## December 1 verified NGS historical results
 
 - All ten workflows passed on 2b093bd3b1fbb42d5c4f315aac49d915d3a8e7c6. The public gzip assets were successfully acquired and preserved. Promote NGS to established historical research in the 58-source registry, not a live projection source.

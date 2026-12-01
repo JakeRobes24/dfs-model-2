@@ -121,6 +121,8 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     first.button(key='slate_optimize').click().run()
     assert not first.exception
     original = first.session_state['nba_execution']
+    assert {'nba_daily_player_review.csv','nba_daily_review_summary.json','nba_rate_review.csv',
+            'nba_history_readiness.csv','nba_reference_forecasts.csv','nba_research_checklist.csv'} <= original[1].keys()
     settings = json.loads(original[1]['nba_solver_settings.json'])
     assert settings['max_overlap']==7 and settings['requested_lineups']==4
     fresh = AppTest.from_file(str(ROOT/'app_staging.py')).run()
@@ -131,6 +133,7 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     assert restored[1]['contest.csv']==contest and restored[1]['daily.csv']==daily
     assert restored[1]['nba_candidates.csv']==original[1]['nba_candidates.csv']
     assert restored[1]['nba_solver_settings.json']==original[1]['nba_solver_settings.json']
+    assert restored[1]['nba_daily_player_review.csv']==original[1]['nba_daily_player_review.csv']
     # Restart uses the saved pair even though neither new widget received input bytes.
     fresh.button(key='nba_checkpoint_continue').click().run()
     assert not fresh.exception and fresh.session_state['slate_retained_uploads'][0].data==contest
