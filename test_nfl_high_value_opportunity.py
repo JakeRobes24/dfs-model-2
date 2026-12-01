@@ -77,3 +77,18 @@ def test_expanded_cohort_accepts_proven_zero_history_and_outcome_only():
     r[0].update(opportunities=0,red_zone=0,inside5=0)
     with pytest.raises(ValueError,match='Invalid'):
         pairs(r,c,include_explicit_zero=True)
+
+
+def test_counting_denominator_excludes_nonbenchmark_qb_targets():
+    from nfl_high_value_opportunity import counting_coverage
+    s=dict(year=2026,position='QB',carries=2,targets=1)
+    stats={('g','KC','p'):s}
+    r=dict(year=2026,channel='targets',position='QB')
+    result=counting_coverage(stats,[r],[])
+    assert len(result)==1 and result[0]['channel']=='carries'
+    assert result[0]['unmatched_positive']==1
+
+def test_counting_coverage_rejects_impossible_matched_counts():
+    from nfl_high_value_opportunity import counting_coverage
+    with pytest.raises(ValueError,match='denominator'):
+        counting_coverage({},[dict(year=2026,channel='targets',position='WR')],[])

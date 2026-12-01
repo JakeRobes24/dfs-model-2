@@ -31,3 +31,16 @@ def test_missing_yardline_not_zero():
     stats={('g','KC','p'):dict(year=2025,week=1,opp='BUF',position='RB',targets=0,carries=1)}
     records,c=reconcile(data,stats)
     assert not records and c['carries_yardline_incomplete']==1
+
+
+def test_kneel_diagnostic_counts_official_attempt_without_scoring_opportunity():
+    rows='g,1,2025,1,REG,KC,BUF,qb_kneel,1,0,0,5,p,\n'
+    raw=gzip.compress((HEADER+rows).encode())
+    old,_=extract(raw,2025,G,{})
+    expanded,c=extract(raw,2025,G,{},include_kneels=True)
+    assert not old
+    assert expanded['g','KC','p']['carries']==1
+    assert expanded['g','KC','p']['kneels']==1
+    assert expanded['g','KC','p']['carries_yardline_known']==1
+    assert expanded['g','KC','p']['rz_carries']==0
+    assert c['attributed_kneels']==1

@@ -151,9 +151,16 @@ def counting_coverage(stats, reconciled, zeros):
             else:
                 counts[k]['explicit_zero_count']+=1
     for r in reconciled:
+        if r['position'] not in POSITIONS.get(r['channel'],()):
+            continue
         counts[r['year'],r['channel'],r['position']]['reconciled_positive']+=1
     for r in zeros:
+        if r['position'] not in POSITIONS.get(r['channel'],()):
+            continue
         counts[r['year'],r['channel'],r['position']]['supported_zero']+=1
+    if any(c['reconciled_positive']>c['positive_count'] or c['supported_zero']>c['explicit_zero_count']
+           for c in counts.values()):
+        raise ValueError('Coverage exceeds matching weekly denominator')
     return [dict(year=y,channel=ch,position=p,weekly_rows=c['weekly_rows'],
         unknown_count=c['unknown_count'],positive_count=c['positive_count'],
         explicit_zero_count=c['explicit_zero_count'],reconciled_positive=c['reconciled_positive'],

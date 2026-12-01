@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 expanded opportunity results and QB workload reconciliation
+
+- Verified public research run 46601847855. Broader zero-opportunity cohort preserves improvement pattern: 401 carry and 922 target holdout observations, MAE improves three of four categories, equal-week MSE all four. [Exact results and limitations](validation/dec01-expanded-opportunity-results.md).
+- Correct out-of-scope quarterback receiving count denominators and reject impossible coverage counts. Separately test explicitly attributed QB kneels against official rushing counts, distinguishing kneels from competitive red-zone touches. Preserve original benchmark; no scoring change. New diagnostic results pending.
+- Continue original NBA/NFL predictive and source-development, RC1, market, portfolio, hosted acceptance and historical learning requirements; MLB deferred.
+
 ## December 1 verified high-value opportunity results and coverage expansion
 
 - Public research run 46601488345 succeeded on 14d00a975b90939c53c39f1b0ebc2ee10ee1d7af. 2026 weeks 5–11 matched count MAE: red-zone carries 1.505556 to 1.459351 (270), inside-five carries .778704 to .757973 (270), red-zone targets .726840 to .695460 (788), inside-five targets .219226 to .225169 (788). Equal-week squared count error improves in all four; MAE worsens for inside-five targets. [Verified benchmark receipt](validation/dec01-high-value-opportunity-results.md).

@@ -32,7 +32,7 @@ def chart_index(raw,year,games):
         result[key]=val
     return result,dict(counts)
 
-def extract(raw,year,games,chart):
+def extract(raw,year,games,chart,*,include_kneels=False):
     fields={'game_id','play_id','season','week','season_type','posteam','defteam','play_type',
             'rush_attempt','pass_attempt','two_point_attempt','yardline_100','rusher_player_id','receiver_player_id'}
     reader=csv.DictReader(io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(raw)),encoding='utf-8-sig'))
@@ -50,18 +50,25 @@ def extract(raw,year,games,chart):
         if k in seen:raise ValueError('Duplicate PBP play key')
         seen.add(k)
         if r['play_type'] in ('no_play','') or base.num(r['two_point_attempt'])==1:continue
-        if r['play_type'] not in ('run','pass'):continue
+        kneel=r['play_type']=='qb_kneel'
+        if r['play_type'] not in ('run','pass') and not (include_kneels and kneel):continue
         yard=base.num(r['yardline_100'])
         # Officially attributed attempts only; no inferred identity or missing yardline zero.
         for metric,attempt,idfield in (('carries','rush_attempt','rusher_player_id'),('targets','pass_attempt','receiver_player_id')):
+            if kneel and metric!='carries':continue
             if base.num(r[attempt])!=1:continue
             p=r[idfield]
             if not p or p in ('NA','null'):counts['missing_'+metric+'_identity']+=1;continue
             rec=out[gid,t,p];rec[metric]+=1
+            if kneel:
+                rec['kneels']+=1
+                counts['attributed_kneels']+=1
             if yard is not None and 0<=yard<=100:
                 rec[metric+'_yardline_known']+=1
-                if yard<=20:rec['rz_'+metric]+=1
-                if yard<=5:rec['inside5_'+metric]+=1
+                # Kneels count toward official carries if attributed, but not
+                # competitive scoring opportunities. Preserve the distinction.
+                if not kneel and yard<=20:rec['rz_'+metric]+=1
+                if not kneel and yard<=5:rec['inside5_'+metric]+=1
             else:counts['missing_yardline']+=1
             if metric=='targets':
                 if k in chart:seen_chart.add(k);rec['chart_joined_targets']+=1
@@ -114,7 +121,7 @@ def main(output):
         try:
             games,team_calendar=calendar(raw['schedule'])
             summary['seasons']={}
-            combined=[]; supported_zeros=[]; all_stats={}
+            combined=[]; supported_zeros=[]; all_stats={}; kneel_diagnostics=[]
             for year in base.YEARS:
                 stats,se=stat_index(raw[f'player_{year}'],year,games)
                 chart,ce=chart_index(raw[f'ftn_{year}'],year,games)
@@ -124,6 +131,18 @@ def main(output):
                 from nfl_high_value_opportunity import zero_channel_rows
                 supported_zeros.extend(zero_channel_rows(extracted,stats))
                 all_stats.update(stats)
+                expanded_pbp,expanded_counts=extract(raw[f'pbp_{year}'],year,games,chart,include_kneels=True)
+                for (g,t,p),s in stats.items():
+                    if s['position']!='QB' or not s['carries']:
+                        continue
+                    original=extracted.get((g,t,p),{})
+                    candidate=expanded_pbp.get((g,t,p),{})
+                    kneel_diagnostics.append(dict(year=year,week=s['week'],game=g,team=t,id=p,
+                        weekly_carries=s['carries'],original_count=original.get('carries',0),
+                        expanded_count=candidate.get('carries',0),attributed_kneels=candidate.get('kneels',0),
+                        expanded_yardline_known=candidate.get('carries_yardline_known',0),
+                        original_match=original.get('carries',0)==s['carries'],
+                        expanded_match=candidate.get('carries',0)==s['carries']))
                 summary['seasons'][str(year)]=dict(rows=len(rows),weekly_exclusions=se,chart_exclusions=ce,pbp_coverage=pe,reconciliation=coverage)
             (output/'opportunity-rows.json').write_text(json.dumps(combined,allow_nan=False))
             from nfl_high_value_opportunity import pairs,evaluate
@@ -143,6 +162,19 @@ def main(output):
                 warning='Includes only explicitly zero channel counts with another observed offensive opportunity. Coverage supported_rows includes reconciled positive and supported zero counts. Still conditional on observed participation; no scoring change.')
             (output/'high-value-expanded-pairs.json').write_text(json.dumps(expanded,allow_nan=False))
             (output/'explicit-zero-opportunity-rows.json').write_text(json.dumps(supported_zeros,allow_nan=False))
+            summary['qb_kneel_reconciliation_diagnostic']={}
+            for year in base.YEARS:
+                cohort=[r for r in kneel_diagnostics if r['year']==year]
+                summary['qb_kneel_reconciliation_diagnostic'][str(year)]=dict(
+                    positive_qb_rows=len(cohort),
+                    original_matches=sum(r['original_match'] for r in cohort),
+                    expanded_matches=sum(r['expanded_match'] for r in cohort),
+                    newly_matched=sum(r['expanded_match'] and not r['original_match'] for r in cohort),
+                    lost_matches=sum(r['original_match'] and not r['expanded_match'] for r in cohort),
+                    expanded_complete_yardline=sum(r['expanded_match'] and
+                        r['expanded_yardline_known']==r['weekly_carries'] for r in cohort),
+                    attributed_kneels=sum(r['attributed_kneels'] for r in cohort))
+            (output/'qb-kneel-diagnostic.json').write_text(json.dumps(kneel_diagnostics,allow_nan=False))
         except Exception as exc:errors['reconciliation']=str(exc)
     summary['warning']='No routes denominator. First read only read_thrown=0; designed/checkdown/scramble drill distinct. Missing chart values not zero. Count-mismatched weekly records excluded. Not a forecast or live score.'
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))
