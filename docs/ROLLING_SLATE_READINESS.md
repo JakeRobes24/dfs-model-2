@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 implementation continuation
+
+- Integrate the tested NBA player-level coverage queue into the existing draft workflow; the previous commit passed all nine PR workflows. Coverage gaps are recorded rather than treated as new forecasts.
+- RC1: invalidate incompatible saved candidate fallback pointers when original inputs, model revision or policy change; clear stale session recovery metadata on successful restore. Retain historical archives. The same-input recovery path must continue working. Full regression and hosted owner acceptance remain required.
+- Keep all original workstreams below active. Continue provider intake and source coverage, legitimate market evidence, NBA and NFL predictive components, simulations and portfolio calibration, complete post-slate learning and mobile operation. No production promotion without validation and owner approval; MLB deferred.
+
 ## December 1 starter recovery and tournament player challenges
 
 - **RC1:** preserve the last matched NBA pre-tip starter evidence per team separately from current availability and verify fresh-session recovery after a game starts. Continue toward official NBA and NFL availability, operator lock receipts, and authenticated hosted recovery. Keep established policies and all 57 sources.

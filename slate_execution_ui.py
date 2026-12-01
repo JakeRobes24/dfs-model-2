@@ -11,7 +11,7 @@ from subprocess import DEVNULL, PIPE, SubprocessError, run
 import streamlit as st
 
 from slate_execution import (CONFIG_BYTES, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
-                             new_execution, pack, record, save_execution, stage_report, unpack)
+                             new_execution, pack, record, same_execution_inputs, save_execution, stage_report, unpack)
 from slate_upload_session import SlateUpload
 
 
@@ -56,12 +56,20 @@ def restore_controls(sport):
                 if uploaded is not None:
                     execution = unpack(uploaded.getvalue())
                     revision = None
+                    prior = None
                 else:
-                    revision, execution = load_execution(root, key)
+                    recovered = load_execution(root, key)
+                    if recovered is None:
+                        raise ValueError('Saved slate no longer exists.')
+                    revision, execution = recovered
                     prior = load_execution(root, key, candidate_fallback=True)
-                    st.session_state[f'{name}_fallback'] = prior[1] if prior and prior[0]!=revision else None
                 if execution[0]['sport'] != sport:
                     raise ValueError('This checkpoint belongs to a different sport.')
+                st.session_state.pop(f'{name}_revision', None)
+                st.session_state.pop(f'{name}_fallback', None)
+                st.session_state.pop(f'{name}_recovered_candidate_execution', None)
+                if prior and prior[0] != revision and same_execution_inputs(prior[1], execution):
+                    st.session_state[f'{name}_fallback'] = prior[1]
                 st.session_state[f'{name}_resume'] = execution
                 st.session_state[f'{name}_execution'] = execution
                 if revision is not None:
@@ -78,7 +86,7 @@ def restore_controls(sport):
                     st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,
                                        key=f'{name}_restore_{field}', on_click='ignore')
             fallback = st.session_state.get(f'{name}_fallback')
-            if fallback and checkpoint_key(fallback)==checkpoint_key(saved):
+            if same_execution_inputs(fallback, saved):
                 st.download_button('Download the earlier candidate checkpoint for review', pack(fallback),
                                    'earlier-candidates.zip','application/zip',key=f'{name}_fallback_download',
                                    on_click='ignore')
@@ -88,7 +96,7 @@ def restore_controls(sport):
                 settings = json.loads(files.get('nba_solver_settings.json', b'{}')) if sport=='NBA' else {}
                 if sport=='NBA':
                     st.session_state['nba_recovered_candidate_execution'] = (
-                        fallback if fallback and not settings.get('solver_proven') else
+                        fallback if same_execution_inputs(fallback, saved) and not settings.get('solver_proven') else
                         saved if 'nba_candidates.csv' in files else None)
                 if settings:
                     if type(settings.get('max_overlap')) is int and 4<=settings['max_overlap']<=8:
@@ -112,6 +120,11 @@ def start(sport, slate, contest_id, pair):
                                 names=[p.name for p in pair], observed_at=_now(), model_version=model_version)
         st.session_state[key] = current
         persist(sport)
+    name = sport.lower()
+    for field in ('fallback', 'recovered_candidate_execution'):
+        state_key = f'{name}_{field}'
+        if not same_execution_inputs(st.session_state.get(state_key), current):
+            st.session_state.pop(state_key, None)
     return current
 
 

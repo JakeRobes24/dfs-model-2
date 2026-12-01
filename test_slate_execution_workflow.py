@@ -107,6 +107,7 @@ os._exit(43)
 
 
 def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
+    monkeypatch.setattr('slate_execution_ui._model_revision', lambda: 'a'*40)
     from streamlit.testing.v1 import AppTest
     from test_nba_csv_pipeline_integration import synthetic_exports
 
@@ -277,3 +278,33 @@ def test_nba_preserves_pre_tip_starter_file_after_a_new_session_and_lock(tmp_pat
     assert json.loads(recovered[1]['nba_starter_coverage.json'])['confirmed_teams']==0
     assert recovered[1][STARTER_ARCHIVE]==saved
     assert unpack(pack(recovered))[1][STARTER_ARCHIVE]==saved
+
+
+@pytest.mark.parametrize('sport',['NBA','NFL'])
+@pytest.mark.parametrize('changed',['contest','daily','model','unknown_model'])
+def test_stale_candidate_pointer_removed_on_replacement(tmp_path,sport,changed):
+    first = initial(sport)
+    final = add(add(add(add(first,'reconciliation','pool.csv',b'pool'),
+                        'eligibility','eligible.csv',b'eligible'),
+                    'projection_review','scores.csv',b'scores'),
+                'optimization','nba_candidates.csv' if sport=='NBA' else 'nfl_alternatives.json',b'rosters')
+    rev = save_execution(tmp_path,final,expected_revision=None)
+    assert load_execution(tmp_path,checkpoint_key(first),candidate_fallback=True)==(rev,final)
+    m,f = first
+    updated = new_execution(sport,date.fromisoformat(m['slate_date']),m['contest_id'],
+                            f['contest.csv']+(b'\n' if changed=='contest' else b''),
+                            f['daily.csv']+(b'\n' if changed=='daily' else b''),
+                            names=m['original_names'],observed_at=CAPTURE,
+                            model_version='b'*40 if changed=='model' else None if changed=='unknown_model' else m['model_version'])
+    rev2 = save_execution(tmp_path,updated,expected_revision=rev)
+    assert load_execution(tmp_path,checkpoint_key(first))==(rev2,updated)
+    assert load_execution(tmp_path,checkpoint_key(first),candidate_fallback=True) is None
+
+def test_candidate_input_equivalence_requires_policy_and_known_version():
+    from slate_execution import same_execution_inputs
+    s = initial()
+    assert same_execution_inputs(s,s)
+    assert not same_execution_inputs(s,(dict(s[0],model_version=None),s[1]))
+    assert not same_execution_inputs(s,(s[0],dict(s[1],**{'execution_policy.json':b'other'})))
+    assert not same_execution_inputs(s,initial('NFL'))
+    assert not same_execution_inputs(None,s)

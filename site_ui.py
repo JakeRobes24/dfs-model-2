@@ -279,6 +279,11 @@ def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes
     if execution is None:
         return False
     manifest, files = execution
+    from slate_execution import CONFIG_BYTES
+    from slate_execution_ui import _model_revision
+    revision = _model_revision()
+    if not revision or manifest.get('model_version') != revision or files.get('execution_policy.json') != CONFIG_BYTES:
+        return False
     if ((manifest['sport'], manifest['slate_date'], manifest['contest_id'])
             != ('NBA', slate.isoformat(), str(contest_id))
             or (files.get('contest.csv'), files.get('daily.csv'))!=(contest_bytes,daily_bytes)):

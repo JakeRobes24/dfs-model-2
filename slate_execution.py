@@ -182,6 +182,19 @@ def checkpoint_key(execution):
     return f"{manifest['sport']}/{manifest['slate_date']}/{manifest['contest_id']}"
 
 
+def same_execution_inputs(left, right):
+    """Candidate reuse requires identical original uploads, policy and known model."""
+    if left is None or right is None:
+        return False
+    lm, lf = left
+    rm, rf = right
+    version = lm.get('model_version')
+    return bool(version and version == rm.get('model_version')
+                and checkpoint_key(left) == checkpoint_key(right)
+                and all(lf.get(name) is not None and lf.get(name) == rf.get(name)
+                        for name in ('contest.csv', 'daily.csv', 'execution_policy.json')))
+
+
 def _connect(directory):
     root = Path(directory).expanduser().resolve(strict=True)
     path = root / 'active-slates.sqlite'
@@ -207,6 +220,12 @@ def save_execution(directory, execution, *, expected_revision):
         if (old[0] if old else None) != expected_revision:
             raise ValueError('A newer checkpoint already exists. Recover it before replacing it.')
         db.execute('INSERT OR REPLACE INTO active_slates VALUES (?, ?, ?)', (scope,revision,raw))
+        prior = db.execute('SELECT revision,packet FROM candidate_checkpoints WHERE scope=?', (scope,)).fetchone()
+        if prior is not None:
+            if _digest(prior[1]) != prior[0]:
+                raise ValueError('Stored candidate checkpoint fingerprint mismatch.')
+            if not same_execution_inputs(execution, unpack(prior[1])):
+                db.execute('DELETE FROM candidate_checkpoints WHERE scope=?', (scope,))
         files = execution[1]
         optimization = execution[0]['stages'].get('optimization', {})
         proven = optimization.get('status') == 'passed'
