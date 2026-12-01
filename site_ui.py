@@ -1366,8 +1366,13 @@ def render_slate(history_slot):
                             scored, candidates, ranges, slate=slate, captured_at=captured,
                             timing=timing, draws=len(outcomes.fd_points), seed=simulation_seed, training_players=count)
                         render_candidate_range_download(receipt, slate)
-                        save_stage('NBA','simulation','partial',{'nba_simulation.json':receipt.encode() if isinstance(receipt,str) else receipt},
-                                   'Candidate ranges and seed saved. Contest-field ceiling calibration remains experimental.')
+                        from nba_simulation_evidence import simulation_evidence
+                        sim_files=simulation_evidence(receipt,outcomes,training)
+                        if not residual_summary.empty:
+                            sim_files['nba_residual_calibration.csv']=residual_summary.to_csv(index=False).encode()
+                            sim_files['nba_residual_calibration_by_date.csv']=residual_days.to_csv(index=False).encode()
+                        save_stage('NBA','simulation','partial',sim_files,
+                                   'Candidate ranges, exact shared draws, paired comparisons and training inputs saved. Contest-field calibration remains experimental.')
                         if not pairs.empty:
                             st.dataframe(pairs, hide_index=True)
                         if stress:
@@ -1376,7 +1381,8 @@ def render_slate(history_slot):
                             st.caption('Fixed hypothetical latent dependence scenarios, not measured correlations. Player distributions are preserved. Best-candidate shares compare only these supplied lineups, not the contest field; P99 is especially noisy.')
                             st.dataframe(ceiling.round(3), hide_index=True)
                             st.dataframe(portfolio.round(2), hide_index=True)
-                            portfolio_files = {'nba_portfolio_sensitivity.csv':portfolio.to_csv(index=False).encode()}
+                            portfolio_files = {'nba_portfolio_sensitivity.csv':portfolio.to_csv(index=False).encode(),
+                                               'nba_candidate_dependence.csv':ceiling.to_csv(index=False).encode()}
                             current = [f'Lineup {i}' for i in lineups.lineup.unique()]
                             if len(current)>1 and not alternative.empty:
                                 subsets = compare_portfolio_subsets(outcomes,candidates,

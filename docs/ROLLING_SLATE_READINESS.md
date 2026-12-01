@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 exact NBA simulation evidence
+
+- Preserve the actual shared player draw arrays, candidate pair comparisons, ordered simulation training inputs and residual calibration reports in the existing checkpoint. Verify ranges against recovered draws with bounded non-pickle array loading. Preserve individual candidate dependence sensitivity alongside portfolio comparisons. Four regression cases added. This supports exact pregame distribution grading without regenerating random draws or mistaking conditional played outcomes for contest-field odds.
+- Prior NFL outcome preservation batch had nine specialist successes and the full gate was still running at initial inspection. No scoring or production promotion. Continue NBA/NFL opportunity/rate accuracy, verified comprehensive sources, automatic market evidence, personal challenger, simulations and original RC1 hosted acceptance requirements.
+
 ## December 1 NFL prospective grading continuity
 
 - All ten workflows passed for b32d27e4a590f52add4279e79c89101bdc591428. Preserve the original frozen component forecast, independently reviewed outcome input and exact reproducible grade together in the same recoverable slate packet; expose prior saved NFL alternatives without rerunning the solver. Protect the first grade from silent replacement, report unsupported and missing outcomes explicitly. Historical research only; a separate correction/versioning workflow and automatic final-data acquisition remain open.
