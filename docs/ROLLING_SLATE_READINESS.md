@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NFL prospective grading continuity
+
+- All ten workflows passed for b32d27e4a590f52add4279e79c89101bdc591428. Preserve the original frozen component forecast, independently reviewed outcome input and exact reproducible grade together in the same recoverable slate packet; expose prior saved NFL alternatives without rerunning the solver. Protect the first grade from silent replacement, report unsupported and missing outcomes explicitly. Historical research only; a separate correction/versioning workflow and automatic final-data acquisition remain open.
+- All original NBA/NFL numerical research, 58-source inventory, simulations, market acquisition, challenger, RC1 and hosted acceptance obligations remain active. No production or scoring promotion.
+
 ## December 1 prospective NFL history continuity
 
 - All ten workflows passed for the previous upload retention and public data recovery commit ec122639cc125dd1d32585d30102eeac3125c67c. The red-zone capture recovered.

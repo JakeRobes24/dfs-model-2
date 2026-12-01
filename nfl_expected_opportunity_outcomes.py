@@ -93,3 +93,34 @@ def compare_frozen_opportunity(audit, packet, receipt, actuals):
                 frozen_at=receipt['frozen_at'],coverage=dict(coverage),summary=summary,
                 matched_channels=details,certified=False,
                 warning='Played-only matched channels; no full FD, no proof of authentic pregame timestamp.')
+
+
+def outcome_bundle(audit, frozen, actuals, *, slate_date):
+    """Retain the original forecast, reviewed outcomes and matched-channel grade.
+
+    Scope and reproducibility do not authenticate source publication or finality.
+    No score changes or fabricated missing outcomes.
+    """
+    from hashlib import sha256
+    import json
+    from nfl_expected_opportunity_shadow import expected_bundle_bytes
+    if not isinstance(actuals,list):
+        raise ValueError('Expected a list of independently reviewed outcomes')
+    packet,receipt=frozen['history_packet'],frozen['forecast']
+    original=expected_bundle_bytes(audit,packet,receipt,slate_date=slate_date)
+    result=compare_frozen_opportunity(audit,packet,receipt,actuals)
+    raw=json.dumps(actuals,sort_keys=True,allow_nan=False).encode()
+    return dict(schema=1,slate_date=slate_date,contest_id=audit['contest_id'],
+                contest_sha256=audit['contest_sha256'],daily_sha256=audit['daily_sha256'],
+                frozen_sha256=sha256(original).hexdigest(),actuals_sha256=sha256(raw).hexdigest(),
+                frozen=frozen,actuals=actuals,grade=result)
+
+
+def recover_outcome_bundle(audit, raw, *, slate_date):
+    import json
+    bundle=json.loads(raw)
+    if not isinstance(bundle,dict):
+        raise ValueError('Expected archived outcome bundle')
+    if bundle != outcome_bundle(audit,bundle['frozen'],bundle['actuals'],slate_date=slate_date):
+        raise ValueError('Archived outcome grade or fingerprints do not reproduce')
+    return bundle

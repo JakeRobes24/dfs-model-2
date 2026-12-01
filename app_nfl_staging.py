@@ -259,7 +259,8 @@ if contest and daily and contest_id:
                     result=freeze_expected_opportunity(report,packet,frozen_at=datetime.now(timezone.utc).isoformat())
                     proposed=expected_bundle_bytes(report,packet,result,slate_date=day.isoformat())
                     save_stage('NFL','preservation','partial',{evidence_name:proposed},
-                               'Original frozen historical component forecast saved. No scoring substitution.')
+                               'Original frozen historical component forecast saved. No scoring substitution.',
+                               retain=('nfl_expected_opportunity_grade.json',))
                     frozen_raw=proposed
                 except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
                     st.error(str(exc))
@@ -278,26 +279,58 @@ if contest and daily and contest_id:
                         mime="application/json")
 
         with st.expander("Grade a frozen expected-opportunity reference"):
+            from nfl_expected_opportunity_outcomes import outcome_bundle,recover_outcome_bundle
             st.caption("Use the exact previously saved pregame receipt and independently reconciled final outcomes. This grades scoring channels only.")
             prior=st.file_uploader("Frozen expected-opportunity reference JSON",type=["json"],key="nfl_expected_prior")
             actuals=st.file_uploader("Verified final outcomes JSON",type=["json"],key="nfl_expected_actuals")
-            if actuals and (prior or frozen_raw is not None):
-                from nfl_expected_opportunity_outcomes import compare_frozen_opportunity
+            grade_name='nfl_expected_opportunity_grade.json'
+            grade_raw=st.session_state['nfl_execution'][1].get(grade_name)
+            if actuals and (prior or frozen_raw is not None) and st.button(
+                    "Save matched channel accuracy review",key='nfl_expected_grade'):
                 try:
                     bundle=recover_expected_bundle(report,prior.getvalue() if prior else frozen_raw,
                                                    slate_date=day.isoformat())
-                    result=compare_frozen_opportunity(report,bundle["history_packet"],bundle["forecast"],
-                                                      json.loads(actuals.getvalue()))
+                    if frozen_raw is not None and bundle != recover_expected_bundle(
+                            report,frozen_raw,slate_date=day.isoformat()):
+                        raise ValueError('Uploaded forecast differs from the preserved original freeze')
+                    graded=outcome_bundle(report,bundle,json.loads(actuals.getvalue()),slate_date=day.isoformat())
+                    proposed=json.dumps(graded,sort_keys=True,allow_nan=False).encode()
+                    if grade_raw is not None and proposed!=grade_raw:
+                        raise ValueError('An earlier grade is preserved. Download it before any separate correction study.')
+                    save_stage('NFL','preservation','partial',{grade_name:proposed},
+                               'Historical forecast and matched final-channel accuracy retained; no live scoring substitution.',
+                               retain=('nfl_expected_opportunity_frozen.json',))
+                    grade_raw=proposed
                 except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
                     st.error(str(exc))
+            if grade_raw is not None:
+                try:
+                    graded=recover_outcome_bundle(report,grade_raw,slate_date=day.isoformat())
+                except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
+                    st.error(f'Saved grade verification failed: {exc}')
                 else:
+                    result=graded['grade']
                     st.warning(result["warning"])
                     st.write(result["coverage"])
                     st.dataframe(pd.DataFrame(result["summary"]),hide_index=True)
-                    st.download_button("Download channel accuracy review",json.dumps(result,indent=2),
+                    st.download_button("Download channel accuracy review",grade_raw,
                                        file_name=f"{report['contest_id']}-expected-opportunity-outcomes.json",
                                        mime="application/json")
 
+        with st.expander("Recovered NFL alternative search"):
+            saved_files=st.session_state['nfl_execution'][1]
+            if 'nfl_alternatives.json' in saved_files:
+                st.caption('Earlier saved alternative search for the original inputs. Research only; recheck all current news, cutoff, and availability before any lineup decision.')
+                saved_result=json.loads(saved_files['nfl_alternatives.json'])
+                st.dataframe(pd.DataFrame([{k:r.get(k) for k in ('candidate_id','salary','projected_fd','status')}
+                                           for r in saved_result['candidates']]),hide_index=True)
+                st.download_button('Download saved NFL alternative search',saved_files['nfl_alternatives.json'],
+                                   file_name=f"{report['contest_id']}-saved-alternatives.json",mime='application/json')
+                if 'nfl_review_bundle.json' in saved_files:
+                    st.download_button('Download original NFL review bundle',saved_files['nfl_review_bundle.json'],
+                                       file_name=f"{report['contest_id']}-review-bundle.json",mime='application/json')
+            else:
+                st.caption('No current saved alternative search for this exact input pair and model.')
         with st.expander("Fixed-candidate research comparison"):
             st.caption("Requires the exact DAILY capture receipt, source evidence and timestamped candidate records. No official availability certification or optimization.")
             bundle=st.file_uploader("Reviewed candidate bundle JSON",type=["json"])

@@ -54,3 +54,34 @@ def test_wrong_identity_and_chronology_rejected():
             compare_frozen_opportunity(a,p,r,[actual])
     with pytest.raises(ValueError):
         compare_frozen_opportunity(a,p,r,[x,x])
+
+
+def test_grade_bundle_roundtrip_and_exact_inputs():
+    import json
+    from nfl_expected_opportunity_outcomes import outcome_bundle,recover_outcome_bundle
+    a,p,r,x=inputs()
+    bundle=outcome_bundle(a,{'history_packet':p,'forecast':r},[x],slate_date=p['slate_date'])
+    raw=json.dumps(bundle).encode()
+    assert recover_outcome_bundle(a,raw,slate_date=p['slate_date'])==bundle
+    assert len(bundle['frozen_sha256'])==64 and len(bundle['actuals_sha256'])==64
+    with pytest.raises(ValueError):
+        recover_outcome_bundle(a,raw,slate_date='2026-11-30')
+    with pytest.raises(ValueError):
+        recover_outcome_bundle(dict(a,daily_sha256='c'*64),raw,slate_date=p['slate_date'])
+
+@pytest.mark.parametrize('field',['grade','actuals_sha256','frozen_sha256','actuals'])
+def test_grade_bundle_detects_modified_evidence(field):
+    import json
+    from nfl_expected_opportunity_outcomes import outcome_bundle,recover_outcome_bundle
+    a,p,r,x=inputs()
+    bundle=outcome_bundle(a,{'history_packet':p,'forecast':r},[x],slate_date=p['slate_date'])
+    bundle[field]=[] if field=='actuals' else {}
+    with pytest.raises(ValueError):
+        recover_outcome_bundle(a,json.dumps(bundle).encode(),slate_date=p['slate_date'])
+
+def test_grade_missing_outcomes_remain_explicit():
+    from nfl_expected_opportunity_outcomes import outcome_bundle
+    a,p,r,x=inputs()
+    result=outcome_bundle(a,{'history_packet':p,'forecast':r},[],slate_date=p['slate_date'])
+    assert result['grade']['summary']==[]
+    assert result['grade']['coverage']['missing_outcome']==1
