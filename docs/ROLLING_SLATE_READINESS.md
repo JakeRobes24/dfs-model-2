@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 active-slate save verification
+
+- Add exact-revision readback to the shared owner-gated NBA/NFL checkpoint writer and a visible verified/unverified receipt, with explicit retry using the existing compare-and-swap guard. Test missing readback, retry, concurrent tab conflict and absent owner storage. This is local active-store verification, not independent durable backup or hosted acceptance.
+- Previous combined NBA daily research review: nine specialist workflows passed; full regression was running when this batch began. Keep the original model scoring and all active roadmap entries. Continue comprehensive daily provider research, NBA/NFL opportunity and efficiency, simulation calibration, full-pool challengers and post-slate learning. RC1 hosted acceptance and production approval remain open.
+
 ## December 1 unified NBA daily research review
 
 - Verified all ten workflows for the previous NGS historical coverage and efficiency diagnostics. Continue prospective testing without promoting retrospective fits.

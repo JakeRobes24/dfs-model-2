@@ -74,6 +74,11 @@ def restore_controls(sport):
                 st.session_state[f'{name}_execution'] = execution
                 if revision is not None:
                     st.session_state[f'{name}_revision'] = (checkpoint_key(execution), revision)
+                    st.session_state[f'{name}_save_receipt'] = {
+                        'scope':checkpoint_key(execution),'revision':revision,
+                        'status':'verified','checked_at':_now()}
+                else:
+                    st.session_state.pop(f'{name}_save_receipt', None)
         except (ValueError, OSError, sqlite3.Error) as exc:
             st.warning(f'Slate recovery unavailable. {exc}')
         saved = st.session_state.get(f'{name}_resume')
@@ -142,18 +147,29 @@ def save_stage(sport, stage, status, evidence, detail, *, retain=()):
 
 def persist(sport):
     name = sport.lower()
+    receipt_key = f'{name}_save_receipt'
     root = _root()
-    if root is None:
-        return
     execution = st.session_state[f'{name}_execution']
     scope = checkpoint_key(execution)
+    if root is None:
+        st.session_state.pop(receipt_key, None)
+        return
     known = st.session_state.get(f'{name}_revision')
+    # A new attempt invalidates the old receipt immediately. A completed write
+    # must not be presented as recoverable until its exact revision reads back.
+    receipt = {'scope':scope,'status':'unverified','checked_at':_now()}
+    st.session_state[receipt_key] = receipt
     try:
         revision = save_execution(root, execution, expected_revision=known[1] if known and known[0]==scope else None)
-    except (ValueError, OSError, sqlite3.Error) as exc:
-        st.warning(f'Active slate save unavailable. {exc} Download the checkpoint below.')
-    else:
         st.session_state[f'{name}_revision'] = (scope, revision)
+        recovered = load_execution(root, scope)
+        if recovered is None or recovered[0] != revision or recovered[1] != execution:
+            raise ValueError('The saved revision could not be confirmed by readback.')
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.session_state[receipt_key] = {**receipt,'status':'unverified','reason':str(exc)}
+        st.warning(f'Active slate save unavailable or unverified. {exc} Download the checkpoint below.')
+    else:
+        st.session_state[receipt_key] = {**receipt,'revision':revision,'status':'verified','checked_at':_now()}
 
 
 def show_checkpoint(sport):
@@ -162,6 +178,21 @@ def show_checkpoint(sport):
     if execution is None:
         return
     with st.expander('Execution status and recoverable checkpoint'):
+        if _root() is None:
+            st.info('Owner active-slate storage is not available in this session. Download a checkpoint ZIP to preserve this work.')
+        else:
+            receipt = st.session_state.get(f'{name}_save_receipt', {})
+            known = st.session_state.get(f'{name}_revision')
+            if (receipt.get('status')=='verified' and receipt.get('scope')==checkpoint_key(execution)
+                    and known==(receipt['scope'],receipt['revision'])):
+                st.caption(f"Active-slate save read back successfully · {receipt['revision'][:12]} · {receipt['checked_at']}")
+            else:
+                st.warning('The current active-slate save has no verified readback. Download a ZIP before leaving.')
+                if st.button('Retry active-slate save', key=f'{name}_checkpoint_retry'):
+                    persist(sport)
+                    receipt = st.session_state.get(f'{name}_save_receipt', {})
+                    if receipt.get('status')=='verified':
+                        st.success(f"Save read back successfully · {receipt['revision'][:12]}")
         blockers = entry_blockers(execution)
         st.caption(f'{len(blockers)} entry checks still need evidence.' if blockers else 'All required stages have saved evidence.')
         st.dataframe(stage_report(execution), hide_index=True)

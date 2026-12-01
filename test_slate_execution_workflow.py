@@ -314,3 +314,48 @@ def test_candidate_input_equivalence_requires_policy_and_known_version():
     assert not same_execution_inputs(s,(s[0],dict(s[1],**{'execution_policy.json':b'other'})))
     assert not same_execution_inputs(s,initial('NFL'))
     assert not same_execution_inputs(None,s)
+
+
+@pytest.mark.parametrize('sport',['NBA','NFL'])
+def test_active_save_receipt_requires_exact_readback(tmp_path,monkeypatch,sport):
+    import slate_execution_ui as ui
+    from types import SimpleNamespace
+    name=sport.lower()
+    session={f'{name}_execution':initial(sport)}
+    messages=[]
+    monkeypatch.setattr(ui,'st',SimpleNamespace(session_state=session,warning=messages.append))
+    monkeypatch.setattr(ui,'_root',lambda:str(tmp_path))
+    ui.persist(sport)
+    receipt=session[f'{name}_save_receipt']
+    assert receipt['status']=='verified'
+    revision,actual=load_execution(tmp_path,receipt['scope'])
+    assert revision==receipt['revision'] and actual==session[f'{name}_execution']
+    original_load=ui.load_execution
+    changed=add(session[f'{name}_execution'],'reconciliation','pool.csv',b'new evidence')
+    session[f'{name}_execution']=changed
+    monkeypatch.setattr(ui,'load_execution',lambda *a,**k:None)
+    ui.persist(sport)
+    assert session[f'{name}_save_receipt']['status']=='unverified' and messages
+    # The write completed; retry can verify it without discarding exact scope.
+    monkeypatch.setattr(ui,'load_execution',original_load)
+    ui.persist(sport)
+    assert session[f'{name}_save_receipt']['status']=='verified'
+
+def test_save_receipt_does_not_claim_concurrent_revision_or_unavailable_storage(tmp_path,monkeypatch):
+    import slate_execution_ui as ui
+    from types import SimpleNamespace
+    first=initial()
+    session={'nba_execution':first}
+    monkeypatch.setattr(ui,'st',SimpleNamespace(session_state=session,warning=lambda msg:None))
+    monkeypatch.setattr(ui,'_root',lambda:str(tmp_path))
+    ui.persist('NBA')
+    revision=session['nba_save_receipt']['revision']
+    other=add(first,'reconciliation','pool.csv',b'other tab')
+    save_execution(tmp_path,other,expected_revision=revision)
+    session['nba_execution']=add(first,'reconciliation','pool.csv',b'this tab')
+    ui.persist('NBA')
+    assert session['nba_save_receipt']['status']=='unverified'
+    assert load_execution(tmp_path,checkpoint_key(first))[1]==other
+    monkeypatch.setattr(ui,'_root',lambda:None)
+    ui.persist('NBA')
+    assert 'nba_save_receipt' not in session
