@@ -1160,6 +1160,8 @@ def points_consensus(projections, evidence, as_of):
 
 def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None):
     """Keep DAILY as the baseline and apply only bounded, corroborated changes."""
+    from slate_execution import POLICY
+    weights = POLICY['NBA']
     pool = pool.copy()
     history = history.copy()
     if manual_history is not None:
@@ -1230,9 +1232,11 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     # Verified minutes adjustments and official scratches have priority.
     use_blend = (result.eligible & ~uncertain & ~source_conflict
                  & result.minutes_method.eq('DAILY_only_unverified')
-                 & result.projection_source_count.ge(2) & result.projected_fd_points.gt(0)
-                 & result.fd_disagreement.abs().lt(5))
-    blend = .60 * result.projected_fd_points + .40 * result.independent_fd_points
+                 & result.projection_source_count.ge(weights['minimum_independent_point_families'])
+                 & result.projected_fd_points.gt(0)
+                 & result.fd_disagreement.abs().lt(weights['point_consensus_max_disagreement']))
+    blend = (weights['daily_point_weight'] * result.projected_fd_points
+             + weights['independent_point_weight'] * result.independent_fd_points)
     result['blended_fd_points'] = blend.where(use_blend)
     result.loc[use_blend, 'adjusted_fd_points'] = result.loc[use_blend, 'blended_fd_points']
     result['blend_status'] = 'Blend not verified'

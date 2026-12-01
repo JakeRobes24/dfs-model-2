@@ -14,9 +14,11 @@ from scipy.sparse import coo_matrix
 from nfl_reviewed_candidates import compare_reviewed_nfl
 from nfl_projection_review import stamp
 from nfl_workload_scenarios import compare_mvp_assignments
+from slate_execution import POLICY
 
 CLASSIC = {'QB':1,'RB':2,'WR':3,'TE':1,'FLEX':1,'DEF':1}
 SINGLE = {'MVP':1,'FLEX':5}
+SETTINGS = POLICY['NFL']
 
 
 def _finite(v):
@@ -119,8 +121,8 @@ def _solve(rows,single_game,cap,prior,overlap,excluded,seconds):
 
 
 def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
-                          cutoff_utc,daily_capture,evidence,salary_cap,number=4,
-                          max_overlap=None,time_budget_seconds=30,challenge_each=True,
+                          cutoff_utc,daily_capture,evidence,salary_cap,number=SETTINGS['lineup_challenger_count'],
+                          max_overlap=None,time_budget_seconds=SETTINGS['review_solver_seconds'],challenge_each=True,
                           game_day_roster_evidence=None):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
@@ -132,7 +134,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
     with that player excluded. Report unknown or infeasible honestly.
     """
     size=6 if single_game else 9
-    overlap=size-1 if max_overlap is None else max_overlap
+    overlap=SETTINGS['single_game_max_overlap' if single_game else 'classic_max_overlap'] if max_overlap is None else max_overlap
     if (type(number) is not int or not 1<=number<=20 or type(overlap) is not int or not 0<=overlap<size
             or not _finite(time_budget_seconds) or time_budget_seconds<=0):
         raise ValueError('Invalid candidate or solve budget')

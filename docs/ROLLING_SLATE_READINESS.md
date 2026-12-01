@@ -1,5 +1,12 @@
 # Rolling slate readiness and development priorities
 
+## November 30 post-slate execution incident and recovery
+
+- **RC1 and live workflow:** use the [execution map](RC1_EXECUTION_MAP.md). The draft now keeps a versioned policy, reasons for the complete optimizer pool, a recovery ZIP, owner-gated atomic checkpointing and stage-level evidence. Operator lock, source holes and uncalibrated portfolio fields remain explicit. Local interruption and fresh-session recovery precede an authenticated staging roundtrip.
+- **NBA:** all 211 IDs accounted for. Reproduced 76 early, 87 role, 88 checkpoint and 91 stress selections. The reported 144 remains unresolved. Model-selected 17-player FD MAE 7.841 DAILY, 7.851 checkpoint and 7.967 late sensitivity. Use basic-box support across six games for rotation/shot/peripheral testing, with 101 matched DAILY component rows and only 37 selectable complete fantasy outcomes available.
+- **NFL:** reproduced the Hubbard MVP shift over 434,950 legal configurations of 22 archived selectable players from the original 51. The four prior games independently confirm 23.0 carries and 86.75% snaps. Keep independent scoring and workload/TD challengers separate until validated across multiple slates.
+- **Portfolio and historical queue:** preserve game concentration, result arithmetic, screenshots and all earlier November 29 work. NBA November 30 minutes/attempts/assist/rebound opportunity remain predictive priorities. NFL route, multi-TD and red-zone tests stay active. Preserve source registry, historical forecast versions, personal and top-finisher analyses, and prior unresolved final-lock certification. No production change and MLB remains deferred. [Post-slate report](validation/nov30-execution-recovery-and-replay.md) · [Private evidence](https://github.com/JakeRobes24/dfs-model-2-history/tree/main/research-evidence/2026-11-30/operational-replay) · [Development PR #12](https://github.com/JakeRobes24/dfs-model-2/pull/12)
+
 ## November 30 slate utilization and prospective validation
 
 - **Slate use and implementation:** follow the [NBA and MNF handoff](validation/nov30-live-utilization-handoff.md). Keep established reviewed scoring active. Use exact legal whole-lineup alternatives as a numerical decision check. NFL staging accepts timed official roster evidence and captures settings, candidates and exclusion results. The NBA replay archives generated-candidate execution settings and confirmed starter-role forecasts for post-slate evaluation.

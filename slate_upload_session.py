@@ -7,6 +7,9 @@ class SlateUpload:
     name: str
     data: bytes
 
+    def getvalue(self):
+        return self.data
+
 
 def select_upload_pair(contest, daily, retained):
     """Return (pair, recovered). Never combine a new file with a retained partner."""

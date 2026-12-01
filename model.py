@@ -79,6 +79,25 @@ def allowed_slots(eligibility):
     return slots
 
 
+def optimizer_pool_report(pool, *, exclude_uncertain=False):
+    """Account for every original row using the same rules as the lineup solver."""
+    score = pd.to_numeric(pool.adjusted_fd_points, errors='coerce')
+    reason = pd.Series('selectable', index=pool.index)
+    eligible = pool.eligible.eq(True).fillna(False)
+    reason.loc[~eligible] = 'ineligible'
+    reason.loc[eligible & ~np.isfinite(score)] = 'missing_or_invalid_projection'
+    reason.loc[eligible & score.le(0)] = 'nonpositive_projection'
+    usable = reason.eq('selectable')
+    if exclude_uncertain:
+        reason.loc[usable & pool.confidence.isin(['low','missing'])] = 'low_confidence_policy'
+    usable = reason.eq('selectable')
+    valid_slots = pool.roster_eligibility.map(lambda slots: bool(allowed_slots(slots) & set(SLOTS)))
+    reason.loc[usable & ~valid_slots] = 'no_allowed_roster_slot'
+    return pool[[k for k in ('fanduel_id','fanduel_name','team','game','salary','roster_eligibility',
+                              'eligible','injury_flag','prelock_status','import_issue','confidence',
+                              'adjusted_fd_points') if k in pool]].assign(solver_decision=reason)
+
+
 def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pairs=(), *,
              exclude_rosters=(), objective_column="adjusted_fd_points", fixed_slots=None, closed_players=(),
              time_budget_seconds=None):
@@ -89,8 +108,8 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     deadline = None if time_budget_seconds is None else monotonic() + float(time_budget_seconds)
     teams = canonical_teams(pool)
     team_lookup = dict(zip(pool.fanduel_id, teams, strict=True)) if teams is not None else None
-    a=pool[pool.eligible & pool.adjusted_fd_points.notna() & (pool.adjusted_fd_points>0)].copy()
-    if exclude_uncertain:a=a[~a.confidence.isin(['low','missing'])]
+    eligibility_report = optimizer_pool_report(pool, exclude_uncertain=exclude_uncertain)
+    a = pool.loc[eligibility_report.solver_decision.eq('selectable')].copy()
     fixed_slots = fixed_slots or {}
     pinned = pool.loc[pool.fanduel_id.isin(fixed_slots.values())]
     if len(pinned) != len(fixed_slots) or not pinned.fanduel_id.is_unique:

@@ -43,3 +43,4 @@ def render_nfl_weather(audit):
                 st.dataframe(pd.DataFrame(row['hours']), hide_index=True)
         st.download_button('Download weather evidence', json.dumps(receipt, indent=2),
                            file_name=f"{audit['contest_id']}-weather.json", mime='application/json')
+        return receipt

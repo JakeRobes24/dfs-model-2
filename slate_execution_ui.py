@@ -1,0 +1,158 @@
+"""Mobile-friendly checkpoint controls shared by NBA and NFL staging."""
+from datetime import datetime, timezone
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from subprocess import DEVNULL, PIPE, SubprocessError, run
+
+import streamlit as st
+
+from slate_execution import (CONFIG_BYTES, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
+                             new_execution, pack, record, save_execution, stage_report, unpack)
+from slate_upload_session import SlateUpload
+
+
+def _root():
+    from history_panel import owner_can_view_history
+
+    owner = os.environ.get('DFS_HISTORY_OWNER_EMAIL', '').strip()
+    root = os.environ.get('DFS_ACTIVE_SLATE_DIR', '').strip()
+    return root if owner and root and owner_can_view_history(owner, st.user) else None
+
+
+@lru_cache(maxsize=1)
+def _model_revision():
+    configured = os.environ.get('DFS_MODEL_REVISION', '').strip()
+    if re.fullmatch(r'[0-9a-f]{40}', configured):
+        return configured
+    try:
+        cwd = Path(__file__).resolve().parent
+        baseline = run(['git','diff','--quiet','HEAD','--'], cwd=cwd, stderr=DEVNULL, timeout=2)
+        result = run(['git','rev-parse','--verify','HEAD'], cwd=cwd, stderr=DEVNULL,
+                     stdout=PIPE, text=True, check=True, timeout=2).stdout.strip()
+    except (OSError, SubprocessError):
+        return None
+    if baseline.returncode == 0 and re.fullmatch(r'[0-9a-f]{40}', result):
+        return result
+    return None
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def restore_controls(sport):
+    name = sport.lower()
+    root = _root()
+    with st.expander('Recover a saved slate'):
+        uploaded = st.file_uploader('Verified slate checkpoint ZIP', type=['zip'], key=f'{name}_checkpoint_upload')
+        try:
+            scopes = checkpoint_scopes(root, sport) if root else []
+            key = st.selectbox('Saved active slate', scopes, index=None, key=f'{name}_checkpoint_scope') if scopes else None
+            if st.button('Recover slate', key=f'{name}_checkpoint_recover', disabled=not (uploaded or key)):
+                if uploaded is not None:
+                    execution = unpack(uploaded.getvalue())
+                    revision = None
+                else:
+                    revision, execution = load_execution(root, key)
+                    prior = load_execution(root, key, candidate_fallback=True)
+                    st.session_state[f'{name}_fallback'] = prior[1] if prior and prior[0]!=revision else None
+                if execution[0]['sport'] != sport:
+                    raise ValueError('This checkpoint belongs to a different sport.')
+                st.session_state[f'{name}_resume'] = execution
+                st.session_state[f'{name}_execution'] = execution
+                if revision is not None:
+                    st.session_state[f'{name}_revision'] = (checkpoint_key(execution), revision)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            st.warning(f'Slate recovery unavailable. {exc}')
+        saved = st.session_state.get(f'{name}_resume')
+        if saved is not None:
+            manifest, files = saved
+            st.caption(f"Recovered {manifest['contest_id']} · {manifest['slate_date']} · "
+                       'A fresh review is required before modifying a saved lineup.')
+            for field in ('nba_candidates.csv','nfl_alternatives.json','nba_simulation.json'):
+                if field in files:
+                    st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,
+                                       key=f'{name}_restore_{field}', on_click='ignore')
+            fallback = st.session_state.get(f'{name}_fallback')
+            if fallback and checkpoint_key(fallback)==checkpoint_key(saved):
+                st.download_button('Download the earlier candidate checkpoint for review', pack(fallback),
+                                   'earlier-candidates.zip','application/zip',key=f'{name}_fallback_download',
+                                   on_click='ignore')
+            st.dataframe(stage_report(saved), hide_index=True)
+            if st.button('Continue from verified original files', key=f'{name}_checkpoint_continue'):
+                st.session_state.pop(f'{name}_resume', None)
+                if sport=='NBA' and 'nba_solver_settings.json' in files:
+                    settings = json.loads(files['nba_solver_settings.json'])
+                    if type(settings.get('max_overlap')) is int and 4<=settings['max_overlap']<=8:
+                        st.session_state['slate_overlap'] = settings['max_overlap']
+                    if type(settings.get('exclude_low_confidence')) is bool:
+                        st.session_state['slate_exclude'] = settings['exclude_low_confidence']
+                    st.session_state['slate_gpp'] = settings.get('objective')=='gpp_objective'
+                return tuple(SlateUpload(n, files[key]) for n,key in
+                             zip(manifest['original_names'], ('contest.csv','daily.csv')))
+    return None
+
+
+def start(sport, slate, contest_id, pair):
+    key = f'{sport.lower()}_execution'
+    current = st.session_state.get(key)
+    model_version = _model_revision()
+    if current is None or (checkpoint_key(current), current[1]['contest.csv'], current[1]['daily.csv'],
+                           current[1]['execution_policy.json'], current[0]['model_version']) != (
+            f'{sport}/{slate.isoformat()}/{contest_id}', pair[0].data, pair[1].data, CONFIG_BYTES, model_version):
+        current = new_execution(sport, slate, contest_id, pair[0].data, pair[1].data,
+                                names=[p.name for p in pair], observed_at=_now(), model_version=model_version)
+        st.session_state[key] = current
+        persist(sport)
+    return current
+
+
+def save_stage(sport, stage, status, evidence, detail, *, retain=()):
+    key = f'{sport.lower()}_execution'
+    prior = st.session_state[key]
+    existing = prior[0]['stages'].get(stage, {}).get('evidence', {})
+    evidence = {**{k:prior[1][k] for k in retain if k in existing}, **evidence}
+    current = record(prior, stage, status, observed_at=_now(), evidence=evidence, detail=detail)
+    if current is not prior:
+        st.session_state[key] = current
+        persist(sport)
+    return current
+
+
+def persist(sport):
+    name = sport.lower()
+    root = _root()
+    if root is None:
+        return
+    execution = st.session_state[f'{name}_execution']
+    scope = checkpoint_key(execution)
+    known = st.session_state.get(f'{name}_revision')
+    try:
+        revision = save_execution(root, execution, expected_revision=known[1] if known and known[0]==scope else None)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.warning(f'Active slate save unavailable. {exc} Download the checkpoint below.')
+    else:
+        st.session_state[f'{name}_revision'] = (scope, revision)
+
+
+def show_checkpoint(sport):
+    name = sport.lower()
+    execution = st.session_state.get(f'{name}_execution')
+    if execution is None:
+        return
+    with st.expander('Execution status and recoverable checkpoint'):
+        blockers = entry_blockers(execution)
+        st.caption(f'{len(blockers)} entry checks still need evidence.' if blockers else 'All required stages have saved evidence.')
+        st.dataframe(stage_report(execution), hide_index=True)
+        try:
+            packet = pack(execution)
+        except ValueError as exc:
+            st.warning(str(exc))
+        else:
+            st.download_button('Download active slate checkpoint', packet,
+                               checkpoint_key(execution).replace('/', '-')+'.zip', 'application/zip',
+                               key=f'{name}_checkpoint_download', on_click='ignore')

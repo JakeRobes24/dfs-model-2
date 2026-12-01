@@ -4,6 +4,7 @@ from datetime import datetime
 from statistics import median
 import math
 from nfl_daily_audit import game, team
+from slate_execution import POLICY
 
 def stamp(value):
     if not isinstance(value,str):
@@ -19,7 +20,7 @@ def stamp(value):
 def nonempty(value):
     return isinstance(value,str) and bool(value.strip())
 
-def review_nfl_projections(audit, evidence, *, cutoff_utc, slate_date, max_age_hours=24):
+def review_nfl_projections(audit, evidence, *, cutoff_utc, slate_date, max_age_hours=POLICY['NFL']['source_max_age_hours']):
     """Require exact IDs, teams, games, dates, FanDuel format and provenance.
 
     Source families are supplied by the reviewer, not inferred to be independent.

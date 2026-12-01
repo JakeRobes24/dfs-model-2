@@ -1,6 +1,9 @@
 """Isolated Streamlit NFL import preview, not the production entry point."""
 from hashlib import sha256
+from datetime import date, datetime
 import json
+import re
+from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 from nfl_daily_audit import audit_nfl_daily
@@ -10,6 +13,8 @@ from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_audit
 from research_source_registry import predictive_coverage, research_checklist
+from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
+from slate_upload_session import SlateUpload
 
 st.set_page_config(page_title="DFS Model 2.0 NFL staging",layout="centered")
 st.title("DFS Model 2.0 — NFL import staging")
@@ -20,6 +25,20 @@ mode=st.radio("Contest format",("Classic","Single game"))
 contest_id=st.text_input("Exact FanDuel contest ID")
 contest=st.file_uploader("Original FanDuel contest CSV",type=["csv"])
 daily=st.file_uploader("Original DAILY projection CSV",type=["csv"])
+restored = restore_controls('NFL')
+if restored:
+    contest, daily = restored
+    st.session_state['nfl_recovered_inputs'] = restored
+elif not contest and not daily:
+    contest, daily = st.session_state.get('nfl_recovered_inputs', (None,None))
+if contest and daily and isinstance(contest, SlateUpload):
+    saved = st.session_state.get('nfl_execution')
+    if saved and 'nfl_reconciliation.json' in saved[1]:
+        mode = "Single game" if json.loads(saved[1]['nfl_reconciliation.json'])['single_game'] else "Classic"
+if contest and daily and not contest_id:
+    state = st.session_state.get('nfl_execution')
+    if state and state[1]['contest.csv']==contest.getvalue():
+        contest_id = state[0]['contest_id']
 if contest and daily and contest_id:
     try:
         report=audit_nfl_daily(contest.getvalue(),daily.getvalue(),contest_id=contest_id,
@@ -27,6 +46,25 @@ if contest and daily and contest_id:
     except (ValueError, UnicodeError) as exc:
         st.error(str(exc))
     else:
+        match = re.search(r'\d{4}-\d{2}-\d{2}', contest.name)
+        recovered_slate = st.session_state.get('nfl_execution')
+        same = recovered_slate and recovered_slate[0]['contest_id']==str(contest_id)
+        day = (date.fromisoformat(recovered_slate[0]['slate_date']) if same else
+               datetime.now(ZoneInfo('America/New_York')).date())
+        if match:
+            try:
+                day = date.fromisoformat(match[0])
+            except ValueError:
+                st.warning('The upload filename does not contain a valid slate date.')
+        pair = tuple(SlateUpload(item.name,item.getvalue()) for item in (contest,daily))
+        start('NFL', day, contest_id, pair)
+        save_stage('NFL','reconciliation','passed',
+                   {'nfl_reconciliation.json':json.dumps(report,allow_nan=False).encode()},
+                   f"All {report['contest_players']} original contest rows accounted for.")
+        if 'nfl_reviewed_roster.json' not in st.session_state['nfl_execution'][1]:
+            save_stage('NFL','eligibility','partial',
+                       {'nfl_contest_eligibility.json':pd.DataFrame(report['players']).to_json(orient='records').encode()},
+                       'Contest eligibility and issues saved. Independent official status is verified during roster review.')
         st.metric("Contest players",report["contest_players"])
         st.metric("Matched identities",report["matched"])
         st.metric("Eligible header-labeled scores",report["eligible_header_scores"])
@@ -36,7 +74,11 @@ if contest and daily and contest_id:
         st.download_button("Download coverage audit",json.dumps(report,indent=2),
                            file_name="nfl_coverage_audit.json",mime="application/json")
 
-        render_nfl_weather(report)
+        weather = render_nfl_weather(report)
+        if weather:
+            save_stage('NFL','game_environment','partial',
+                       {'nfl_weather.json':json.dumps(weather,allow_nan=False).encode()},
+                       'Dated weather and venue evidence saved. Market and game-script review remain separate.')
         render_nfl_context(report)
 
         captured_reports = {}
@@ -262,6 +304,32 @@ if contest and daily and contest_id:
                 saved = st.session_state.get("nfl_full_pool_review")
                 if saved and saved[0] == scope:
                     result = saved[1]
+                    reviewed = result['review']
+                    strict = reviewed['roster_review'] is not None
+                    roster_ready = strict and not any(
+                        row['decision'] not in {'confirmed_active','confirmed_inactive','contest_out_unverified'}
+                        for row in reviewed['roster_review']['rows'])
+                    save_stage('NFL','eligibility','passed' if roster_ready else 'partial',
+                               {'nfl_reviewed_roster.json':json.dumps(reviewed['roster_review']).encode()},
+                               f"{len(reviewed['excluded_out_ids'])} excluded. Official game-day roster coverage {'recorded' if roster_ready else 'incomplete'}.",
+                               retain=('nfl_contest_eligibility.json',))
+                    save_stage('NFL','projection_review','passed' if reviewed['ready'] and roster_ready else 'partial',
+                               {'nfl_reviewed_scores.json':json.dumps(reviewed,allow_nan=False).encode(),
+                                'nfl_review_bundle.json':bundle_bytes},
+                               f"{len(reviewed['accepted_players'])}/{reviewed['eligible_players']} reviewed scores accepted.")
+                    verified = bool(result['status']=='complete' and all(
+                        r['status']=='optimal' for r in result['candidates']))
+                    save_stage('NFL','optimization','passed' if verified and reviewed['ready'] and roster_ready else 'partial',
+                               {'nfl_alternatives.json':json.dumps(result,allow_nan=False).encode()},
+                               'Mean-point alternative search recorded, with incomplete coverage or proof visible.')
+                    save_stage('NFL','challengers','passed' if verified and roster_ready and result['exclusion_challenges']
+                               and all(row.get('cost_proven') is True or row['status']=='infeasible'
+                                       for row in result['exclusion_challenges']) else 'partial',
+                               {'nfl_exclusion_challenges.json':json.dumps(result['exclusion_challenges']).encode()},
+                               'Full-roster and leading-player exclusion solves recorded.')
+                    save_stage('NFL','final_availability','partial',
+                               {'nfl_roster_review_requirement.json':json.dumps(dict(strict=strict, coverage=roster_ready)).encode()},
+                               'Availability scope recorded. Final operator cutoff and entry confirmation are pending.')
                     st.caption(result["warning"])
                     if result["status"] == "blocked_by_incomplete_review":
                         st.info("Resolve the listed availability, identity or projection gaps to compare the complete pool.")
@@ -279,3 +347,8 @@ if contest and daily and contest_id:
                     st.download_button("Download full-pool review and exclusions", json.dumps(result, indent=2),
                                        file_name=f"{report['contest_id']}-full-pool-challenge.json",
                                        mime="application/json")
+        if captured_reports:
+            save_stage('NFL','independent_research','partial',
+                       {'nfl_source_attempts.json':json.dumps(captured_reports,allow_nan=False).encode()},
+                       f'{len(captured_reports)} requested public source receipts saved. Full role and numerical coverage require review.')
+        show_checkpoint('NFL')

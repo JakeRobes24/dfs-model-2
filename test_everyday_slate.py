@@ -165,14 +165,22 @@ def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
         optimize_late_swap(pool.assign(eligible=False), original, [ids[8], ids[10]])
 
 
+class _SlateClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        when = datetime(2026, 11, 30, 18, 0, tzinfo=ET)
+        return when.astimezone(tz) if tz is not None else when.replace(tzinfo=None)
+
+
 def test_streamlit_late_swap_compares_entered_and_candidate_slots():
     contest, daily = uploads()
     # The first matchup locks; all remaining players remain open.
-    with (patch('site_ui.public_research', return_value=([], [], [])),
+    with (patch('site_ui.datetime',_SlateClock),
+          patch('site_ui.public_research', return_value=([], [], [])),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[
               dict(awayTeam={'teamTricode': away}, homeTeam={'teamTricode': home},
-                   gameTimeUtc=(datetime.now(ET) + timedelta(minutes=45)).isoformat(), gameStatus=1)
+                   gameTimeUtc=(_SlateClock.now(ET) + timedelta(minutes=45)).isoformat(), gameStatus=1)
               for away,home in [('BOS','NYK'),('CHI','TOR')]
           ]),
           patch('site_ui.started_contest_games', return_value=(set(), True)) as game_state):
@@ -367,9 +375,10 @@ def test_prepared_contingency_runtime_survives_news_refresh():
     contest.loc[0, ['Injury Indicator', 'Salary']] = ['Q', 3500]
     daily.loc[0, ['fantasy', 'minutes']] = [85., 40.]
     schedule = [dict(awayTeam={'teamTricode':away}, homeTeam={'teamTricode':home},
-                     gameTimeUtc=(datetime.now(ET)+timedelta(minutes=45)).isoformat(), gameStatus=1)
+                     gameTimeUtc=(_SlateClock.now(ET)+timedelta(minutes=45)).isoformat(), gameStatus=1)
                 for away,home in [('BOS','NYK'),('CHI','TOR')]]
-    with (patch('site_ui.public_research', return_value=([], [], [])) as news,
+    with (patch('site_ui.datetime',_SlateClock),
+          patch('site_ui.public_research', return_value=([], [], [])) as news,
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=schedule) as clock):
         app = AppTest.from_file(str(ROOT/'app_staging.py'),default_timeout=60).run()
@@ -395,7 +404,7 @@ def test_prepared_contingency_runtime_survives_news_refresh():
         note=dict(player=contest.loc[0,'Nickname'],team='BOS',game='BOS@NYK',
                   fanduel_id=scratch,source='NBA',independent_group='nba',official=True,
                   status='out',starter='',role='',minutes=None,
-                  observed_at=(datetime.now(ET)-timedelta(minutes=1)).isoformat())
+                  observed_at=(_SlateClock.now(ET)-timedelta(minutes=1)).isoformat())
         news.return_value=([note],[],[])
         app.run()
         assert not app.exception

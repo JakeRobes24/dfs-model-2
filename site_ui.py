@@ -15,11 +15,13 @@ from history_intake_ui import render_slate_archive, render_archive_receipt_check
 from history_panel import render_history_panel
 from slate_results_ui import render_post_slate
 from market_evidence import game_market_evidence, player_market_evidence
-from model import SLOTS, allowed_slots, optimize, optimize_late_swap
+from model import SLOTS, allowed_slots, optimize, optimize_late_swap, optimizer_pool_report
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
 from slate_import import matchup_key, reconcile_exports, team_code
+from slate_execution import POLICY, deadlines, entry_blockers
+from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
 from slate_research import (
     ET, FTA_NBA_BOARD, LINEUPEXPERTS_TODAY, compare_reference, fantasysportsedge_reference, games_for_date,
     fta_nba_reference, get_public_research, historical_context, lineupexperts_reference,
@@ -148,8 +150,10 @@ def manual_inputs(as_of):
         st.caption('For GPP upside, supply fanduel_id and ceiling_fd_points for each optimizable player.')
         st.caption('Minutes: player, source, minutes, observed_at, independent_group (optional). History: player, season_mpg, last5_mpg, last10_mpg.')
         st.caption('Reviewed pre-lock: fanduel_id, source, independent_group, observed_at, official, status, starter, role, minutes.')
-        exclude = st.checkbox('Exclude low-confidence players', key='slate_exclude')
-        overlap = st.slider('Maximum shared players between lineups', 4, 8, 7, key='slate_overlap')
+        exclude = st.checkbox('Exclude low-confidence players', value=POLICY['NBA']['exclude_low_confidence'],
+                              key='slate_exclude')
+        overlap = st.slider('Maximum shared players between lineups', 4, 8, POLICY['NBA']['max_overlap'],
+                            key='slate_overlap')
         try:
             minutes = read_optional(minutes, {'player', 'source', 'minutes', 'observed_at'})
             history = read_optional(history, {'player', 'season_mpg', 'last5_mpg', 'last10_mpg'})
@@ -178,15 +182,16 @@ def manual_inputs(as_of):
 def generate_and_challenge(pool, overlap, exclude, objective='adjusted_fd_points', *, time_budget_seconds=None):
     deadline = None if time_budget_seconds is None else monotonic() + time_budget_seconds
     solve = partial(optimize, pool, exclude_uncertain=exclude, objective_column=objective)
+    number = POLICY['NBA']['lineup_count']
     if deadline is None:
-        lineups = solve(number=4, max_overlap=overlap)
+        lineups = solve(number=number, max_overlap=overlap)
     else:
         remaining = deadline - monotonic()
         # Reserve up to one solver interval for the leading roster's distinct
         # alternative; unused portfolio time remains available to that solve.
         reserve = min(35.0, max(0.0, remaining) * .20)
         portfolio_budget = remaining - reserve
-        lineups = solve(number=4, max_overlap=overlap, time_budget_seconds=portfolio_budget) if portfolio_budget > 0 else pd.DataFrame()
+        lineups = solve(number=number, max_overlap=overlap, time_budget_seconds=portfolio_budget) if portfolio_budget > 0 else pd.DataFrame()
     if lineups.empty:
         return lineups, pd.DataFrame(), pd.DataFrame()
     # Lineup 1 has the best unconstrained objective. A single extra solve finds
@@ -213,7 +218,7 @@ def generate_and_challenge(pool, overlap, exclude, objective='adjusted_fd_points
     return lineups, pd.DataFrame(comparisons), alternative
 
 
-def show_results(pool, lineups, comparison, alternative):
+def show_results(pool, lineups, comparison, alternative, *, blockers=()):
     from nba_classic_rules import validate_team_roster
     total = 0 if lineups.empty else lineups.lineup.nunique()
     if total < 4:
@@ -258,8 +263,11 @@ def show_results(pool, lineups, comparison, alternative):
     verified = can_reuse_candidates((lineups, comparison, alternative))
     if not verified:
         st.warning('Provisional candidates: full portfolio or proven-optimal alternative comparison incomplete. Reassess before entry.')
-    st.download_button('Download lineups' if verified else 'Download provisional candidates',
-                       lineups.to_csv(index=False), 'four_lineups.csv' if verified else 'provisional_candidates.csv',
+    elif blockers:
+        st.warning('Provisional candidates: required execution evidence is incomplete. Open the checkpoint review.')
+    ready = verified and not blockers
+    st.download_button('Download lineups' if ready else 'Download provisional candidates',
+                       lineups.to_csv(index=False), 'four_lineups.csv' if ready else 'provisional_candidates.csv',
                        mime='text/csv')
 
 
@@ -271,10 +279,11 @@ def render_slate(history_slot):
     # reconciled pair in this user's session, never in a shared Streamlit cache.
     if st.button('Clear slate files and results', key='slate_clear_uploads'):
         for key in ('slate_contest','slate_daily','slate_retained_uploads','slate_results',
-                    'last_complete_portfolio','late_swap_result'):
+                    'last_complete_portfolio','late_swap_result','nba_execution','nba_resume'):
             st.session_state.pop(key, None)
     contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
     daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
+    restored = restore_controls('NBA')
     now = datetime.now(ET)
     def snapshot(upload):
         if upload is None:
@@ -284,7 +293,7 @@ def render_slate(history_slot):
             raise ValueError('Each slate CSV must be smaller than 8 MiB.')
         return SlateUpload(upload.name, data)
     try:
-        incoming = (snapshot(contest), snapshot(daily))
+        incoming = restored or (snapshot(contest), snapshot(daily))
         retained = st.session_state.get('slate_retained_uploads')
         pair, recovered = select_upload_pair(*incoming, retained)
         if pair is None:
@@ -322,6 +331,9 @@ def render_slate(history_slot):
     slate = st.date_input('Slate date (ET)', min(suggested_date, latest), max_value=latest,
                           key=f'slate_date_{contest_id}')
     st.write(f'**FanDuel contest {contest_id}** · {slate:%b %d} · {pool.game.nunique()} games · {len(pool)} players')
+    start('NBA', slate, contest_id, pair)
+    save_stage('NBA', 'reconciliation', 'passed', {'nba_reconciliation.csv':pool.to_csv(index=False).encode()},
+               f'All {len(pool)} FanDuel records accounted for, with import issues retained.')
     with history_slot:
         history = render_history_panel()
     history = history if history is not None else pd.DataFrame()
@@ -402,6 +414,17 @@ def render_slate(history_slot):
             elif refresh:
                 st.caption('No player-level decision changes detected in this refresh. Source freshness and coverage still require review.')
     st.session_state['slate_reviewed_checkpoint'] = (checkpoint_key, scored.copy(deep=True))
+    solver_pool = optimizer_pool_report(scored, exclude_uncertain=exclude)
+    selectable = int(solver_pool.solver_decision.eq('selectable').sum())
+    save_stage('NBA','eligibility','passed',{'nba_solver_pool.csv':solver_pool.to_csv(index=False).encode()},
+               f'{selectable}/{len(solver_pool)} original rows selectable. Each other row has a reason.')
+    save_stage('NBA','projection_review','partial' if missing else 'passed',
+               {'nba_reviewed_scores.csv':scored.to_csv(index=False).encode(),
+                'nba_reviewed_news.csv':audit.to_csv(index=False).encode()},
+               f'{missing} eligible players have no positive usable forecast. DAILY and source decisions retained.')
+    st.caption(f'{selectable}/{len(solver_pool)} contest rows selectable under the current settings.')
+    with st.expander('See why players were excluded'):
+        st.dataframe(solver_pool.loc[solver_pool.solver_decision.ne('selectable')], hide_index=True)
     if missing:
         st.warning(f'{missing} eligible players lack usable projections. Results are provisional until those players are reviewed.')
     st.caption(f'{len(historical)} players with recent minutes evidence · {starters} official starters matched')
@@ -416,6 +439,11 @@ def render_slate(history_slot):
     with st.expander('Exact contest coverage by research provider'):
         from slate_research import public_coverage
         coverage_table = public_coverage(scored, notes, projections)
+        independent_full = bool(len(usable) and independent_count == int(scored.eligible.sum()))
+        save_stage('NBA','independent_research','passed' if independent_full else 'partial',
+                   {'nba_numeric_sources.csv':coverage_table.to_csv(index=False).encode(),
+                    'nba_source_attempts.json':json.dumps(source_status).encode()},
+                   f'{independent_count}/{int(scored.eligible.sum())} eligible players have two fresh matched families.')
         st.caption('Returned rows can include other contests or unmatched names. Matched eligible players are unique contest IDs, before freshness, disagreement and scoring checks. Zero coverage is not evidence that a player is unavailable.')
         st.dataframe(coverage_table, hide_index=True)
         st.download_button('Download source coverage', coverage_table.to_csv(index=False),
@@ -486,6 +514,13 @@ def render_slate(history_slot):
     recent_rates, recent_absences = opportunity_evidence(scored, rotation_rows, slate)
     review_now = datetime.now(ET)
     team_review = team_opportunity_review(scored, audit, review_now)
+    save_stage('NBA','historical_research','partial',
+               {'nba_rotation_history.json':pd.DataFrame(rotation_rows).to_json(orient='records').encode(),
+                'nba_production_context.json':pd.DataFrame(recent_rates).to_json(orient='records').encode()},
+               f'{len(historical)} matched rotation contexts. Complete component opportunity coverage is unverified.')
+    save_stage('NBA','roles_and_allocation','partial',
+               {'nba_team_opportunity.csv':team_review.to_csv(index=False).encode() or b'\n'},
+               f'{len(team_review)} teammate opportunities reviewed. Coherent team redistribution remains experimental.')
     if not team_review.empty:
         st.warning(f'{len(team_review)} eligible players on teams with reviewed OUT or role-change confirmations. Recheck teammate opportunities before lock.')
         with st.expander('Team opportunity refresh review', expanded=True):
@@ -751,7 +786,9 @@ def render_slate(history_slot):
         ceilings = scored.loc[covered, 'ceiling_fd_points']
         if covered.any() and (ceilings.ge(scored.loc[covered, 'adjusted_fd_points']) & ceilings.lt(float('inf'))).all():
             if st.checkbox('Prioritize researched GPP upside', value=True, key='slate_gpp'):
-                scored['gpp_objective'] = .75 * scored.adjusted_fd_points + .25 * scored.ceiling_fd_points
+                settings = POLICY['NBA']
+                scored['gpp_objective'] = (settings['mean_points_weight'] * scored.adjusted_fd_points
+                                           + settings['reviewed_ceiling_weight'] * scored.ceiling_fd_points)
                 objective = 'gpp_objective'
         else:
             st.warning('Ceilings must cover the usable pool and be at least the adjusted projection for each player.')
@@ -774,6 +811,24 @@ def render_slate(history_slot):
                 st.info('Late swap requires verified NBA tip times for every contest game.')
         elif not complete:
             st.info('NBA tip times could not be verified for every contest game. Confirm the contest lock in FanDuel.')
+    save_stage('NBA','lock_and_swaps','partial',
+               {'nba_game_locks.json':json.dumps(dict(schedule=schedule, started=sorted(started),
+                                                     verified_league_schedule=complete)).encode()},
+               'League tip times recorded when available. Operator contest lock and entered slots require review.',
+               retain=('nba_contingencies.json','nba_entered_swap.csv','nba_swap_actions.json'))
+    if complete:
+        scoped = set(pool.game.map(matchup_key))
+        tips = [str(entry.get('gameTimeUtc')) for entry in schedule
+                if matchup_key('@'.join(team_code((entry.get(side) or {}).get('teamTricode',''))
+                                        for side in ('awayTeam','homeTeam'))) in scoped]
+        if tips:
+            with st.expander('Deadlines relative to the first league tip'):
+                table = deadlines(min(tips, key=pd.Timestamp))
+                st.dataframe([{'Review':k.replace('_',' '),'ET':pd.Timestamp(v).tz_convert(ET).strftime('%I:%M %p')}
+                              for k,v in table.items()],hide_index=True)
+    save_stage('NBA','final_availability','partial',
+               {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode()},
+               f'{starters} starter marks at this check. Late official confirmations and entry verification remain separate.')
     minutes_shadow = None
     if complete and not started:
         from nba_research_triage import large_minutes_disagreement_shadow
@@ -879,6 +934,11 @@ def render_slate(history_slot):
                     if steps is None:
                         st.warning('No verified direct replacement sequence found within the search limit. Keep your current entry.')
                     else:
+                        save_stage('NBA','lock_and_swaps','partial',
+                                   {'nba_entered_swap.csv':swap.to_csv(index=False).encode(),
+                                    'nba_swap_actions.json':json.dumps(steps,default=str).encode()},
+                                   'Entered roster, locked slots and an executable late-swap sequence were checked.',
+                                   retain=('nba_game_locks.json','nba_contingencies.json'))
                         if not steps:
                             st.info('Keep the current lineup; no replacements required.')
                         lookup = scored.set_index('fanduel_id')
@@ -917,7 +977,7 @@ def render_slate(history_slot):
     if requested or auto_reopt:
         try:
             with st.spinner('Optimizing and checking legal alternatives…'):
-                budget = 180.0
+                budget = float(POLICY['NBA']['initial_solver_seconds'])
                 if slate == datetime.now(ET).date() and complete:
                     current = datetime.now(ET)
                     current_started, still_complete = started_contest_games(schedule, pool.game, current)
@@ -931,6 +991,9 @@ def render_slate(history_slot):
                     tips = [tip for tip in tips if pd.notna(tip) and tip.tz_convert(ET).date() == current.date()]
                     if not tips:
                         raise ValueError('Cannot verify the first contest tip.')
+                    late_review = min(tips) - current <= timedelta(minutes=POLICY['minutes_before_first_lock']['late_news_only'])
+                    if late_review and (previous_portfolio is None or previous_portfolio[0] != prepared_key):
+                        raise ValueError('The final 15 minutes are reserved for late news. Recover an earlier portfolio before refreshing candidates.')
                     budget = min(budget, (min(tips) - current).total_seconds() - 30)
                     if budget <= 0:
                         raise ValueError('Too close to contest lock for a new solve; recheck existing entries.')
@@ -942,7 +1005,7 @@ def render_slate(history_slot):
                 if not result[0].empty:
                     st.session_state[key] = (candidate_key, result, signature)
                     st.session_state['slate_optimizer_execution'] = (candidate_key, {
-                        'version': 1, 'objective': objective, 'requested_lineups': 4,
+                        'version': 1, 'objective': objective, 'requested_lineups': POLICY['NBA']['lineup_count'],
                         'objective_weights': ({'adjusted_fd_points': .75, 'ceiling_fd_points': .25}
                                               if objective == 'gpp_objective' else {'adjusted_fd_points': 1.}),
                         'max_overlap': overlap, 'exclude_low_confidence': exclude,
@@ -950,6 +1013,16 @@ def render_slate(history_slot):
                         'slots': SLOTS, 'optimized_at_utc': datetime.now(timezone.utc).isoformat(),
                         'input_signature': signature,
                     })
+                    reusable = can_reuse_candidates(result)
+                    projection_ready = st.session_state['nba_execution'][0]['stages']['projection_review']['status']=='passed'
+                    save_stage('NBA','optimization','passed' if reusable and projection_ready else 'partial',
+                               {'nba_candidates.csv':result[0].to_csv(index=False).encode(),
+                                'nba_solver_settings.json':json.dumps(st.session_state['slate_optimizer_execution'][1]).encode()},
+                               'Generated legal candidates on the documented selectable pool.')
+                    save_stage('NBA','challengers','partial',
+                               {'nba_alternative.csv':result[2].to_csv(index=False).encode() or b'\n',
+                                'nba_challenger_comparison.csv':result[1].to_csv(index=False).encode() or b'\n'},
+                               'Whole-lineup comparison saved. Full per-player challenger validation remains separate.')
                     if can_reuse_candidates(result):
                         # Preserve a complete proven-optimal portfolio independently of changing
                         # research inputs. Never relabel its old projections as current.
@@ -995,7 +1068,8 @@ def render_slate(history_slot):
         lineups, comparison, alternative = st.session_state[key][1]
         if started:
             st.caption('Saved pre-tip candidates for this session.')
-        show_results(scored, lineups, comparison, alternative)
+        show_results(scored, lineups, comparison, alternative,
+                     blockers=entry_blockers(st.session_state['nba_execution']))
         exposure_review = st.session_state.get('portfolio_exposure_review')
         if exposure_review is not None and exposure_review[:2] == (prepared_key, candidate_key):
             with st.expander('Changes since previous complete portfolio'):
@@ -1176,9 +1250,10 @@ def render_slate(history_slot):
                         if not alternative.empty:
                             candidates = pd.concat([candidates, alternative[['fanduel_id']].assign(
                                 lineup='Best distinct alternative')], ignore_index=True)
-                        simulation_seed = 42
+                        simulation_seed = POLICY['NBA']['simulation_seed']
                         ranges, pairs, count, outcomes = simulate_reviewed_candidates(
-                            training, scored, candidates, slate, seed=simulation_seed, return_draws=True)
+                            training, scored, candidates, slate, seed=simulation_seed,
+                            draws=POLICY['NBA']['simulation_draws'], return_draws=True)
                         st.caption(f'{count} earlier verified played training rows; 4,000 shared outcome draws.')
                         st.dataframe(ranges, hide_index=True)
                         captured = datetime.now(ET)
@@ -1190,14 +1265,27 @@ def render_slate(history_slot):
                             scored, candidates, ranges, slate=slate, captured_at=captured,
                             timing=timing, draws=len(outcomes.fd_points), seed=simulation_seed, training_players=count)
                         render_candidate_range_download(receipt, slate)
+                        save_stage('NBA','simulation','partial',{'nba_simulation.json':receipt.encode() if isinstance(receipt,str) else receipt},
+                                   'Candidate ranges and seed saved. Contest-field ceiling calibration remains experimental.')
                         if not pairs.empty:
                             st.dataframe(pairs, hide_index=True)
                         if stress:
-                            from nba_candidate_sensitivity import candidate_sensitivity
+                            from nba_candidate_sensitivity import candidate_sensitivity, compare_portfolio_subsets
                             ceiling, portfolio = candidate_sensitivity(outcomes, scored, candidates)
                             st.caption('Fixed hypothetical latent dependence scenarios, not measured correlations. Player distributions are preserved. Best-candidate shares compare only these supplied lineups, not the contest field; P99 is especially noisy.')
                             st.dataframe(ceiling.round(3), hide_index=True)
                             st.dataframe(portfolio.round(2), hide_index=True)
+                            portfolio_files = {'nba_portfolio_sensitivity.csv':portfolio.to_csv(index=False).encode()}
+                            current = [f'Lineup {i}' for i in lineups.lineup.unique()]
+                            if len(current)>1 and not alternative.empty:
+                                subsets = compare_portfolio_subsets(outcomes,candidates,
+                                    scored.set_index('fanduel_id').adjusted_fd_points,current,max_overlap=overlap)
+                                if not subsets.empty:
+                                    st.caption('Compare equal-size portfolios on shared draws, using the original portfolio’s simulated P90 as the score target.')
+                                    st.dataframe(subsets.round(3),hide_index=True)
+                                    portfolio_files['nba_equal_size_portfolios.csv'] = subsets.to_csv(index=False).encode()
+                            save_stage('NBA','portfolio','partial',portfolio_files,
+                                       'Shared dependence scenarios compared. Contest field, ownership and duplication are unverified.')
                             from nba_dependence import reviewed_dependence_evidence
                             detail, measured = reviewed_dependence_evidence(training, slate)
                             if measured.empty:
@@ -1300,6 +1388,15 @@ def render_slate(history_slot):
                                 raise ValueError('Contest reached tip during the solve; do not apply these pre-tip alternatives.')
                         st.session_state['slate_contingencies_result'] = (contingency_key, report)
                         st.session_state['prepared_contingency_archive'] = (prepared_key, report)
+                        frozen_scenarios = [
+                            {**{k:v for k,v in case.items() if k!='candidates'},
+                             'candidates_csv':case['candidates'].to_csv(index=False)}
+                            for case in report['scenarios']]
+                        save_stage('NBA','lock_and_swaps','partial',
+                                   {'nba_contingencies.json':json.dumps(
+                                       {**report,'scenarios':frozen_scenarios},default=str).encode()},
+                                   'Conditional scratch alternatives saved. Verify operator lock and entered slots before swapping.',
+                                   retain=('nba_game_locks.json','nba_entered_swap.csv'))
                     except (ValueError, KeyError) as exc:
                         st.warning(str(exc))
                 saved = st.session_state.get('slate_contingencies_result')
@@ -1410,6 +1507,10 @@ def render_slate(history_slot):
                     ownership_pool, lineups, datetime.now(ET), slate)
                 st.dataframe(ownership_summary.round(2), hide_index=True)
                 st.dataframe(exposure.round(2), hide_index=True)
+                save_stage('NBA','ownership','partial',
+                           {'nba_ownership_summary.csv':ownership_summary.to_csv(index=False).encode(),
+                            'nba_candidate_exposure.csv':exposure.to_csv(index=False).encode()},
+                           'Observed provider ownership and portfolio exposure saved. Actual field duplication is unverified.')
                 st.download_button('Download candidate exposure review', exposure.to_csv(index=False),
                                    'candidate_ownership_exposure.csv', mime='text/csv')
             except (ValueError, TypeError, KeyError) as exc:
@@ -1439,11 +1540,18 @@ def render_slate(history_slot):
     from nba_reference_archive import freeze_reference_boards
     archive_pool, reference_coverage = freeze_reference_boards(
         archive_pool, reference_boards, reference_status, slate, reference_observed_at)
+    save_stage('NBA','game_environment','partial' if archived_market_events else 'unavailable',
+               {'nba_market_context.json':json.dumps(archived_market_events).encode()},
+               'Current market evidence recorded when retrieved. Missing quotes do not affect the baseline.')
+    save_stage('NBA','preservation','passed',
+               {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode()},
+               'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.')
     with st.expander('Archived reference-board coverage'):
         st.caption('Matched numerical references preserved for later research. Unknown publication times and unavailable sources do not become accepted projections.')
         st.dataframe(reference_coverage, hide_index=True)
     render_slate_archive(archive_pool, slate_date=slate, generated_lineups=lineups,
                          replay_inputs=(audit, hashes), market_events=archived_market_events)
+    show_checkpoint('NBA')
 
 
 def render_site():
