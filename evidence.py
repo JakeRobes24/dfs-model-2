@@ -3,21 +3,69 @@ import pandas as pd
 import numpy as np
 from model import norm
 
+def publication_times(values):
+    """Require an original explicit timezone before normalizing to UTC."""
+    dated = values.astype('string').fillna('').str.strip()
+    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
+    return pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+
+
+def unconditional_mask(frame):
+    """Keep explicitly conditional rows out of ordinary scoring inputs.
+
+    Legacy inputs without a basis column keep their existing contract.
+    If a basis column is supplied, require an explicitly unconditional value.
+    """
+    good = pd.Series(True, index=frame.index)
+    if 'projection_basis' in frame:
+        good &= frame.projection_basis.astype('string').fillna('').str.strip().str.casefold().eq('unconditional')
+    if 'conditional_on_playing' in frame:
+        good &= ~frame.conditional_on_playing.astype('string').fillna('').str.strip().str.casefold().isin({'true', '1', '1.0', 'yes'})
+    return good
+
+
+def source_family(source):
+    """Canonicalize established provider names and their own URL domains."""
+    from urllib.parse import urlsplit
+    aliases = {
+        'propsims': 'propsims', 'propsimscom': 'propsims',
+        'dailyfantasyfuel': 'daily-fantasy-fuel', 'dailyfantasyfuelcom': 'daily-fantasy-fuel',
+        'rotogrinders': 'rotogrinders', 'rotogrinderscom': 'rotogrinders',
+        'nbahouse': 'nba-house', 'nbahousenet': 'nba-house',
+        'rotowire': 'rotowire', 'rotowirecom': 'rotowire',
+        'lineupexperts': 'lineupexperts', 'lineupexpertscom': 'lineupexperts',
+    }
+    label = str(source).strip()
+    try:
+        host = urlsplit(label).hostname if '://' in label else None
+    except ValueError:
+        host = None
+    return aliases.get(norm(host.removeprefix('www.') if host else label))
+
+
 def validate_sources(df):
     required={'player','source','minutes'}
     missing=required-set(df.columns)
     if missing: raise ValueError(f'Missing source columns: {sorted(missing)}')
     e=df.copy()
     e['minutes']=pd.to_numeric(e.minutes,errors='coerce')
-    e['valid_minutes']=e.minutes.between(0,48)
-    e['independent_group']=e.get('independent_group',e.source).fillna(e.source)
+    e['valid_minutes']=e.minutes.between(0,48) & unconditional_mask(e)
+    supplied=e.get('independent_group',e.source).astype('string').fillna('').str.strip().str.casefold()
+    fallback=e.source.astype('string').fillna('').str.strip().str.casefold()
+    supplied=supplied.where(supplied.ne(''), fallback)
+    e['independent_group']=e.source.map(source_family).fillna(supplied)
     e['key']=e.player.map(norm)
     e['duplicate_group']=e.duplicated(['key','independent_group'],keep=False)
-    if 'observed_at' in e:
-        e['observed_at']=pd.to_datetime(e.observed_at,utc=True,errors='coerce')
+    if 'published_at' in e or 'observed_at' in e:
+        if 'published_at' in e and 'observed_at' in e:
+            e['original_observed_at']=e.observed_at
+        e['observed_at']=publication_times(e['published_at'] if 'published_at' in e else e.observed_at)
         e['stale_or_undated']=e.observed_at.isna()
-    else:e['stale_or_undated']=True
+    else:
+        e['observed_at']=pd.NaT
+        e['stale_or_undated']=True
     return e
+
 
 def evaluate_minutes(predictions,actuals):
     """predictions: player,source,minutes; actuals: player,actual_minutes.
