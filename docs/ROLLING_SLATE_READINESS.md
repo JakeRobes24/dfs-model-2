@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NBA unconditional fantasy production study
+
+- Verified SportsDataverse participation run 46602841947. Earlier season 17,517 resolved player-games, later season 3,932 over 28 dates. Fixed 25% recent participation weight selected on earlier season: later Brier .087610 to .086347, equal-date minutes MAE 5.209214 to 5.155528. [Results and limitations](validation/dec01-nba-participation-results.md).
+- Extend same prior-only universe with explicit DNP fantasy points zero, unresolved outcomes excluded, and separate availability, played-minutes and per-minute production factors. Earlier-season-only played-minute/rate fits; fixed previously evaluated participation weight. Compare each factor separately and combined on common support, report played-only and unconditional error, recent-DNP cohorts. Four regression cases added; execution pending. No production changes.
+- Continue original full NBA/NFL daily source coverage, predictive development, markets, simulation, personal challenger, historical learning and RC1 hosted acceptance priorities.
+
 ## December 1 QB competitive results and NBA participation benchmark
 
 - Verified QB research run 46602480584: matched competitive rushing-volume MAE improved 1.831336 to 1.583904 in 2025 (292 rows), 1.616776 to 1.407895 in 2026 (152). Competitive red-zone and inside-five count MAE also improved modestly in both periods. [Results and limitations](validation/dec01-qb-competitive-results.md).

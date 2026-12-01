@@ -227,8 +227,9 @@ def main():
             rows,coverage=build((a.output/f'nba_schedule_{year}.csv').read_bytes(),(a.output/f'player_box_{year}.csv').read_bytes(),year,participation_rows=participation[year])
             data[year]=rows;report['coverage'][year]=coverage
         report['evaluation']=evaluate(data[2026],data[2027])
-        from nba_hoopr_participation import evaluate as evaluate_participation
+        from nba_hoopr_participation import evaluate as evaluate_participation,evaluate_production
         report['participation_evaluation']=evaluate_participation(participation[2026],participation[2027])
+        report['unconditional_production_evaluation']=evaluate_production(participation[2026],participation[2027])
         (a.output/'participation-replay.json').write_text(json.dumps(participation,allow_nan=False))
         (a.output/'matched-replay.json').write_text(json.dumps(data,allow_nan=False))
     except Exception as exc:
