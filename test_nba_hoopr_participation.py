@@ -97,3 +97,27 @@ def test_production_weights_only_fit_earlier_season():
     holdout=rows*40
     changed=[dict(r,actual_fd=200.) for r in holdout]
     assert evaluate_production(train,holdout)['weights']==evaluate_production(train,changed)['weights']
+
+
+def test_directional_fit_uses_only_first_older_dates_and_keeps_equal_support():
+    from nba_hoopr_participation import evaluate_directional_participation
+
+    def rows(year, n):
+        for i in range(n):
+            for p2, played in ((0.,False),(1.,True)):
+                row = dict(day=(date(year,1,1)+timedelta(days=i)).isoformat(),
+                           p6=.5,p2=p2,played_minutes6=20,rate6=1.,fd6=10,
+                           actual_minutes=20 if played else 0,actual_fd=20 if played else 0,
+                           actual_played=played,status='played' if played else 'explicit_dnp')
+                yield from [row]*11
+
+    older, later = list(rows(2025,20)), list(rows(2026,10))
+    report = evaluate_directional_participation(older,later)
+    assert report['weights'] == {'declining':1.,'improving':1.,'unchanged':.25}
+    changed = [dict(r,actual_played=not r['actual_played'],actual_fd=40) for r in later]
+    assert report['weights'] == evaluate_directional_participation(older,changed)['weights']
+    assert sum(w['fixed']['resolved'] for k,w in report['holdouts'].items()
+               if k != 'earlier_holdout') == len(later)
+    for window in report['holdouts'].values():
+        assert window['baseline']['resolved'] == window['directional']['resolved']
+        assert window['directional']['participation_brier'] == 0

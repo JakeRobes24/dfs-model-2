@@ -16,6 +16,7 @@ from statistics import mean
 import re
 from urllib.error import HTTPError
 from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
 
 import nfl_public_weekly_research as base
 from nfl_snap_pressure_research import calendar, records
@@ -25,6 +26,11 @@ SPECS = {
     'passing': ('attempts', 'completions', 'expected_completion_percentage'),
     'rushing': ('rush_attempts', 'rush_yards', 'expected_rush_yards'),
     'receiving': ('targets', 'yards', 'avg_expected_yac'),
+}
+COUNTING_CHANNELS = {
+    'passing': (('QB',),'attempts','completions'),
+    'rushing': (('RB',),'carries','rushing_yards'),
+    'receiving': (('RB','WR','TE'),'targets','receiving_yards'),
 }
 GRID = (0., .25, .5, .75, 1.)
 ASSETS = {f'player_{y}': f'stats_player/stats_player_week_{y}.csv' for y in LIMITS}
@@ -240,6 +246,7 @@ def build_pairs(rows, teams):
             continue
         pairs.append(dict(year=y,week=w,team=t,id=p,game=current['game'],position=current['position'],
                           history_weeks=prior,forecast_volume=volume/4,
+                          recent_volume=mean(h['n'] for h in history[-2:]),
                           baseline_rate=sum(h['actual'] for h in history)/volume,
                           ngs_rate=sum(h['expected'] for h in history)/volume,
                           actual=current['actual'],actual_volume=current['n']))
@@ -248,9 +255,7 @@ def build_pairs(rows, teams):
 
 def historical_coverage(kind, stats, matched, pairs):
     """Positive-opportunity counting-stat denominator, not a DFS player pool."""
-    positions, volume = {'passing': (('QB',),'attempts'),
-                         'rushing': (('RB',),'carries'),
-                         'receiving': (('RB','WR','TE'),'targets')}[kind]
+    positions, volume, _ = COUNTING_CHANNELS[kind]
     output = []
     pair_keys = {(r['year'],r['week'],r['team'],r['id']) for r in pairs}
     for year in LIMITS:
@@ -265,6 +270,51 @@ def historical_coverage(kind, stats, matched, pairs):
                                four_game_pairs=evaluated,
                                matched_pct=100*hits/n if n else None))
     return output
+
+
+def build_counting_pairs(kind, stats, tracked, teams):
+    """Use prior counting workload even when NGS did not publish a target week."""
+    positions, volume, outcome = COUNTING_CHANNELS[kind]
+    pairs = []
+    exclusions = Counter()
+
+    def usable(row, position):
+        return (row is not None and row['position'] == position
+                and row[volume] is not None and row[outcome] is not None
+                and (row[volume] > 0 or row[outcome] == 0)
+                and any((row[k] or 0) > 0 for k in ('attempts','carries','targets')))
+
+    for (year,week,team,player), actual in sorted(stats.items()):
+        pos = actual['position']
+        if pos not in positions or not usable(actual,pos):
+            continue
+        prior = sorted(w for w in teams.get((year,team),{}) if w < week)[-4:]
+        keys = [(year,w,team,player) for w in prior]
+        history = [stats.get(k) for k in keys]
+        if len(prior) < 4 or not all(usable(row,pos) for row in history):
+            exclusions['incomplete_prior_counting_window'] += 1
+            continue
+        linked = [tracked[k] for k in keys if k in tracked]
+        if len(linked) < 2:
+            exclusions['fewer_than_two_prior_tracking_rows'] += 1
+            continue
+        prior_volume = sum(row[volume] for row in history)
+        tracked_volume = sum(row['n'] for row in linked)
+        counting_rate = sum(row[outcome] for row in history)/prior_volume
+        # Apply the expected-minus-observed correction on the same tracked
+        # opportunities and scale by their share of all known opportunities.
+        # The remaining prior volume retains its counting-stat rate.
+        adjusted_rate = counting_rate + sum(row['expected']-row['actual'] for row in linked)/prior_volume
+        if kind == 'passing':
+            adjusted_rate = min(1.,max(0.,adjusted_rate))
+        pairs.append(dict(year=year,week=week,team=team,id=player,game=actual['game'],position=pos,
+                          history_weeks=prior,forecast_volume=prior_volume/4,
+                          recent_volume=mean(row[volume] for row in history[-2:]),
+                          baseline_rate=counting_rate,ngs_rate=adjusted_rate,
+                          actual=actual[outcome],actual_volume=actual[volume],
+                          prior_tracked_games=len(linked),prior_tracked_volume=tracked_volume,
+                          target_tracked=(year,week,team,player) in tracked))
+    return pairs,dict(exclusions)
 
 
 def evaluate(rows):
@@ -292,9 +342,94 @@ def evaluate(rows):
                 by_position={p:summary([r for r in holdout if r['position']==p]) for p in sorted({r['position'] for r in holdout})})
 
 
-def main(output):
+def evaluate_workload_efficiency(rows):
+    """Fit opportunity counts and count-conditional efficiency separately."""
+    train = [r for r in rows if r['year'] == 2025]
+    holdout = [r for r in rows if r['year'] == 2026]
+    if len(train) < 50 or len(holdout) < 25:
+        return dict(status='insufficient_support',train_n=len(train),holdout_n=len(holdout))
+
+    def volume(row, weight):
+        return row['forecast_volume'] + weight*(row['recent_volume']-row['forecast_volume'])
+
+    def rate(row, weight):
+        return row['baseline_rate'] + weight*(row['ngs_rate']-row['baseline_rate'])
+
+    def volume_loss(group, weight):
+        return mean(abs(r['actual_volume']-volume(r,weight)) for r in group)
+
+    def conditional_loss(group, weight):
+        return mean(abs(r['actual']-r['actual_volume']*rate(r,weight)) for r in group)
+
+    vw = min(GRID,key=lambda w:(volume_loss(train,w),w))
+    rw = min(GRID,key=lambda w:(conditional_loss(train,w),w))
+
+    def summary(group):
+        policies = {'baseline':(0,0),'workload_only':(vw,0),
+                    'efficiency_only':(0,rw),'combined':(vw,rw)}
+        losses = {name:mean(abs(r['actual']-volume(r,v)*rate(r,e)) for r in group)
+                  for name,(v,e) in policies.items()}
+        return dict(n=len(group),players=len({r['id'] for r in group}),
+                    volume_mae={'baseline':volume_loss(group,0),'fitted':volume_loss(group,vw)},
+                    actual_volume_diagnostic_mae={'baseline':conditional_loss(group,0),
+                                                  'fitted':conditional_loss(group,rw)},
+                    projected_volume_mae_by_policy=losses)
+
+    result = dict(status='historical_research_only',weights={'volume':vw,'efficiency':rw},
+                train=summary(train),holdout=summary(holdout),
+                holdout_by_week={w:summary([r for r in holdout if r['week']==w])
+                                 for w in sorted({r['week'] for r in holdout})},
+                holdout_by_position={p:summary([r for r in holdout if r['position']==p])
+                                     for p in sorted({r['position'] for r in holdout})})
+    if all('target_tracked' in r for r in holdout):
+        cohorts = {'target_tracked':[r for r in holdout if r['target_tracked']],
+                   'target_untracked':[r for r in holdout if not r['target_tracked']],
+                   'zero_target_channel':[r for r in holdout if r['actual_volume']==0]}
+        result['coverage_cohorts'] = {k:summary(v) if v else {'n':0} for k,v in cohorts.items()}
+    return result
+
+
+def archive_inputs(path, expected_sha):
+    """Rebuild from hash-checked source bytes, never from stored pair outcomes."""
+    with path.open('rb') as source:
+        if hashlib.file_digest(source,'sha256').hexdigest() != expected_sha:
+            raise ValueError('NGS archive SHA-256 mismatch')
+        with ZipFile(source) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)):
+                raise ValueError('Duplicate NGS archive member')
+
+            def member(name):
+                if archive.getinfo(name).file_size > MAX_NORMALIZED:
+                    raise ValueError(f'Oversized NGS archive member: {name}')
+                return archive.read(name)
+
+            provenance = json.loads(member('summary.json'))['provenance']
+            assets = json.loads(member('ngs-release-assets.json'))
+
+            def verified_member(name, key):
+                payload = member(name)
+                meta = provenance[key]
+                if len(payload) != meta['size'] or hashlib.sha256(payload).hexdigest() != meta['sha256']:
+                    raise ValueError(f'NGS source fingerprint mismatch: {name}')
+                return payload
+
+            raw = {key:verified_member(key+'.csv',key) for key in ASSETS}
+            for kind in SPECS:
+                selected = choose_assets(assets,kind)
+                normalized = merge_assets([normalize_csv(verified_member(name,name),name)
+                                           for name in selected])
+                if provenance[kind+'_normalized'] != {
+                    'sha256':hashlib.sha256(normalized).hexdigest(),'assets':selected,
+                }:
+                    raise ValueError(f'NGS normalized fingerprint mismatch: {kind}')
+                raw[kind] = normalized
+    return raw, provenance
+
+
+def download_inputs(output):
     output.mkdir(parents=True,exist_ok=True)
-    raw={}; provenance={}; errors={}; results={}
+    raw={}; provenance={}; errors={}
     for name in ASSETS:
         try:
             raw[name],provenance[name]=download(name)
@@ -320,6 +455,22 @@ def main(output):
             provenance[kind+'_normalized']={'sha256':hashlib.sha256(raw[kind]).hexdigest(),'assets':names}
         except Exception as exc:
             errors[kind]=str(exc)
+    return raw, provenance, errors
+
+
+def main(output, archive=None, archive_sha256=None):
+    output.mkdir(parents=True,exist_ok=True)
+    result_metadata = {}
+    if archive is None:
+        raw, provenance, errors = download_inputs(output)
+    else:
+        try:
+            raw, provenance = archive_inputs(archive,archive_sha256)
+            errors = {}
+            result_metadata['archive_sha256'] = archive_sha256
+        except (OSError, ValueError, KeyError, BadZipFile) as exc:
+            raw, provenance, errors = {}, {}, {'archive':str(exc)}
+    results={}
     stats=None
     try:
         games,teams=calendar(raw['schedule'])
@@ -336,13 +487,18 @@ def main(output):
             try:
                 matched,skips=matched_rows(raw[kind],kind,stats)
                 pairs,excluded=build_pairs(matched,teams)
+                expanded,expanded_exclusions=build_counting_pairs(kind,stats,matched,teams)
                 results[kind]=dict(matched=len(matched),exclusions=skips,pair_exclusions=excluded,
                                    coverage=historical_coverage(kind,stats,matched,pairs),
-                                   evaluation=evaluate(pairs))
+                                   evaluation=evaluate(pairs),
+                                   workload_efficiency_evaluation=evaluate_workload_efficiency(pairs),
+                                   counting_pair_exclusions=expanded_exclusions,
+                                   expanded_counting_evaluation=evaluate_workload_efficiency(expanded))
                 (output/(kind+'-pairs.json')).write_text(json.dumps(pairs,allow_nan=False))
+                (output/(kind+'-counting-pairs.json')).write_text(json.dumps(expanded,allow_nan=False))
             except Exception as exc:
                 errors[kind+'_evaluation']=str(exc)
-    report=dict(research_only=True,provenance=provenance,errors=errors,results=results,
+    report=dict(research_only=True,provenance=provenance,errors=errors,results=results,**result_metadata,
                 warning='Retrospective published weekly data; publication timing unverified. Minimum-volume selection, not full player coverage. No live weights or forecasts.')
     (output/'summary.json').write_text(json.dumps(report,indent=2,allow_nan=False))
     print(json.dumps(report,indent=2,allow_nan=False))
@@ -353,4 +509,11 @@ def main(output):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
-    main(parser.parse_args().output)
+    parser.add_argument('--archive',type=Path)
+    parser.add_argument('--archive-sha256')
+    args=parser.parse_args()
+    if (args.archive is not None or args.archive_sha256 is not None) and (
+        args.archive is None or not re.fullmatch(r'[0-9a-f]{64}',args.archive_sha256 or '')
+    ):
+        parser.error('--archive and a 64-character --archive-sha256 must be supplied together')
+    main(args.output,args.archive,args.archive_sha256)

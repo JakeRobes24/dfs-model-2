@@ -84,3 +84,57 @@ def test_actual_volume_diagnostic_does_not_replace_forecast_volume():
     assert r['weight']==1 and r['holdout']['candidate_mae']==0
     assert r['holdout']['conditional_actual_volume_baseline_mae']==0
     assert r['holdout']['conditional_actual_volume_candidate_mae']>2
+
+
+def test_counting_pair_uses_only_prior_tracking_and_preserves_explicit_zero():
+    from nfl_nextgen_research import build_counting_pairs
+
+    keys = [(2025,w,'KC','00-1') for w in range(1,6)]
+    stats = {key:dict(game=f'g{key[1]}',position='RB',attempts=0,targets=1,
+                      carries=2 if key[1]<5 else 0,rushing_yards=8 if key[1]<5 else 0)
+             for key in keys}
+    teams = {(2025,'KC'):{w:(f'g{w}','BUF') for w in range(1,6)}}
+    tracked = {key:dict(n=2,actual=8,expected=6) for key in keys[:2]}
+    pairs,_ = build_counting_pairs('rushing',stats,tracked,teams)
+    pair, = pairs
+    assert not pair['target_tracked'] and pair['actual_volume'] == 0
+    assert pair['forecast_volume'] == pair['recent_volume'] == 2
+    assert pair['baseline_rate'] == 4 and pair['ngs_rate'] == 3.5
+    with_target,_ = build_counting_pairs('rushing',stats,{**tracked,keys[-1]:{}},teams)
+    assert with_target == [dict(pair,target_tracked=True)]
+    stats.pop(keys[2])
+    assert not build_counting_pairs('rushing',stats,tracked,teams)[0]
+
+
+def test_workload_and_rate_fit_separately_without_holdout_inputs():
+    from nfl_nextgen_research import evaluate_workload_efficiency
+    rows = [dict(year=year,week=5,id=str(i),position='RB',forecast_volume=10,
+                 recent_volume=14,baseline_rate=4,ngs_rate=5,actual_volume=volume,
+                 actual=actual)
+            for year, volume, actual in ((2025,14,70),(2026,10,40)) for i in range(60)]
+    result = evaluate_workload_efficiency(rows)
+    assert result['weights'] == {'volume':1.,'efficiency':1.}
+    holdout = result['holdout']
+    assert holdout['volume_mae'] == {'baseline':0,'fitted':4}
+    assert holdout['projected_volume_mae_by_policy'] == {
+        'baseline':0,'workload_only':16,'efficiency_only':10,'combined':30,
+    }
+
+
+def test_offline_archive_rejects_wrong_outer_and_inner_fingerprints(tmp_path):
+    from hashlib import sha256
+    from json import dumps
+    from zipfile import ZipFile
+    from nfl_nextgen_research import archive_inputs
+
+    path = tmp_path/'capture.zip'
+    with ZipFile(path,'w') as archive:
+        archive.writestr('summary.json',dumps({'provenance':{
+            'player_2025':{'size':1,'sha256':sha256(b'a').hexdigest()},
+        }}))
+        archive.writestr('ngs-release-assets.json','[]')
+        archive.writestr('player_2025.csv','b')
+    with pytest.raises(ValueError,match='archive SHA-256 mismatch'):
+        archive_inputs(path,'0'*64)
+    with pytest.raises(ValueError,match='source fingerprint mismatch: player_2025.csv'):
+        archive_inputs(path,sha256(path.read_bytes()).hexdigest())

@@ -131,13 +131,17 @@ def production_support(rows):
 
 
 def production_score(rows,pw,mw,rw):
+    return _production_score(rows, lambda row: production_prediction(row,pw,mw,rw))
+
+
+def _production_score(rows, forecast):
     by_day=defaultdict(list); conditional=defaultdict(list)
     missing=0;dnp=0
     for r in rows:
         if r['status']=='unresolved':
             missing+=1
             continue
-        p,m,rate,fp=production_prediction(r,pw,mw,rw)
+        p,m,rate,fp=forecast(r)
         actual=r['actual_fd']; minutes=r['actual_minutes']
         dnp+=r['status']=='explicit_dnp'
         by_day[r['day']].append((abs(fp-actual),fp-actual,abs(p*m-minutes),
@@ -154,6 +158,58 @@ def production_score(rows,pw,mw,rw):
             result.update({k:mean(mean(x[i] for x in v) for v in data.values())
                            for i,k in enumerate(names)})
     return result
+
+
+def participation_direction(row):
+    if row['p2'] < row['p6']:
+        return 'declining'
+    if row['p2'] > row['p6']:
+        return 'improving'
+    return 'unchanged'
+
+
+def evaluate_directional_participation(earlier, later):
+    """Fit separate participation weights in the first half of the older season."""
+    earlier, later = production_support(earlier), production_support(later)
+    earlier_dates = sorted({r['day'] for r in earlier})
+    later_dates = sorted({r['day'] for r in later})
+    if len(earlier_dates) < 20 or len(later_dates) < 10 or earlier_dates[-1] >= later_dates[0]:
+        return {'status':'insufficient_chronological_support'}
+    split = earlier_dates[len(earlier_dates)//2]
+    train = [r for r in earlier if r['day'] < split]
+    weights = {}
+    support = {}
+    for direction in ('declining','improving'):
+        cohort = [r for r in train if participation_direction(r) == direction]
+        reference = score(cohort,.25)
+        support[direction] = reference['resolved']
+        weights[direction] = .25
+        if reference['resolved'] >= 100 and reference['dates'] >= 10:
+            weights[direction] = min(GRID,key=lambda w:(
+                score(cohort,w)['equal_date_brier'],abs(w-.25),w))
+    weights['unchanged'] = .25
+
+    def compare(rows):
+        def forecast(row):
+            return production_prediction(row,weights[participation_direction(row)],.25,0)
+        return {'baseline':production_score(rows,0,0,0),
+                'fixed':production_score(rows,.25,.25,0),
+                'directional':_production_score(rows,forecast)}
+
+    latest = later_dates[-1]
+    middle = later_dates[(len(later_dates)-1)//2]
+    windows = {
+        'earlier_holdout':[r for r in earlier if r['day'] >= split],
+        'later_first':[r for r in later if r['day'] < middle],
+        'later_second':[r for r in later if middle <= r['day'] < latest],
+        'latest_date':[r for r in later if r['day'] == latest],
+    }
+    return dict(status='historical_research_only', fit_before=split,
+                later_second_start=middle, latest_date=latest,
+                weights=weights, fit_resolved=support, train=compare(train),
+                holdouts={name:compare(rows) for name,rows in windows.items()},
+                later_by_direction={d:compare([r for r in later if participation_direction(r) == d])
+                                    for d in weights})
 
 
 def evaluate_production(train,test):

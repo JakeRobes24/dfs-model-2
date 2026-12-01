@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 opportunity and production validation
+
+- **NBA:** fit separate recent participation weights on the first half of 2025–26. Both directions selected the existing 25% weight. Keep the fixed participation and played-minutes challenger in shadow. Its equal-date fantasy-point MAE improved on 8,168 older holdout rows, two disjoint current-season blocks (1,939 and 1,990 rows), and 115 November 30 rows. November 30 participation Brier worsened slightly. Freeze and grade against DAILY and the reviewed model on future exact-pool checkpoints with official availability evidence.
+- **NFL:** independently fit workload and efficiency, then widen the benchmark to four verified counting-stat games with as few as two prior tracked games. No tracking row is required in the game being predicted. Combined rushing MAE fell from 30.295 to 29.062 yards on 155 rows. Receiving fell from 30.258 to 29.728 yards on 399, with no recent workload increase. Keep both in shadow and test against injury-aware workload on future frozen forecasts. The projected-attempt change worsened the QB combined benchmark. The tighter four-tracked-game cohort also still rejects the rushing candidate.
+- **Sources and RC1:** preserve independently hash-verified NBA and NGS replay archives. Keep NGS as one historical source lineage with zero automatic scoring weight. The original source inventory, hosted backup and restore acceptance, official availability, exact final-lock records, portfolio calibration and unresolved post-slate items remain active. [Validation](validation/dec01-opportunity-production-validation.md) · [Private receipt](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-12-01-opportunity-production-validation.md)
+
 ## December 1 SportsDataverse archive recovery and touchdown tail tests
 
 - **NBA archival reliability:** reproduce the exact historical ZIP offline. New research acquisition freezes upstream release metadata before transfer, verifies all four assets, and preserves completed-season pins and a fixed grading cutoff. Archive verification and historical replay remain usable when a moving asset changes.

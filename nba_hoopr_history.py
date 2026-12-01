@@ -340,9 +340,13 @@ def main():
                                 cutoff=args.cutoff,participation_rows=participation[year])
             data[year]=rows;report['coverage'][year]=coverage
         report['evaluation']=evaluate(data[2026],data[2027])
-        from nba_hoopr_participation import evaluate as evaluate_participation,evaluate_production
+        from nba_hoopr_participation import (
+            evaluate as evaluate_participation, evaluate_directional_participation, evaluate_production,
+        )
         report['participation_evaluation']=evaluate_participation(participation[2026],participation[2027])
         report['unconditional_production_evaluation']=evaluate_production(participation[2026],participation[2027])
+        report['directional_participation_evaluation']=evaluate_directional_participation(
+            participation[2026],participation[2027])
         (args.output/'participation-replay.json').write_text(json.dumps(participation,allow_nan=False))
         (args.output/'matched-replay.json').write_text(json.dumps(data,allow_nan=False))
     except Exception as exc:
