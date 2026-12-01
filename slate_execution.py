@@ -207,7 +207,12 @@ def save_execution(directory, execution, *, expected_revision):
         if (old[0] if old else None) != expected_revision:
             raise ValueError('A newer checkpoint already exists. Recover it before replacing it.')
         db.execute('INSERT OR REPLACE INTO active_slates VALUES (?, ?, ?)', (scope,revision,raw))
-        if {'nba_candidates.csv','nfl_alternatives.json'}.intersection(execution[1]):
+        files = execution[1]
+        optimization = execution[0]['stages'].get('optimization', {})
+        proven = optimization.get('status') == 'passed'
+        if 'nba_solver_settings.json' in files:
+            proven = proven or json.loads(files['nba_solver_settings.json']).get('solver_proven') is True
+        if proven and {'nba_candidates.csv','nfl_alternatives.json'}.intersection(files):
             db.execute('INSERT OR REPLACE INTO candidate_checkpoints VALUES (?, ?, ?)', (scope,revision,raw))
     return revision
 

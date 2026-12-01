@@ -7,10 +7,12 @@ import json
 import math
 import re
 import urllib.request
+from urllib.error import HTTPError
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
+from uuid import uuid4
 
 YEARS=(2025,2026)
 MAX_WEEK={2025:18,2026:11}
@@ -23,9 +25,9 @@ METRICS={'rushing':('carries','rushing_yards'),'receiving':('targets','receiving
 COUNTS=('carries','targets','receptions','attempts','sacks_suffered')
 
 
-def download(name):
-    url=BASE+SOURCES[name]
-    request=urllib.request.Request(url,headers={'User-Agent':'DFS research benchmark'})
+def _download_asset(url, request_url):
+    request=urllib.request.Request(request_url,headers={'User-Agent':'DFS research benchmark',
+                                                       'Cache-Control':'no-cache'})
     with urllib.request.urlopen(request,timeout=60) as res:
         raw=res.read(25_000_001)
         if len(raw)>25_000_000 or not raw:
@@ -34,6 +36,18 @@ def download(name):
                   size=len(raw),observed_at=datetime.now(timezone.utc).isoformat(),
                   last_modified=res.headers.get('Last-Modified'))
     return raw,meta
+
+
+def download(name):
+    url=BASE+SOURCES[name]
+    try:
+        return _download_asset(url, url)
+    except HTTPError as exc:
+        if exc.code != 618 or 'jwt:expired' not in str(exc.reason).lower():
+            raise
+        exc.close()
+        # Request a fresh redirect to the same configured public release asset.
+        return _download_asset(url, f'{url}?dfs_refresh={uuid4().hex}')
 
 
 def parse_csv(raw):

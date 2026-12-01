@@ -58,3 +58,35 @@ def test_conflicting_team_opponent():
     rows[0]['opponent']='NYJ'
     with pytest.raises(ValueError,match='Conflicting team opponent'):
         make_pairs(rows)
+
+
+def test_expired_public_release_redirect_is_reacquired(monkeypatch):
+    from hashlib import sha256
+    from io import BytesIO
+    from urllib.error import HTTPError
+    import nfl_public_weekly_research as release
+
+    calls = []
+    raw = b'week,targets\n10,6\n'
+    def urlopen(request, timeout):
+        calls.append(request.full_url)
+        if len(calls)==1:
+            raise HTTPError(request.full_url, 618, 'jwt:expired', {}, None)
+        response=BytesIO(raw)
+        response.headers={'Last-Modified':'date'}
+        return response
+    monkeypatch.setattr(release.urllib.request,'urlopen',urlopen)
+    data,details=release.download('player_2026')
+    assert len(calls)==2 and calls[1].startswith(calls[0]+'?dfs_refresh=')
+    assert data==raw and details['url']==calls[0] and details['sha256']==sha256(raw).hexdigest()
+
+
+def test_other_public_asset_failures_remain_visible(monkeypatch):
+    from urllib.error import HTTPError
+    import nfl_public_weekly_research as release
+
+    def urlopen(request, timeout):
+        raise HTTPError(request.full_url, 404, 'Not found', {}, None)
+    monkeypatch.setattr(release.urllib.request,'urlopen',urlopen)
+    with pytest.raises(HTTPError,match='404'):
+        release.download('player_2026')

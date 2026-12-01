@@ -85,8 +85,12 @@ def restore_controls(sport):
             st.dataframe(stage_report(saved), hide_index=True)
             if st.button('Continue from verified original files', key=f'{name}_checkpoint_continue'):
                 st.session_state.pop(f'{name}_resume', None)
-                if sport=='NBA' and 'nba_solver_settings.json' in files:
-                    settings = json.loads(files['nba_solver_settings.json'])
+                settings = json.loads(files.get('nba_solver_settings.json', b'{}')) if sport=='NBA' else {}
+                if sport=='NBA':
+                    st.session_state['nba_recovered_candidate_execution'] = (
+                        fallback if fallback and not settings.get('solver_proven') else
+                        saved if 'nba_candidates.csv' in files else None)
+                if settings:
                     if type(settings.get('max_overlap')) is int and 4<=settings['max_overlap']<=8:
                         st.session_state['slate_overlap'] = settings['max_overlap']
                     if type(settings.get('exclude_low_confidence')) is bool:

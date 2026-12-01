@@ -100,6 +100,10 @@ os._exit(43)
         save_execution(tmp_path,final,expected_revision=revision)
     assert load_execution(tmp_path,scope)==(updated_revision,changed)
     assert load_execution(tmp_path,scope,candidate_fallback=True)==(revision,final)
+    candidate_file = 'nba_candidates.csv' if sport=='NBA' else 'nfl_alternatives.json'
+    partial = add(changed,'optimization',candidate_file,b'partial result','partial')
+    save_execution(tmp_path,partial,expected_revision=updated_revision)
+    assert load_execution(tmp_path,scope,candidate_fallback=True)==(revision,final)
 
 
 def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
@@ -129,6 +133,10 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     # Restart uses the saved pair even though neither new widget received input bytes.
     fresh.button(key='nba_checkpoint_continue').click().run()
     assert not fresh.exception and fresh.session_state['slate_retained_uploads'][0].data==contest
+    from site_ui import _recovered_portfolio_for_refresh
+    earlier = fresh.session_state['nba_recovered_candidate_execution']
+    assert _recovered_portfolio_for_refresh(earlier,date(2026,11,29),original[0]['contest_id'],contest,daily)
+    assert not _recovered_portfolio_for_refresh(earlier,date(2026,11,29),original[0]['contest_id'],contest,daily+b'\n')
 
 
 def test_portfolio_comparison_uses_joint_draws_and_same_entry_count():

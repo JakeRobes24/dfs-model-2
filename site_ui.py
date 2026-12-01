@@ -1,6 +1,7 @@
 """Shared Streamlit entry point for production and development preview."""
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
+from io import BytesIO
 from time import monotonic
 from hashlib import sha256
 import json
@@ -271,6 +272,23 @@ def show_results(pool, lineups, comparison, alternative, *, blockers=()):
                        mime='text/csv')
 
 
+def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes, daily_bytes):
+    if execution is None:
+        return False
+    manifest, files = execution
+    if ((manifest['sport'], manifest['slate_date'], manifest['contest_id'])
+            != ('NBA', slate.isoformat(), str(contest_id))
+            or (files.get('contest.csv'), files.get('daily.csv'))!=(contest_bytes,daily_bytes)):
+        return False
+    try:
+        from nba_checkpoint_changes import can_reuse_candidates
+        result = [pd.read_csv(BytesIO(files[name])) for name in
+                  ('nba_candidates.csv','nba_challenger_comparison.csv','nba_alternative.csv')]
+        return can_reuse_candidates(result)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def render_slate(history_slot):
     st.header('1. Upload your slate')
     st.caption('FanDuel NBA classic · nine unique players · $60,000 cap')
@@ -279,7 +297,8 @@ def render_slate(history_slot):
     # reconciled pair in this user's session, never in a shared Streamlit cache.
     if st.button('Clear slate files and results', key='slate_clear_uploads'):
         for key in ('slate_contest','slate_daily','slate_retained_uploads','slate_results',
-                    'last_complete_portfolio','late_swap_result','nba_execution','nba_resume'):
+                    'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
+                    'nba_recovered_candidate_execution','nba_fallback'):
             st.session_state.pop(key, None)
     contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
     daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
@@ -992,7 +1011,10 @@ def render_slate(history_slot):
                     if not tips:
                         raise ValueError('Cannot verify the first contest tip.')
                     late_review = min(tips) - current <= timedelta(minutes=POLICY['minutes_before_first_lock']['late_news_only'])
-                    if late_review and (previous_portfolio is None or previous_portfolio[0] != prepared_key):
+                    has_earlier_candidates = previous_portfolio is not None and previous_portfolio[0] == prepared_key
+                    if late_review and not has_earlier_candidates and not _recovered_portfolio_for_refresh(
+                            st.session_state.get('nba_recovered_candidate_execution'),
+                            slate, contest_id, contest_bytes, daily_bytes):
                         raise ValueError('The final 15 minutes are reserved for late news. Recover an earlier portfolio before refreshing candidates.')
                     budget = min(budget, (min(tips) - current).total_seconds() - 30)
                     if budget <= 0:
@@ -1004,6 +1026,7 @@ def render_slate(history_slot):
                         raise ValueError('Lock changed during optimization. Do not enter these pre-tip candidates.')
                 if not result[0].empty:
                     st.session_state[key] = (candidate_key, result, signature)
+                    reusable = can_reuse_candidates(result)
                     st.session_state['slate_optimizer_execution'] = (candidate_key, {
                         'version': 1, 'objective': objective, 'requested_lineups': POLICY['NBA']['lineup_count'],
                         'objective_weights': ({'adjusted_fd_points': .75, 'ceiling_fd_points': .25}
@@ -1012,8 +1035,8 @@ def render_slate(history_slot):
                         'time_budget_seconds': budget, 'salary_cap': 60000,
                         'slots': SLOTS, 'optimized_at_utc': datetime.now(timezone.utc).isoformat(),
                         'input_signature': signature,
+                        'solver_proven': reusable,
                     })
-                    reusable = can_reuse_candidates(result)
                     projection_ready = st.session_state['nba_execution'][0]['stages']['projection_review']['status']=='passed'
                     save_stage('NBA','optimization','passed' if reusable and projection_ready else 'partial',
                                {'nba_candidates.csv':result[0].to_csv(index=False).encode(),

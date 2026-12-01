@@ -22,4 +22,6 @@ Use the exact contest and DAILY exports. The phase ledger has 16 statuses and on
 
 For an authorized staging installation set `DFS_ACTIVE_SLATE_DIR` to a private durable directory and `DFS_HISTORY_OWNER_EMAIL` to the existing owner login. Set `DFS_MODEL_REVISION` to the exact registered deployment commit if the clean Git revision cannot be identified. Test an authenticated run through original upload, first checkpoint, revised scoring, game lock, fresh-browser recovery, backup publication and a post-slate result import. That hosted environment and the full evidence needed to certify RC1 are still open.
 
+The external acquisition workflows are tracked separately from application regression. The November 30 SportsDataverse current-season digest changed and remains rejected by the pinned-source gate. The NFL archive downloader can request a fresh redirect once when a public release URL returns an expired token.
+
 [RC1 acceptance](RC1_ACCEPTANCE.md) · [November 30 independent replay](validation/nov30-execution-recovery-and-replay.md) · [Rolling roadmap](ROLLING_SLATE_READINESS.md)
