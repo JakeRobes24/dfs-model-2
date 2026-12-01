@@ -4,6 +4,11 @@ Same NFL tracking lineage through nflverse. Weekly observations only; missing
 threshold-censored rows are never zero. No live fantasy points or weights.
 """
 import argparse
+import csv
+import gzip
+import hashlib
+import io
+import urllib.request
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
@@ -22,20 +27,120 @@ SPECS = {
     'receiving': ('targets', 'yards', 'avg_expected_yac'),
 }
 GRID = (0., .25, .5, .75, 1.)
-ASSETS = {kind: f'nextgen_stats/ngs_{kind}.csv' for kind in SPECS}
-ASSETS.update({f'player_{y}': f'stats_player/stats_player_week_{y}.csv' for y in LIMITS})
+ASSETS = {f'player_{y}': f'stats_player/stats_player_week_{y}.csv' for y in LIMITS}
 ASSETS['schedule'] = 'schedules/games.csv'
 
 
-def download(name):
-    url = base.BASE + ASSETS[name]
+RELEASE_API = 'https://api.github.com/repos/nflverse/nflverse-data/releases/tags/nextgen_stats'
+RELEASE_BASE = base.BASE + 'nextgen_stats/'
+FORMATS = ('csv', 'csv.gz', 'parquet')
+MAX_NORMALIZED = 64 * 1024 * 1024
+
+
+def release_assets():
+    """Use the public release manifest; do not probe unrelated endpoints."""
+    def get(url):
+        req = urllib.request.Request(url, headers={'User-Agent':'DFS research benchmark',
+                                                   'Accept':'application/vnd.github+json'})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            raw = response.read(4_000_001)
+        if len(raw) > 4_000_000:
+            raise ValueError('Release manifest too large')
+        return json.loads(raw)
+    release = get(RELEASE_API)
+    if release.get('tag_name') != 'nextgen_stats' or type(release.get('id')) is not int:
+        raise ValueError('Unexpected NGS release identity')
+    assets = []
+    for page in range(1, 11):
+        rows = get('https://api.github.com/repos/nflverse/nflverse-data/releases/'
+                   +str(release['id'])+'/assets?per_page=100&page='+str(page))
+        if not isinstance(rows,list):
+            raise ValueError('Invalid release asset list')
+        assets.extend(rows)
+        if len(rows)<100:
+            return assets
+    raise ValueError('Release inventory exceeds bounded pagination')
+
+
+def choose_assets(assets, kind):
+    """Select complete season-specific pair or a documented all-season asset."""
+    if kind not in SPECS:
+        raise ValueError('Unknown stat type')
+    names = {}
+    for a in assets:
+        name = a.get('name')
+        if isinstance(name,str) and a.get('browser_download_url') == RELEASE_BASE+name:
+            if name in names:
+                raise ValueError('Duplicate release asset name')
+            names[name]=a
+    def pick(stems):
+        return next((stem+'.'+fmt for stem in stems for fmt in FORMATS
+                     if stem+'.'+fmt in names),None)
+    season_names = [pick((f'ngs_{year}_{kind}',f'ngs_{kind}_{year}')) for year in LIMITS]
+    if all(season_names):
+        return season_names
+    full = pick((f'ngs_{kind}',))
+    if full:
+        return [full]
+    raise ValueError(f'No complete supported release assets for {kind}: {season_names}')
+
+
+def normalize_csv(raw, name):
+    if name.endswith('.csv.gz'):
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as f:
+            out=f.read(MAX_NORMALIZED+1)
+    elif name.endswith('.parquet'):
+        import pyarrow.parquet as pq
+        table=pq.read_table(io.BytesIO(raw))
+        buf=io.StringIO()
+        writer=csv.DictWriter(buf,fieldnames=table.column_names)
+        writer.writeheader()
+        for batch in table.to_batches(max_chunksize=2048):
+            for row in batch.to_pylist():
+                writer.writerow({k:int(v) if isinstance(v,float) and v.is_integer() and k in ('season','week') else v
+                                 for k,v in row.items()})
+            if buf.tell()>MAX_NORMALIZED:
+                raise ValueError('Normalized NGS data too large')
+        out=buf.getvalue().encode()
+    elif name.endswith('.csv'):
+        out=raw
+    else:
+        raise ValueError('Unsupported NGS format')
+    if not out or len(out)>MAX_NORMALIZED:
+        raise ValueError('Empty or oversized normalized asset')
+    return out
+
+
+def merge_assets(raws):
+    rows=[]; fields=None
+    for raw in raws:
+        data,header=base.parse_csv(raw)
+        if fields is None:
+            fields=header
+        elif set(header)!=set(fields):
+            raise ValueError('NGS season schemas disagree')
+        rows.extend(data)
+    if fields is None:
+        raise ValueError('No NGS assets')
+    buf=io.StringIO()
+    w=csv.DictWriter(buf,fieldnames=fields)
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue().encode()
+
+
+def download_url(url):
     try:
-        return base._download_asset(url, url)
+        return base._download_asset(url,url)
     except HTTPError as exc:
         if exc.code != 618 or 'jwt:expired' not in str(exc.reason).lower():
             raise
         exc.close()
-        return base._download_asset(url, f'{url}?dfs_refresh={uuid4().hex}')
+        return base._download_asset(url,f'{url}?dfs_refresh={uuid4().hex}')
+
+
+def download(name):
+    return download_url(base.BASE + ASSETS[name])
 
 
 def stat_rows(raw, year, games):
@@ -168,20 +273,46 @@ def main(output):
             (output/(name+'.csv')).write_bytes(raw[name])
         except Exception as exc:
             errors[name]=str(exc)
-    if not errors:
+    try:
+        assets=release_assets()
+        (output/'ngs-release-assets.json').write_text(json.dumps(assets,indent=2))
+    except Exception as exc:
+        assets=[]
+        errors['release_inventory']=str(exc)
+    for kind in SPECS:
         try:
-            games,teams=calendar(raw['schedule'])
-            stats={}
-            for y in LIMITS:
-                stats.update(stat_rows(raw[f'player_{y}'],y,games))
-            for kind in SPECS:
+            names=choose_assets(assets,kind)
+            normalized=[]
+            for name in names:
+                payload,meta=download_url(RELEASE_BASE+name)
+                provenance[name]=meta
+                (output/name).write_bytes(payload)
+                normalized.append(normalize_csv(payload,name))
+            raw[kind]=merge_assets(normalized)
+            provenance[kind+'_normalized']={'sha256':hashlib.sha256(raw[kind]).hexdigest(),'assets':names}
+        except Exception as exc:
+            errors[kind]=str(exc)
+    stats=None
+    try:
+        games,teams=calendar(raw['schedule'])
+        stats={}
+        for y in LIMITS:
+            stats.update(stat_rows(raw[f'player_{y}'],y,games))
+    except Exception as exc:
+        stats=None
+        errors['counting_stats']=str(exc)
+    if stats is not None:
+        for kind in SPECS:
+            if kind not in raw:
+                continue
+            try:
                 matched,skips=matched_rows(raw[kind],kind,stats)
                 pairs,excluded=build_pairs(matched,teams)
                 results[kind]=dict(matched=len(matched),exclusions=skips,pair_exclusions=excluded,
                                    evaluation=evaluate(pairs))
                 (output/(kind+'-pairs.json')).write_text(json.dumps(pairs,allow_nan=False))
-        except Exception as exc:
-            errors['evaluation']=str(exc)
+            except Exception as exc:
+                errors[kind+'_evaluation']=str(exc)
     report=dict(research_only=True,provenance=provenance,errors=errors,results=results,
                 warning='Retrospective published weekly data; publication timing unverified. Minimum-volume selection, not full player coverage. No live weights or forecasts.')
     (output/'summary.json').write_text(json.dumps(report,indent=2,allow_nan=False))

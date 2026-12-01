@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 Next Gen Stats release recovery
+
+- The first acquisition attempt downloaded counting stats and schedule but all three documented combined CSV URLs returned HTTP 404 (run 46595894154). Preserve the failed capture as evidence. The new importer reads the public release inventory, selects a complete season pair or published combined asset, supports CSV, gzip and parquet, preserves source bytes and hashes, and grades each available component separately. Tests and actual coverage remain pending; do not claim live NGS access or improved accuracy yet.
+- All original NBA/NFL research, predictive work, market integration and RC1 acceptance remain active; do not promote unvalidated scores.
+
 ## December 1 Next Gen Stats acquisition and efficiency research
 
 - Market persistence integration passed all nine PR workflows. Continue automatic legitimate market evidence and all RC1 hosted acceptance requirements.

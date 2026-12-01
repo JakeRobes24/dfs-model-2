@@ -40,3 +40,27 @@ def test_train_fit_is_not_selected_using_holdout():
 
 def test_small_sample_not_promoted():
     assert evaluate([])['status']=='insufficient_support'
+
+
+def test_release_manifest_supports_season_assets_and_combined_formats():
+    from nfl_nextgen_research import choose_assets, RELEASE_BASE
+    def asset(name):
+        return dict(name=name,browser_download_url=RELEASE_BASE+name)
+    both=[asset('ngs_2025_passing.parquet'),asset('ngs_2026_passing.csv.gz')]
+    assert choose_assets(both,'passing')==['ngs_2025_passing.parquet','ngs_2026_passing.csv.gz']
+    assert choose_assets(both[:1]+[asset('ngs_passing.parquet')],'passing')==['ngs_passing.parquet']
+    with pytest.raises(ValueError):
+        choose_assets(both[:1],'passing')
+    with pytest.raises(ValueError):
+        choose_assets([dict(name='ngs_passing.csv',browser_download_url='https://example.org/file')],'passing')
+
+def test_gzip_normalization_and_merging_preserves_rows():
+    import gzip
+    from nfl_nextgen_research import normalize_csv, merge_assets
+    first=b'season,week\n2025,1\n'
+    second=b'week,season\n2,2026\n'
+    merged=merge_assets([normalize_csv(gzip.compress(first),'file.csv.gz'),second])
+    from nfl_public_weekly_research import parse_csv
+    assert parse_csv(merged)[0]==[dict(season='2025',week='1'),dict(season='2026',week='2')]
+    with pytest.raises(ValueError):
+        merge_assets([first,b'season,other\n2026,2\n'])

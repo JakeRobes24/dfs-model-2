@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install supported parquet reader
+        run: python -m pip install pyarrow
       - name: Capture and benchmark weekly historical tracking
         run: python nfl_nextgen_research.py --output research-output
       - name: Preserve raw evidence and evaluation
