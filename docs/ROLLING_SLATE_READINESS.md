@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 prospective NBA simulation grading
+
+- Verified all ten automated workflows for 9c5e2f31acc8d9ec0458e1575e84d69f12fb47e5. Integrate original shared-draw checkpoint grading into owner post-slate review. Require matching contest/date, exact evidence fingerprints and archived reviewed means/minutes; reject non-pregame timing labels, conflicts and unresolved outcomes. Grade complete played candidate ranges, paired Brier errors and maximum supplied-candidate outcomes without rerunning simulation or implying contest-field odds. Five regression cases added. Manual original checkpoint upload remains necessary; hosted roundtrip and multi-date prospective calibration remain outstanding.
+- All prior source, market, NBA/NFL role and production, personal challenger, simulation, RC1 and post-slate learning work remains active. No scoring policy or production change.
+
 ## December 1 exact NBA simulation evidence
 
 - Preserve the actual shared player draw arrays, candidate pair comparisons, ordered simulation training inputs and residual calibration reports in the existing checkpoint. Verify ranges against recovered draws with bounded non-pickle array loading. Preserve individual candidate dependence sensitivity alongside portfolio comparisons. Four regression cases added. This supports exact pregame distribution grading without regenerating random draws or mistaking conditional played outcomes for contest-field odds.

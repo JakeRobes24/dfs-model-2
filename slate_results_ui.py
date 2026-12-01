@@ -191,6 +191,28 @@ def render_post_slate():
         st.warning(f'{int(disagreements.sum())} NBA-calculated results differ from recorded results. Both values are preserved.')
     st.caption('NBA box-score points use FanDuel scoring weights. Recorded contest scores are shown separately when available.')
     render_actuals_save(results, history, slate, pool, lineups, _intake_token())
+    with st.expander('Grade original shared simulation outcomes'):
+        st.caption('Use the exact earlier checkpoint, not a newly generated simulation. The selected archived pool must contain identical reviewed projections. Only complete played rosters enter conditional range and pair accuracy.')
+        checkpoint = st.file_uploader('Original NBA simulation checkpoint ZIP',type=['zip'],
+                                      key=f'grade_simulation_{slate}_{contest}_{version[:12]}')
+        if checkpoint is not None:
+            try:
+                import json
+                from slate_execution import unpack
+                from nba_saved_simulation_grade import grade_saved_simulation
+                evidence=grade_saved_simulation(unpack(checkpoint.getvalue()),pool,results,
+                                                slate=slate,contest=contest)
+                payload=json.dumps(evidence,allow_nan=False,sort_keys=True,indent=2)
+            except (ValueError,TypeError,KeyError,AttributeError,OSError) as exc:
+                st.warning(f'Original simulation review unavailable: {exc}')
+            else:
+                st.write(evidence['summary'])
+                st.dataframe(pd.DataFrame(evidence['lineups']),hide_index=True)
+                if evidence['pairs']:
+                    st.dataframe(pd.DataFrame(evidence['pairs']),hide_index=True)
+                st.caption(evidence['warning'])
+                st.download_button('Download original simulation grade',payload,
+                                   f'{slate}-{contest}-simulation-grade.json',mime='application/json')
     summary = lineup_review(lineups, results)
     if not summary.empty:
         st.subheader('Saved lineups')
