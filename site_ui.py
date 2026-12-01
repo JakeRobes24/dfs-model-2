@@ -174,15 +174,13 @@ def manual_inputs(as_of):
             st.error(str(exc))
             return None
         if minutes is not None:
-            # Check the raw timestamp before validate_sources can localize naive values to UTC.
-            dated = minutes.observed_at.astype('string').fillna('').str.strip()
-            has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
-            published = pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+            # The shared validator checks explicit publication time, basis and provider family.
             audited = validate_sources(minutes.copy())
+            published = pd.to_datetime(audited.observed_at, utc=True, errors='coerce')
             good = (audited.valid_minutes & published.between(as_of - timedelta(hours=6), as_of)
                     & audited.source.fillna('').astype(str).str.strip().ne(''))
             if not good.all():
-                st.warning(f'{int((~good).sum())} minutes estimates were stale, undated, missing a timezone or invalid.')
+                st.warning(f'{int((~good).sum())} minutes estimates were stale, undated, missing a timezone, conditional or invalid.')
             minutes = audited.loc[good].assign(observed_at=published[good])
         return minutes, history, prelock, ceiling, exclude, overlap, reviewed_points
 
