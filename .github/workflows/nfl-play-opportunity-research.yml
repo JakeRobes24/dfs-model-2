@@ -4,6 +4,8 @@ on:
     paths:
       - 'nfl_play_opportunity_research.py'
       - 'test_nfl_play_opportunity_research.py'
+      - 'nfl_high_value_opportunity.py'
+      - 'test_nfl_high_value_opportunity.py'
       - '.github/workflows/nfl-play-opportunity-research.yml'
   workflow_dispatch:
 permissions:

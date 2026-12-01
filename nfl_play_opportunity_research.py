@@ -112,7 +112,7 @@ def main(output):
     summary=dict(research_only=True,provenance=provenance,errors=errors)
     if not errors:
         try:
-            games,_=calendar(raw['schedule'])
+            games,team_calendar=calendar(raw['schedule'])
             summary['seasons']={}
             combined=[]
             for year in base.YEARS:
@@ -123,6 +123,12 @@ def main(output):
                 combined.extend(rows)
                 summary['seasons'][str(year)]=dict(rows=len(rows),weekly_exclusions=se,chart_exclusions=ce,pbp_coverage=pe,reconciliation=coverage)
             (output/'opportunity-rows.json').write_text(json.dumps(combined,allow_nan=False))
+            from nfl_high_value_opportunity import pairs,evaluate
+            benchmark,excluded,coverage=pairs(combined,team_calendar)
+            summary['high_value_opportunity_benchmark']=dict(
+                coverage=coverage,exclusions=excluded,results=evaluate(benchmark),
+                warning='Positive-opportunity conditional historical cohort. Fit 2025 only; repeated 2026 sample is exploratory. No touchdown probability or scoring change.')
+            (output/'high-value-opportunity-pairs.json').write_text(json.dumps(benchmark,allow_nan=False))
         except Exception as exc:errors['reconciliation']=str(exc)
     summary['warning']='No routes denominator. First read only read_thrown=0; designed/checkdown/scramble drill distinct. Missing chart values not zero. Count-mismatched weekly records excluded. Not a forecast or live score.'
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))

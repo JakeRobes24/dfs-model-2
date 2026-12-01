@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 high-value NFL opportunity benchmark
+
+- Extend the public PBP/weekly reconciled opportunity workflow with red-zone and inside-five count forecasts for carries and targets. Four consecutive earlier completed team games, exact player/team/position, positive opportunities, prior position rates excluding the focal player. Compare prior four-game count average with a shrinkage estimator trained on 2025 equal-week squared count errors; report held-out 2026 MAE, bias, positional/week splits and coverage. Separate actual-volume diagnostic from forecast volume. Five regression cases added; no results claimed before execution. Conditional positive-opportunity cohort and repeatedly inspected holdout limit generalization. No live scoring or touchdown probability promotion.
+- Nine specialist checks passed for the previous market-export batch at inspection; full regression pending. Maintain all original NBA/NFL research, market acquisition, simulation, personal challenger, RC1 and hosted acceptance priorities. Production unchanged.
+
 ## December 1 NFL original market exports and DAILY comparisons
 
 - Verified all ten workflows for c9f6842a2ef4e57e99811dab7ab34c8d38dc3d84. Accept original user-supplied NFL market event exports with explicit decimal odds and observation time, match unique contest names/games/positions, reject ambiguous events and conflicting same-book quotes, and preserve the original upload and review. Compare each qualifying threshold with the exact labeled DAILY offensive component; withhold discrepancies for identity or salary conflicts. Nine regression cases added. This is an import pathway, not automated acquisition or independently authenticated quote publication. No scoring or production changes.
