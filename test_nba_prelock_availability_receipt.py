@@ -44,3 +44,26 @@ def test_reported_starter_with_out_conflict_requires_review():
                             checked_at=datetime.fromisoformat(CHECK), freshness_minutes=5)
     assert report['teams'][0]['reasons'] == ['starter_conflicts_with_reviewed_out_status']
     assert report['teams'][0]['conflicting_ids'] == ['137373-0']
+
+
+def test_last_verified_pretip_five_survives_lock_and_incomplete_refresh():
+    import json
+
+    from nba_prelock_availability_receipt import preserve_pretip_starters
+
+    data = pd.DataFrame(POOL)
+    def result(notes, check):
+        return audit_starters(data, notes, [GAME], slate=DAY,
+                              checked_at=datetime.fromisoformat(check), freshness_minutes=5)
+
+    initial = preserve_pretip_starters(result(NOTES, CHECK))
+    incomplete = [dict(row, retrieved_at=CHECK) for row in NOTES[:4]]
+    assert preserve_pretip_starters(result(incomplete, CHECK), json.dumps(initial)) == initial
+    locked = result([], TIP)
+    assert locked['confirmed_teams'] == 0
+    assert preserve_pretip_starters(locked, json.dumps(initial)) == initial
+    complete = [dict(row, retrieved_at=CHECK) for row in NOTES]
+    later = preserve_pretip_starters(result(complete, CHECK), json.dumps(initial))
+    assert later['teams'][0]['retrieved_at'] == datetime.fromisoformat(CHECK).isoformat()
+    assert preserve_pretip_starters(result(NOTES, CHECK), json.dumps(later)) == later
+    assert later['final_entry_certified'] is False

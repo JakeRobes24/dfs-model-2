@@ -79,3 +79,10 @@ def test_expired_signed_redirect_retries_without_relaxing_pin(monkeypatch, tmp_p
             capture.download(name, tmp_path)
         assert not (tmp_path/name).exists()
     assert len(calls) == 2 and calls[1].split('?')[0] == calls[0]
+
+
+def test_capture_profile_diff_is_explicit_and_does_not_modify_original():
+    from nba_hoopr_history import PROFILE_DELTAS
+
+    assert set(PROFILE_DELTAS['nov30-2010z'])=={'player_box_2027.csv'}
+    assert PROFILE_DELTAS['nov30-2010z']['player_box_2027.csv'][2]!=ASSETS['player_box_2027.csv'][2]

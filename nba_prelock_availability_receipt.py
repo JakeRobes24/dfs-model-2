@@ -1,4 +1,5 @@
 """Timed confirmed-starter coverage for the exact NBA contest pool."""
+import json
 from collections import defaultdict
 from datetime import datetime, timedelta
 
@@ -69,6 +70,29 @@ def audit_starters(scored, notes, schedule, *, slate, checked_at, freshness_minu
                             retrieved_at=observed.isoformat() if observed else None,
                             starter_ids=matched_ids, conflicting_ids=conflicts, reasons=reasons))
     return dict(source=RW_LINEUPS, source_type='provider_reported_confirmed',
-                freshness_minutes=freshness_minutes, teams=reports,
+                freshness_minutes=freshness_minutes, checked_at=checked_at.isoformat(), teams=reports,
                 confirmed_teams=sum(not row['reasons'] for row in reports),
                 final_entry_certified=False)
+
+
+STARTER_ARCHIVE = 'nba_last_pretip_starters.json'
+
+
+def preserve_pretip_starters(current, previous=None):
+    """Retain each team's last complete pre-tip observation in the same slate.
+
+    Current coverage stays separate. A later incomplete, disputed or locked
+    check never rewrites the earlier matched five as current availability.
+    """
+    saved = json.loads(previous)['teams'] if previous else []
+    scope = {(row['game'], row['team']) for row in current['teams']}
+    retained = {(row['game'], row['team']): row for row in saved if (row['game'], row['team']) in scope}
+    for row in current['teams']:
+        if row['reasons']:
+            continue
+        key = row['game'], row['team']
+        before = retained.get(key)
+        if before is None or _timestamp(row['retrieved_at']) > _timestamp(before['retrieved_at']):
+            retained[key] = dict(row, checked_at=current['checked_at'])
+    return dict(source=current['source'], final_entry_certified=False,
+                teams=[retained[key] for key in sorted(retained)])

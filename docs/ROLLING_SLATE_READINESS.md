@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 starter recovery and tournament player challenges
+
+- **RC1:** preserve the last matched NBA pre-tip starter evidence per team separately from current availability and verify fresh-session recovery after a game starts. Continue toward official NBA and NFL availability, operator lock receipts, and authenticated hosted recovery. Keep established policies and all 57 sources.
+- **NFL and lineup decisions:** the optional whole-lineup required-FLEX comparison exposes the cost of affordable alternatives such as Mitchell Evans (+1.740 needed to tie the frozen best mean in the Nov. 30 archive). It remains a preview aid. A two-season low-target TE tail replay improved slightly, with limited event support. Freeze prospective role, route, and ownership evidence before promoting any selection change.
+- **NBA and historical sources:** continue independent minutes, injury, rebounding and assist research. The external SportsDataverse job uses a separately reviewed input profile with explicit verification, while the original release pin remains available. Preserve all prior post-slate and top-finisher analyses and unfinished historical scope. [New validation](validation/dec01-flex-upside-starter-recovery.md) · [Private project control](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-12-01-flex-upside-and-starter-recovery.md)
+
 ## December 1 availability validation and production testing
 
 - **RC1:** capture the current, fully matched NBA provider-confirmed starting five by team, require unique aware tips, and tie late-news candidate reuse to both original upload fingerprints. Reject stale NFL game-day roster publications and bundles for the wrong date. Invalidate portfolio receipts when their simulation evidence changes. Local draft validation precedes the hosted owner/authentication drill and independent official lock and entered-roster verification.

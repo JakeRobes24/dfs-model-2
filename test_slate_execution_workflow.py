@@ -225,3 +225,55 @@ def test_portfolio_cannot_outlive_revised_simulations():
     assert 'portfolio' not in revised[0]['stages']
     assert 'portfolio.json' not in revised[1]
     assert 'optimization' in revised[0]['stages']
+
+
+def test_nba_preserves_pre_tip_starter_file_after_a_new_session_and_lock(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from streamlit.testing.v1 import AppTest
+    from nba_prelock_availability_receipt import STARTER_ARCHIVE
+    from slate_research import ET, RW_LINEUPS
+    from test_nba_csv_pipeline_integration import synthetic_exports
+
+    tip = datetime(2026,11,30,19,0,tzinfo=ET)
+    clock = [tip - timedelta(minutes=3)]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+    notes = [dict(player=f'Fixture Player {i}', team='ATL', game='ATL@BOS', source=RW_LINEUPS,
+                  independent_group='rotowire', observed_at=clock[0].isoformat(), official=True,
+                  retrieved_at=clock[0].isoformat(), status='', starter='starter', role='', minutes=None)
+             for i in range(0,20,4)]
+    schedule = [dict(awayTeam={'teamTricode':away},homeTeam={'teamTricode':home},gameStatus=1,
+                     gameTimeUtc=(tip+timedelta(hours=hours)).isoformat())
+                for away,home,hours in [('ATL','BOS',0),('NYK','CHI',1)]]
+
+    def research(*args):
+        return ((notes if clock[0]<tip else [], [], []), ([], 'none'), ({}, {}),
+                {'elapsed_seconds':0.0, 'tasks':{}})
+
+    monkeypatch.setattr('slate_execution_ui._root', lambda: str(tmp_path))
+    monkeypatch.setattr('site_ui.datetime', Clock)
+    monkeypatch.setattr('site_ui.public_slate_schedule', lambda day: schedule)
+    monkeypatch.setattr('nba_research_acquisition.acquire_research', research)
+    contest, daily = synthetic_exports()
+    app = AppTest.from_file(str(ROOT/'app_staging.py')).run()
+    app.file_uploader(key='slate_contest').upload('2026-11-30-contest.csv',contest,'text/csv')
+    app.file_uploader(key='slate_daily').upload('daily.csv',daily,'text/csv').run()
+    assert not app.exception
+    before = app.session_state['nba_execution']
+    saved = before[1][STARTER_ARCHIVE]
+    assert json.loads(saved)['teams'][0]['team']=='ATL'
+    clock[0]=tip
+    fresh = AppTest.from_file(str(ROOT/'app_staging.py')).run()
+    fresh.selectbox(key='nba_checkpoint_scope').select(checkpoint_key(before)).run()
+    fresh.button(key='nba_checkpoint_recover').click().run()
+    fresh.button(key='nba_checkpoint_continue').click().run()
+    assert not fresh.exception
+    recovered = fresh.session_state['nba_execution']
+    assert json.loads(recovered[1]['nba_starter_coverage.json'])['confirmed_teams']==0
+    assert recovered[1][STARTER_ARCHIVE]==saved
+    assert unpack(pack(recovered))[1][STARTER_ARCHIVE]==saved

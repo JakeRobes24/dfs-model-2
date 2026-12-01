@@ -291,20 +291,29 @@ if contest and daily and contest_id:
                 from nfl_full_pool_challenger import optimize_reviewed_nfl
 
                 bundle_bytes = bundle.getvalue()
+                focus_ids = []
+                if mode == "Single game":
+                    labels = {row['player_id']:f"{row['player']} · {row['team']} · ${row['salary']:,}"
+                              for row in report['players'] if row['status'] != 'out'}
+                    focus_ids = st.multiselect('Optional FLEX players to challenge', options=list(labels),
+                                               format_func=labels.__getitem__, max_selections=8,
+                                               key=f"nfl_flex_focus_{report['contest_sha256']}")
                 scope = (report["contest_id"], report["contest_sha256"], report["daily_sha256"],
-                         mode, day.isoformat(), sha256(bundle_bytes).hexdigest())
+                         mode, day.isoformat(), sha256(bundle_bytes).hexdigest(), tuple(focus_ids))
                 if st.button("Find legal full-pool alternatives"):
                     st.session_state.pop("nfl_full_pool_review", None)
                     try:
                         args = json.loads(bundle_bytes)
                         if args['slate_date'] != day.isoformat():
                             raise ValueError('Review bundle slate date must match the active contest date.')
+                        if focus_ids:
+                            args['focus_flex_ids'] = focus_ids
                         result = optimize_reviewed_nfl(
                             contest.getvalue(), daily.getvalue(), contest_id=contest_id,
                             single_game=mode=="Single game",
                             **{k:args[k] for k in ("slate_date", "cutoff_utc", "daily_capture",
                                                    "evidence", "salary_cap")},
-                            **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence")
+                            **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence", "focus_flex_ids")
                                if k in args})
                     except (ValueError, TypeError, KeyError, UnicodeError) as exc:
                         st.error(str(exc))
@@ -354,6 +363,17 @@ if contest and daily and contest_id:
                             st.dataframe(pd.DataFrame([
                                 {"Slot":entry["slot"], "Player":names[entry["id"]]}
                                 for entry in candidate["entries"]]), hide_index=True)
+                    if result['flex_inclusions']:
+                        with st.expander('Required FLEX player comparisons'):
+                            st.caption('Mean points needed for the best legal forced-FLEX roster to tie the baseline. Blank costs have no solver proof.')
+                            names = {row['player_id']:row['player'] for row in report['players']}
+                            st.dataframe(pd.DataFrame([
+                                {'Player':names.get(row['required_flex_id'],row['required_flex_id']),
+                                 'Solver':row['status'], 'Mean cost':row.get('mean_point_cost'),
+                                 'Salary':row.get('salary'),
+                                 'Added':', '.join(names[pid] for pid in row.get('added_ids', [])),
+                                 'Removed':', '.join(names[pid] for pid in row.get('removed_ids', []))}
+                                for row in result['flex_inclusions']]), hide_index=True)
                     st.download_button("Download full-pool review and exclusions", json.dumps(result, indent=2),
                                        file_name=f"{report['contest_id']}-full-pool-challenge.json",
                                        mime="application/json")

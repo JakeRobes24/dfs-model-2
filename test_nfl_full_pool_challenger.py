@@ -143,9 +143,40 @@ def test_nfl_staging_exposes_exact_single_game_alternatives():
     assert any('slate date must match' in e.value for e in app.error)
     next(w for w in app.file_uploader if w.label=='Full-pool review bundle JSON').upload(
         'bundle.json', json.dumps(bundle).encode(), 'application/json').run()
+    focus = next(w for w in app.multiselect if w.label=='Optional FLEX players to challenge')
+    focus.set_value(['137123-7']).run()
     next(w for w in app.button if w.label=='Find legal full-pool alternatives').click().run()
     assert not app.exception
     assert any('candidate_1' in row.value and '80.00 mean FD' in row.value for row in app.markdown)
-    assert len(app.session_state['nfl_full_pool_review'][1]['exclusion_challenges'])==6
+    result = app.session_state['nfl_full_pool_review'][1]
+    assert len(result['exclusion_challenges'])==6
+    assert result['flex_inclusions'][0]['required_flex_id']=='137123-7'
+    assert result['flex_inclusions'][0]['cost_proven']
     app.file_uploader[1].upload('other.csv', d+b'\n', 'text/csv').run()
     assert not any('80.00 mean FD' in row.value for row in app.markdown)
+
+
+def test_forced_flex_reoptimizes_mvp_and_reports_proven_cost():
+    c,d,kw = single()
+    contest = kw['contest_id']
+    pilot = optimize_reviewed_nfl(c,d,**kw,number=1,challenge_each=False)
+    first = pilot['candidates'][0]
+    baseline_mvp = next(r['id'] for r in first['entries'] if r['slot']=='MVP')
+    flex_id = next(r['id'] for r in first['entries'] if r['slot']=='FLEX')
+    unavailable = f'{contest}-9999'
+    reviewed = optimize_reviewed_nfl(c,d,**kw,number=1,challenge_each=False,
+                                     focus_flex_ids=[baseline_mvp,flex_id,unavailable])
+    forced_mvp, same, missing = reviewed['flex_inclusions']
+    assert {'slot':'FLEX','id':baseline_mvp} in forced_mvp['entries']
+    assert forced_mvp['cost_proven'] and forced_mvp['mean_point_cost'] > 0
+    assert forced_mvp['mean_point_cost'] == pytest.approx(first['projected_fd']-forced_mvp['projected_fd'])
+    assert same['cost_proven'] and same['mean_point_cost']==0
+    assert missing['status']=='not_in_reviewed_pool'
+
+
+def test_duplicate_or_wrong_contest_focus_rejected():
+    c,d,kw = single()
+    good = f"{kw['contest_id']}-1"
+    for invalid in ([good,good], ['1-1'], [123], [good]*9):
+        with pytest.raises(ValueError, match='exact single-game'):
+            optimize_reviewed_nfl(c,d,**kw,focus_flex_ids=invalid)

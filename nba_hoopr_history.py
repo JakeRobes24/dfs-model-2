@@ -24,6 +24,14 @@ ASSETS = {
     'player_box_2027.csv': ('espn_nba_player_boxscores',3978474,'344f9bcf927765d5abc9173cba3b3dd2634a785a6b8f2e0d8a8b548822e907c0'),
     'nba_schedule_2027.csv': ('espn_nba_schedules',3753266,'640b59a1d105542767fd97b10822b0dcdec5de0658a3f3e299a3ee86dc87a1aa'),
 }
+# Separately reviewed GitHub release metadata. The original profile remains
+# reproducible if its bytes are recovered. No profile falls back to another.
+PROFILE_DELTAS = {
+    'nov30-2010z': {'player_box_2027.csv': (
+        'espn_nba_player_boxscores', 4160768,
+        '6e23e2098e6137ce2bc8a95016d47e9c39626e4b2f4cb29de46431e2055f00b2',
+    )},
+}
 CUTOFF=date(2026,11,30)
 SCORE={'points':1,'rebounds':1.2,'assists':1.5,'steals':3,'blocks':3,'turnovers':-1}
 SCHEDULE={'game_id','season','season_type','game_date','home_id','away_id','home_score','away_score','status_period','status_type_completed'}
@@ -34,8 +42,9 @@ GRID=(0,.25,.5,.75,1)
 def sha(b):return hashlib.sha256(b).hexdigest()
 
 
-def download(name, folder):
-    tag,size,digest=ASSETS[name]
+def download(name, folder, *, profile='original'):
+    assets = ASSETS if profile=='original' else {**ASSETS, **PROFILE_DELTAS[profile]}
+    tag,size,digest=assets[name]
     url=ROOT+tag+'/'+name
     def read_asset(request_url):
         headers = {'User-Agent': 'DFS-Model-2 historical-research', 'Cache-Control': 'no-cache'}
@@ -203,10 +212,11 @@ def evaluate(train,test):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--profile', choices=('original',*PROFILE_DELTAS), default='original')
     a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=True)
-    meta={};report={'research_only':True,'provenance':meta,'coverage':{},'errors':{}}
+    meta={};report={'research_only':True,'release_profile':a.profile,'provenance':meta,'coverage':{},'errors':{}}
     try:
-        for name in ASSETS:meta[name]=download(name,a.output)
+        for name in ASSETS:meta[name]=download(name,a.output,profile=a.profile)
         data={}
         for year in (2026,2027):
             rows,coverage=build((a.output/f'nba_schedule_{year}.csv').read_bytes(),(a.output/f'player_box_{year}.csv').read_bytes(),year)

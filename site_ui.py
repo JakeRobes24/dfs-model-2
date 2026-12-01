@@ -21,7 +21,7 @@ from model import SLOTS, allowed_slots, optimize, optimize_late_swap, optimizer_
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
-from nba_prelock_availability_receipt import audit_starters
+from nba_prelock_availability_receipt import STARTER_ARCHIVE, audit_starters, preserve_pretip_starters
 from nba_distribution_review import timestamp as aware_timestamp
 from slate_import import matchup_key, reconcile_exports, team_code
 from slate_execution import POLICY, deadlines, entry_blockers
@@ -856,10 +856,21 @@ def render_slate(history_slot):
                {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode(),
                 'nba_starter_coverage.json':json.dumps(starter_receipt, sort_keys=True).encode()},
                f'{confirmed}/{len(teams)} teams with a current, fully matched provider-confirmed five. Final availability and entry still require verification.')
+    ledger, artifacts = st.session_state['nba_execution']
+    previous_archive = artifacts.get(STARTER_ARCHIVE)
+    saved_starters = preserve_pretip_starters(starter_receipt, previous_archive)
+    if saved_starters['teams']:
+        previous_stage = ledger['stages'].get('preservation', {})
+        save_stage('NBA', 'preservation', previous_stage.get('status','partial'),
+                   {STARTER_ARCHIVE:json.dumps(saved_starters, sort_keys=True).encode()},
+                   previous_stage.get('detail', 'Dated pre-tip starter evidence saved. Full checkpoint assembly is pending.'),
+                   retain=('nba_reviewed_evidence.csv',))
     if slate == now.date():
         with st.expander('Current confirmed-starter coverage'):
             st.caption(f'{confirmed}/{len(teams)} contest teams with five confirmed starters matched to the pool. Review unresolved status before entry.')
             st.dataframe(pd.DataFrame(teams)[['team','game','tip','retrieved_at','reasons']], hide_index=True)
+            if saved_starters['teams']:
+                st.caption(f"Saved pre-tip confirmations for {len(saved_starters['teams'])} teams. Earlier evidence stays available after tip.")
     minutes_shadow = None
     if complete and not started:
         from nba_research_triage import large_minutes_disagreement_shadow
@@ -1580,7 +1591,8 @@ def render_slate(history_slot):
                'Current market evidence recorded when retrieved. Missing quotes do not affect the baseline.')
     save_stage('NBA','preservation','passed',
                {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode()},
-               'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.')
+               'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
+               retain=(STARTER_ARCHIVE,))
     with st.expander('Archived reference-board coverage'):
         st.caption('Matched numerical references preserved for later research. Unknown publication times and unavailable sources do not become accepted projections.')
         st.dataframe(reference_coverage, hide_index=True)
