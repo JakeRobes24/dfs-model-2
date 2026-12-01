@@ -83,11 +83,14 @@ if contest and daily and contest_id:
                            file_name="nfl_coverage_audit.json",mime="application/json")
 
         weather = render_nfl_weather(report)
-        if weather:
-            save_stage('NFL','game_environment','partial',
-                       {'nfl_weather.json':json.dumps(weather,allow_nan=False).encode()},
-                       'Dated weather and venue evidence saved. Market and game-script review remain separate.')
-        render_nfl_context(report)
+        context_evidence = render_nfl_context(report, expected_date=day)
+        if weather and weather.get('slate_date') == day.isoformat() and weather.get('contest_sha256') == report['contest_sha256']:
+            context_evidence['nfl_weather.json'] = json.dumps(weather,sort_keys=True,allow_nan=False).encode()
+        if context_evidence:
+            saved_context = st.session_state['nfl_execution'][0]['stages'].get('game_environment',{}).get('evidence',{})
+            save_stage('NFL','game_environment','partial',context_evidence,
+                       'Dated market, venue and weather evidence saved for advisory review; freshness must be rechecked before lock.',
+                       retain=tuple(saved_context))
 
         captured_reports = {}
         with st.expander("Public NFL FanDuel references"):

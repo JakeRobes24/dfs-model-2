@@ -753,11 +753,12 @@ def render_slate(history_slot):
                 except (OSError, TypeError, ValueError, KeyError):
                     st.info('No current Fantasy Team Advisors FanDuel preview matched every game in this contest.')
         market_file = st.file_uploader('Optional NBA market snapshot (Odds API JSON)', type='json', key='nba_market')
-        if market_file is not None:
+        saved_market = st.session_state['nba_execution'][1].get('nba_market_context.json')
+        if market_file is not None or (saved_market and saved_market != b'[]'):
             try:
-                if market_file.size > 1024 * 1024:
+                if market_file is not None and market_file.size > 1024 * 1024:
                     raise ValueError('Market snapshot exceeds 1 MiB.')
-                events = json.loads(market_file.getvalue())
+                events = json.loads(market_file.getvalue() if market_file is not None else saved_market)
                 if isinstance(events, dict):
                     events = events.get('data', [events])
                     if isinstance(events, dict):
@@ -766,6 +767,7 @@ def render_slate(history_slot):
                     raise ValueError('Expected a list of market events.')
                 market = game_market_evidence(events, slate, now, set(pool.game))
                 player_markets = player_market_evidence(events, slate, now, pool)
+                market_raw = json.dumps(events,allow_nan=False).encode()
             except (ValueError, TypeError, KeyError, AttributeError):
                 st.warning('Use a valid Odds API snapshot with decimal odds.')
             else:
@@ -774,8 +776,12 @@ def render_slate(history_slot):
                 else:
                     st.caption('Market-implied team totals are research estimates. Fair over probability uses matched decimal prices at the displayed total. Markets are shown for comparison.')
                     st.dataframe(market, hide_index=True)
-                if not player_markets.empty:
+                if not market.empty or not player_markets.empty:
                     archived_market_events = events
+                    save_stage('NBA','game_environment','partial',
+                               {'nba_market_context.json':market_raw},
+                               'Matched pre-tip market evidence captured; advisory only.')
+                if not player_markets.empty:
                     st.caption('Compare each DAILY stat forecast with its sportsbook threshold. A positive gap means '
                                'DAILY is above the line. Market thresholds and fair over probabilities are research '
                                'references. Gaps are blank when DAILY has no matching stat.')
@@ -1600,9 +1606,10 @@ def render_slate(history_slot):
     from nba_reference_archive import freeze_reference_boards
     archive_pool, reference_coverage = freeze_reference_boards(
         archive_pool, reference_boards, reference_status, slate, reference_observed_at)
-    save_stage('NBA','game_environment','partial' if archived_market_events else 'unavailable',
-               {'nba_market_context.json':json.dumps(archived_market_events).encode()},
-               'Current market evidence recorded when retrieved. Missing quotes do not affect the baseline.')
+    if 'nba_market_context.json' not in st.session_state['nba_execution'][1]:
+        save_stage('NBA','game_environment','unavailable',
+                   {'nba_market_context.json':b'[]'},
+                   'No matched market evidence captured. Missing quotes do not affect the baseline.')
     save_stage('NBA','preservation','passed',
                {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode()},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',

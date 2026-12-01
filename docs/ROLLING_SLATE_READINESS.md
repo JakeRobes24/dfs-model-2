@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 market evidence integration
+
+- Previous NFL full-pool coverage persistence passed all nine PR workflows. NBA and NFL recoverable gap receipts are part of the draft.
+- NBA market capture now saves a matched game-only board even without props; retain the saved snapshot across widget loss, re-evaluate freshness before use, and reject unknown timezone and ambiguous same-book quotes. NFL manual market and kickoff-weather reviews now enter the existing recoverable game-environment stage with exact contest date checks, alongside live weather receipts. These changes are advisory only and do not establish live provider access or weights.
+- Continue genuine timed full-slate sportsbook and exchange evidence, market-to-component calibration, provider exports, role/rate engines, simulations and the full original RC1 acceptance matrix. Earlier roadmap entries remain active; no paid subscriptions or production deployment.
+
 ## December 1 NFL coverage persistence
 
 - Previous RC1 exact-input/model/policy recovery change passed all nine PR workflows. Hosted acceptance remains open.
