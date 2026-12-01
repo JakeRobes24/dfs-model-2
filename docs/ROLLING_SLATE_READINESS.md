@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 Next Gen Stats acquisition and efficiency research
+
+- Market persistence integration passed all nine PR workflows. Continue automatic legitimate market evidence and all RC1 hosted acceptance requirements.
+- Register NFL Next Gen Stats explicitly (58 sources, one NGS lineage via nflverse). Public weekly acquisition captures passing, rushing, receiving, schedule and weekly player counts with raw source hashes. Test expected completion, expected rushing yards and expected-YAC-adjusted receiving rates at prior-only forecast workload, fitting on 2025 and evaluating 2026 through week 11. Explicitly exclude weekly totals, ambiguous or unmatched identities, missing prior scheduled games and count mismatches. No live scoring transfer, no claims of full coverage or contemporaneous publication timing. Automated capture results pending.
+- Keep prior NFL opportunity, routes, red-zone, TD and NBA production/rotation development, source access, simulations, persistence, historical learning and all previous roadmap entries active. No paid subscriptions or production deployment; MLB deferred.
+
 ## December 1 market evidence integration
 
 - Previous NFL full-pool coverage persistence passed all nine PR workflows. NBA and NFL recoverable gap receipts are part of the draft.

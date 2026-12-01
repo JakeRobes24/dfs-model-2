@@ -454,13 +454,13 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     from slate_research import POINT_SOURCE_GROUPS
     from research_source_registry import NBA_FORECAST_PROVIDERS
     inventory = source_inventory().set_index('Source')
-    assert len(inventory) == len(SOURCES) == 57
+    assert len(inventory) == len(SOURCES) == 58
     assert inventory.index.is_unique
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
         'Integrated advisory reference': 7,
         'Manual or historical research': 15,
-        'Candidate / further verification': 27,
+        'Candidate / further verification': 28,
     }
     accepted = set(inventory.index[inventory['NBA eligible point family']])
     assert accepted == {NBA_FORECAST_PROVIDERS[k] for k in POINT_SOURCE_GROUPS.values()}
@@ -513,3 +513,11 @@ def test_new_nov30_sources_are_candidates_without_automatic_votes():
     assert 'not charted routes' in nfl.loc[names[2],'Research purpose']
     assert names[1] in research_checklist('NBA').Source.tolist()
     assert names[1] not in nfl.index
+
+def test_ngs_registry_is_historical_not_a_second_projection_vote():
+    from research_source_registry import source_inventory, research_checklist
+    row = source_inventory().set_index('Source').loc['NFL Next Gen Stats']
+    assert not row['NFL automatic point consensus']
+    assert 'thresholds' in row['Research purpose']
+    assert 'NFL Next Gen Stats' in set(research_checklist('NFL').Source)
+    assert 'NFL Next Gen Stats' not in set(research_checklist('NBA').Source)
