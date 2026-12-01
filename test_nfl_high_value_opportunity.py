@@ -48,3 +48,32 @@ def test_reject_invalid_counts_and_duplicate_rows():
     r[0]['inside5']=3
     with pytest.raises(ValueError,match='Invalid'):
         pairs(r,c)
+
+
+def test_supported_zero_needs_explicit_count_and_other_positive_opportunity():
+    from nfl_high_value_opportunity import zero_channel_rows,counting_coverage
+    s=dict(year=2026,week=1,position='RB',opp='BUF',carries=3,targets=0,attempts=0,sacks_suffered=0)
+    stats={('g','KC','p'):s,('g','KC','q'):dict(s,carries=0),
+           ('g','KC','r'):dict(s,targets=None),('g','KC','x'):s}
+    zeros=zero_channel_rows({('g','KC','x'):{'targets':1}},stats)
+    assert len(zeros)==1 and zeros[0]['id']=='p' and zeros[0]['channel']=='targets'
+    coverage=counting_coverage(stats,[],zeros)
+    target=next(r for r in coverage if r['channel']=='targets')
+    assert target['weekly_rows']==4 and target['unknown_count']==1
+    assert target['explicit_zero_count']==3 and target['supported_zero']==1
+
+def test_expanded_cohort_accepts_proven_zero_history_and_outcome_only():
+    r,c=fixture()
+    for x in r:
+        if x['id']=='0' and x['week'] in (4,8):
+            x.update(opportunities=0,red_zone=0,inside5=0,explicit_zero_with_other_opportunity=True)
+    with pytest.raises(ValueError,match='Invalid'):
+        pairs(r,c)
+    rows,_,coverage=pairs(r,c,include_explicit_zero=True)
+    target=next(x for x in rows if x['year']==2026 and x['id']=='0' and x['week']==8 and x['metric']=='red_zone')
+    assert target['prior_n']==30 and target['actual']==0 and forecast(target,0)==1.5
+    assert 'supported_rows' in coverage[0]
+    assert metrics([target],0)['conditional_actual_volume_mae']==0
+    r[0].update(opportunities=0,red_zone=0,inside5=0)
+    with pytest.raises(ValueError,match='Invalid'):
+        pairs(r,c,include_explicit_zero=True)

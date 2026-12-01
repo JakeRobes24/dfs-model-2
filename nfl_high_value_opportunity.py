@@ -14,14 +14,14 @@ METRICS=('red_zone','inside5')
 POSITIONS={'carries':('QB','RB','WR','TE'),'targets':('RB','WR','TE')}
 
 
-def pairs(rows,calendar):
+def pairs(rows,calendar,*,include_explicit_zero=False):
     by_key={}
     for r in rows:
         k=(r['year'],r['week'],r['team'],r['id'],r['channel'])
         if k in by_key:
             raise ValueError('Duplicate player-week opportunity row')
         n,z,f=(r[x] for x in ('opportunities','red_zone','inside5'))
-        if any(type(x) is not int for x in (n,z,f)) or not 0<=f<=z<=n or n<=0:
+        if any(type(x) is not int for x in (n,z,f)) or not 0<=f<=z<=n or (n==0 and (not include_explicit_zero or r.get('explicit_zero_with_other_opportunity') is not True)):
             raise ValueError('Invalid reconciled opportunity counts')
         if calendar.get((r['year'],r['team']),{}).get(r['week'],(None,))[0]!=r['game']:
             raise ValueError('Opportunity row outside completed team schedule')
@@ -43,9 +43,12 @@ def pairs(rows,calendar):
             earlier=sorted(w for w in calendar[year,r['team']] if w<week)[-4:]
             h=[by_key.get((year,w,r['team'],r['id'],ch)) for w in earlier]
             if len(h)!=4 or any(x is None or x['position']!=pos for x in h):
-                excluded['missing_consecutive_positive_history']+=1
+                excluded['missing_consecutive_history' if include_explicit_zero else 'missing_consecutive_positive_history']+=1
                 continue
             prior=sum(x['opportunities'] for x in h)
+            if prior<1:
+                excluded['no_prior_channel_opportunities']+=1
+                continue
             ref=totals[label]-own[label,r['id']]
             if ref['opportunities']<100:
                 excluded['insufficient_earlier_position_support']+=1
@@ -61,7 +64,7 @@ def pairs(rows,calendar):
             label=(year,r['channel'],r['position'])
             counts={k:r[k] for k in ('opportunities',*METRICS)}
             totals[label].update(counts);own[label,r['id']].update(counts)
-    return output,dict(excluded),[dict(year=y,channel=c,position=p,positive_rows=n,
+    return output,dict(excluded),[dict(year=y,channel=c,position=p,**{('supported_rows' if include_explicit_zero else 'positive_rows'):n},
         evaluated_rows=sum(r['year']==y and r['channel']==c and r['position']==p and r['metric']=='red_zone' for r in output))
         for (y,c,p),n in sorted(coverage.items())]
 
@@ -107,3 +110,53 @@ def evaluate(rows):
                                    'candidate':metrics([r for r in test if r['week']==week],w)}
                          for week in sorted({r['week'] for r in test})})
     return result
+
+
+def zero_channel_rows(extracted, stats):
+    """Only explicit counting-stat zeros with another positive offensive opportunity.
+
+    Do not infer participation from roster membership, missing stats, or missing
+    PBP. A conflicting attributed PBP count invalidates the explicit zero.
+    """
+    rows=[]
+    for (g,t,p),s in stats.items():
+        for channel,positions in POSITIONS.items():
+            if s['position'] not in positions or s.get(channel) != 0:
+                continue
+            others=[s.get(k) for k in ('carries','targets','attempts','sacks_suffered') if k!=channel]
+            if not any(type(v) is int and v>0 for v in others):
+                continue
+            if extracted.get((g,t,p),{}).get(channel,0)!=0:
+                continue
+            rows.append(dict(year=s['year'],week=s['week'],game=g,team=t,opponent=s['opp'],
+                id=p,position=s['position'],channel=channel,opportunities=0,red_zone=0,inside5=0,
+                explicit_zero_with_other_opportunity=True))
+    return rows
+
+
+def counting_coverage(stats, reconciled, zeros):
+    """Full weekly counting-stat denominator, separate from benchmark inclusion."""
+    counts=defaultdict(Counter)
+    for s in stats.values():
+        for ch,positions in POSITIONS.items():
+            if s['position'] not in positions:
+                continue
+            k=(s['year'],ch,s['position'])
+            n=s.get(ch)
+            counts[k]['weekly_rows']+=1
+            if n is None:
+                counts[k]['unknown_count']+=1
+            elif n>0:
+                counts[k]['positive_count']+=1
+            else:
+                counts[k]['explicit_zero_count']+=1
+    for r in reconciled:
+        counts[r['year'],r['channel'],r['position']]['reconciled_positive']+=1
+    for r in zeros:
+        counts[r['year'],r['channel'],r['position']]['supported_zero']+=1
+    return [dict(year=y,channel=ch,position=p,weekly_rows=c['weekly_rows'],
+        unknown_count=c['unknown_count'],positive_count=c['positive_count'],
+        explicit_zero_count=c['explicit_zero_count'],reconciled_positive=c['reconciled_positive'],
+        unmatched_positive=c['positive_count']-c['reconciled_positive'],
+        supported_zero=c['supported_zero'])
+        for (y,ch,p),c in sorted(counts.items())]

@@ -114,13 +114,16 @@ def main(output):
         try:
             games,team_calendar=calendar(raw['schedule'])
             summary['seasons']={}
-            combined=[]
+            combined=[]; supported_zeros=[]; all_stats={}
             for year in base.YEARS:
                 stats,se=stat_index(raw[f'player_{year}'],year,games)
                 chart,ce=chart_index(raw[f'ftn_{year}'],year,games)
                 extracted,pe=extract(raw[f'pbp_{year}'],year,games,chart)
                 rows,coverage=reconcile(extracted,stats)
                 combined.extend(rows)
+                from nfl_high_value_opportunity import zero_channel_rows
+                supported_zeros.extend(zero_channel_rows(extracted,stats))
+                all_stats.update(stats)
                 summary['seasons'][str(year)]=dict(rows=len(rows),weekly_exclusions=se,chart_exclusions=ce,pbp_coverage=pe,reconciliation=coverage)
             (output/'opportunity-rows.json').write_text(json.dumps(combined,allow_nan=False))
             from nfl_high_value_opportunity import pairs,evaluate
@@ -129,6 +132,17 @@ def main(output):
                 coverage=coverage,exclusions=excluded,results=evaluate(benchmark),
                 warning='Positive-opportunity conditional historical cohort. Fit 2025 only; repeated 2026 sample is exploratory. No touchdown probability or scoring change.')
             (output/'high-value-opportunity-pairs.json').write_text(json.dumps(benchmark,allow_nan=False))
+            from nfl_high_value_opportunity import counting_coverage
+            expanded,expanded_exclusions,expanded_coverage=pairs(combined+supported_zeros,team_calendar,
+                                                                 include_explicit_zero=True)
+            summary['high_value_expanded_benchmark']=dict(
+                counting_coverage=counting_coverage(all_stats,combined,supported_zeros),
+                explicit_zero_rows=len(supported_zeros),coverage=expanded_coverage,
+                zero_target_channel_pairs=sum(r['actual_volume']==0 and r['metric']=='red_zone' for r in expanded),
+                exclusions=expanded_exclusions,results=evaluate(expanded),
+                warning='Includes only explicitly zero channel counts with another observed offensive opportunity. Coverage supported_rows includes reconciled positive and supported zero counts. Still conditional on observed participation; no scoring change.')
+            (output/'high-value-expanded-pairs.json').write_text(json.dumps(expanded,allow_nan=False))
+            (output/'explicit-zero-opportunity-rows.json').write_text(json.dumps(supported_zeros,allow_nan=False))
         except Exception as exc:errors['reconciliation']=str(exc)
     summary['warning']='No routes denominator. First read only read_thrown=0; designed/checkdown/scramble drill distinct. Missing chart values not zero. Count-mismatched weekly records excluded. Not a forecast or live score.'
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))

@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 verified high-value opportunity results and coverage expansion
+
+- Public research run 46601488345 succeeded on 14d00a975b90939c53c39f1b0ebc2ee10ee1d7af. 2026 weeks 5–11 matched count MAE: red-zone carries 1.505556 to 1.459351 (270), inside-five carries .778704 to .757973 (270), red-zone targets .726840 to .695460 (788), inside-five targets .219226 to .225169 (788). Equal-week squared count error improves in all four; MAE worsens for inside-five targets. [Verified benchmark receipt](validation/dec01-high-value-opportunity-results.md).
+- Add a separate expanded historical evaluation for explicitly zero channel counts with another positive observed offensive opportunity, including zero target outcomes and supported prior zero games. Missing or conflicting counts are not zeros. Publish weekly counting-stat denominators and unmatched positives; keep original benchmark unchanged. Two additional regression cases. Expanded results pending. Still conditional on observed participation, not a true prospective full-player-pool forecast. No promotion.
+- Keep original NBA/NFL numerical, daily research, source acquisition, market calibration, simulations, personal challenger, RC1 and hosted acceptance roadmap. Production unchanged.
+
 ## December 1 high-value NFL opportunity benchmark
 
 - Extend the public PBP/weekly reconciled opportunity workflow with red-zone and inside-five count forecasts for carries and targets. Four consecutive earlier completed team games, exact player/team/position, positive opportunities, prior position rates excluding the focal player. Compare prior four-game count average with a shrinkage estimator trained on 2025 equal-week squared count errors; report held-out 2026 MAE, bias, positional/week splits and coverage. Separate actual-volume diagnostic from forecast volume. Five regression cases added; no results claimed before execution. Conditional positive-opportunity cohort and repeatedly inspected holdout limit generalization. No live scoring or touchdown probability promotion.
