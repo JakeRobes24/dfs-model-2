@@ -57,7 +57,7 @@ def validate_sources(df):
     e['key']=e.player.map(norm)
     e['duplicate_group']=e.duplicated(['key','independent_group'],keep=False)
     if 'published_at' in e or 'observed_at' in e:
-        if 'published_at' in e and 'observed_at' in e:
+        if 'published_at' in e and 'observed_at' in e and 'original_observed_at' not in e:
             e['original_observed_at']=e.observed_at
         e['observed_at']=publication_times(e['published_at'] if 'published_at' in e else e.observed_at)
         e['stale_or_undated']=e.observed_at.isna()
