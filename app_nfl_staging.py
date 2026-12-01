@@ -14,7 +14,7 @@ from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
 from research_source_registry import predictive_coverage, research_checklist
 from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
-from slate_upload_session import SlateUpload
+from slate_upload_session import SlateUpload, select_upload_pair
 
 st.set_page_config(page_title="DFS Model 2.0 NFL staging",layout="centered")
 st.title("DFS Model 2.0 — NFL import staging")
@@ -26,18 +26,29 @@ contest_id=st.text_input("Exact FanDuel contest ID")
 contest=st.file_uploader("Original FanDuel contest CSV",type=["csv"])
 daily=st.file_uploader("Original DAILY projection CSV",type=["csv"])
 restored = restore_controls('NFL')
+incoming = tuple(SlateUpload(item.name,item.getvalue()) if item is not None else None
+                 for item in (contest,daily))
+retained = st.session_state.get('nfl_recovered_inputs')
 if restored:
-    contest, daily = restored
-    st.session_state['nfl_recovered_inputs'] = restored
-elif not contest and not daily:
-    contest, daily = st.session_state.get('nfl_recovered_inputs', (None,None))
-if contest and daily and isinstance(contest, SlateUpload):
+    pair, recovered_pair = restored, True
+else:
+    pair, recovered_pair = select_upload_pair(*incoming, retained)
+    if pair is None and any(item is not None for item in incoming):
+        st.session_state.pop('nfl_recovered_inputs',None)
+        st.info('Complete the new upload pair before continuing. Old and new files are not combined.')
+    elif pair is not None and not recovered_pair and retained is not None and pair != retained:
+        st.session_state.pop('nfl_recovered_inputs',None)
+contest, daily = pair if pair is not None else (None,None)
+if recovered_pair:
     saved = st.session_state.get('nfl_execution')
-    if saved and 'nfl_reconciliation.json' in saved[1]:
+    if (saved and 'nfl_reconciliation.json' in saved[1]
+            and (saved[1]['contest.csv'],saved[1]['daily.csv']) == (contest.data,daily.data)):
         mode = "Single game" if json.loads(saved[1]['nfl_reconciliation.json'])['single_game'] else "Classic"
+        contest_id = saved[0]['contest_id']
+        st.caption('Using the verified retained contest and DAILY pair.')
 if contest and daily and not contest_id:
     state = st.session_state.get('nfl_execution')
-    if state and state[1]['contest.csv']==contest.getvalue():
+    if state and (state[1]['contest.csv'],state[1]['daily.csv']) == (contest.data,daily.data):
         contest_id = state[0]['contest_id']
 if contest and daily and contest_id:
     try:
@@ -66,6 +77,7 @@ if contest and daily and contest_id:
         st.caption(f"Contest {contest_id} · {day:%b %d, %Y} ET")
         pair = tuple(SlateUpload(item.name,item.getvalue()) for item in (contest,daily))
         start('NFL', day, contest_id, pair)
+        st.session_state['nfl_recovered_inputs'] = pair
         save_stage('NFL','reconciliation','passed',
                    {'nfl_reconciliation.json':json.dumps(report,allow_nan=False).encode()},
                    f"All {report['contest_players']} original contest rows accounted for.")

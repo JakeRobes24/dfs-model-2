@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NFL upload and public-data recovery
+
+- Previous active-slate receipt batch: eight specialist workflows passed, red-zone capture failed on the public schedule asset with HTTP 404 "The specified blob does not exist", full regression still running at inspection. Preserve failure evidence; make one fresh request to the same public asset for that specific response. Ordinary missing assets and repeated failures still fail explicitly.
+- Bring NFL original-pair retention in line with NBA: retain validated complete inputs across missing widgets, restore exact contest ID and format with verified inputs, refuse mixed partial replacement files, and test restart and changed upload behavior. Do not change scores.
+- Continue original RC1 hosted verification and the complete NBA/NFL predictive, provider, simulation, market and post-slate roadmap. Production remains unchanged.
+
 ## December 1 active-slate save verification
 
 - Add exact-revision readback to the shared owner-gated NBA/NFL checkpoint writer and a visible verified/unverified receipt, with explicit retry using the existing compare-and-swap guard. Test missing readback, retry, concurrent tab conflict and absent owner storage. This is local active-store verification, not independent durable backup or hosted acceptance.

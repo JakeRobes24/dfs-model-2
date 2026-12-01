@@ -189,6 +189,12 @@ def test_nfl_staging_recovers_original_slate_and_mode_in_fresh_session(tmp_path,
     fresh.button(key='nfl_checkpoint_continue').click().run()
     assert not fresh.exception and not fresh.error
     assert fresh.session_state['nfl_execution']==saved
+    assert fresh.session_state['nfl_recovered_inputs'][0].data==contest
+    # The original pair must not be combined with a changed partial upload.
+    fresh.file_uploader[1].upload('replacement.csv',daily+b'\n','text/csv').run()
+    assert not fresh.exception
+    assert 'nfl_recovered_inputs' not in fresh.session_state
+    assert fresh.session_state['nfl_execution']==saved
 
 
 def test_nba_site_refuses_first_solve_in_final_fifteen_minutes(monkeypatch):

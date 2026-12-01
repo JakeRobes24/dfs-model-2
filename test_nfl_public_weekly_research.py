@@ -90,3 +90,33 @@ def test_other_public_asset_failures_remain_visible(monkeypatch):
     monkeypatch.setattr(release.urllib.request,'urlopen',urlopen)
     with pytest.raises(HTTPError,match='404'):
         release.download('player_2026')
+
+
+def test_release_missing_blob_response_retries_once(monkeypatch):
+    from urllib.error import HTTPError
+    from io import BytesIO
+    import nfl_public_weekly_research as release
+    calls=[]
+    def urlopen(request,timeout):
+        calls.append(request.full_url)
+        if len(calls)==1:
+            raise HTTPError(request.full_url,404,'The specified blob does not exist.',{},None)
+        response=BytesIO(b'week,targets\n10,6\n')
+        response.headers={}
+        return response
+    monkeypatch.setattr(release.urllib.request,'urlopen',urlopen)
+    raw,meta=release.download('player_2026')
+    assert len(calls)==2 and calls[1].startswith(calls[0]+'?dfs_refresh=')
+    assert meta['url']==calls[0] and raw.startswith(b'week')
+
+def test_repeated_missing_blob_failure_remains_visible(monkeypatch):
+    from urllib.error import HTTPError
+    import nfl_public_weekly_research as release
+    calls=[]
+    def urlopen(request,timeout):
+        calls.append(request.full_url)
+        raise HTTPError(request.full_url,404,'The specified blob does not exist.',{},None)
+    monkeypatch.setattr(release.urllib.request,'urlopen',urlopen)
+    with pytest.raises(HTTPError,match='404'):
+        release.download('player_2026')
+    assert len(calls)==2

@@ -43,10 +43,14 @@ def download(name):
     try:
         return _download_asset(url, url)
     except HTTPError as exc:
-        if exc.code != 618 or 'jwt:expired' not in str(exc.reason).lower():
+        reason = str(exc.reason).lower()
+        expired = exc.code == 618 and 'jwt:expired' in reason
+        missing_blob = exc.code == 404 and 'specified blob does not exist' in reason
+        if not (expired or missing_blob):
             raise
         exc.close()
-        # Request a fresh redirect to the same configured public release asset.
+        # One fresh redirect to the same configured public release asset.
+        # A genuinely missing asset or repeated failure remains visible.
         return _download_asset(url, f'{url}?dfs_refresh={uuid4().hex}')
 
 
