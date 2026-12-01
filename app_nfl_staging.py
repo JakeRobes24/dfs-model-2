@@ -11,7 +11,7 @@ from nfl_reviewed_candidates import compare_reviewed_nfl
 from nfl_weather_ui import render_nfl_weather
 from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
-from nfl_reference_coverage import coverage_audit
+from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
 from research_source_registry import predictive_coverage, research_checklist
 from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
 from slate_upload_session import SlateUpload
@@ -178,10 +178,16 @@ if contest and daily and contest_id:
             st.caption('Forecasts are counted here after exact contest matching. Accuracy requires final results for those same players.')
             st.dataframe(predictive_coverage('NFL', captured=captured), hide_index=True)
 
+        coverage_packet = None
         with st.expander("Full-pool projection coverage and research priorities"):
             st.caption("Identify missing DAILY scores and reference gaps across positions and salary bands. No automatic scoring.")
             try:
-                gaps = coverage_audit(report, captured_reports, cutoff_utc=reference_cutoff or None)
+                saved_files = st.session_state['nfl_execution'][1]
+                previous = {'audit': json.loads(saved_files.get('nfl_player_coverage.json', b'{}')),
+                            'references': json.loads(saved_files.get('nfl_source_attempts.json', b'{}'))}
+                coverage_packet = coverage_checkpoint(report, captured_reports, cutoff_utc=reference_cutoff or None,
+                                                      previous=previous)
+                gaps = coverage_packet['audit']
             except (ValueError, TypeError, KeyError) as exc:
                 st.error(str(exc))
             else:
@@ -191,8 +197,10 @@ if contest and daily and contest_id:
                 st.dataframe(pd.DataFrame(gaps["source_status"]).T, hide_index=False)
                 columns = ["player", "team", "game", "position", "salary", "status",
                            "daily_fd", "unlabeled_fd_candidate", "timed_reference_count", "priority"]
-                pending = [r for r in gaps["players"] if r["eligible"] and not r["has_daily"]]
+                pending = [r for r in gaps["players"] if r["eligible"] and
+                           (not r["has_daily"] or r["timed_reference_count"] == 0)]
                 if pending:
+                    st.caption(f"{len(pending)} eligible players need further projection or timed reference research.")
                     st.dataframe(pd.DataFrame(pending)[columns], hide_index=True)
                 st.download_button("Download NFL research gap audit", json.dumps(gaps, indent=2),
                                    file_name=f"{report['contest_id']}-research-gaps.json", mime="application/json")
@@ -377,8 +385,11 @@ if contest and daily and contest_id:
                     st.download_button("Download full-pool review and exclusions", json.dumps(result, indent=2),
                                        file_name=f"{report['contest_id']}-full-pool-challenge.json",
                                        mime="application/json")
-        if captured_reports:
+        if coverage_packet is not None:
+            saved_summary = coverage_packet['audit']['summary']
             save_stage('NFL','independent_research','partial',
-                       {'nfl_source_attempts.json':json.dumps(captured_reports,allow_nan=False).encode()},
-                       f'{len(captured_reports)} requested public source receipts saved. Full role and numerical coverage require review.')
+                       coverage_checkpoint_bytes(coverage_packet),
+                       f"{saved_summary['missing_daily']} eligible players lack labeled DAILY; "
+                       f"{saved_summary['players'] - saved_summary['timed_reference']} lack timed reference evidence. "
+                       "Reference coverage is advisory, not scoring consensus.")
         show_checkpoint('NFL')

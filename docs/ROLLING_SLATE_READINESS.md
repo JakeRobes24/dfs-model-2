@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NFL coverage persistence
+
+- Previous RC1 exact-input/model/policy recovery change passed all nine PR workflows. Hosted acceptance remains open.
+- NFL staging now saves the entire player-level reference gap audit even when no external provider returned usable rows. On a blank refresh, an exact-input prior capture retains its original timestamps and scope. A changed cutoff or original input does not silently inherit a prior capture. Advisory gaps do not change scoring or eligibility.
+- Continue legitimate complete provider export access, verified market data, NBA and NFL opportunity/rate and component forecasts, simulation calibration and the original RC1 acceptance matrix. All earlier workstreams below remain active.
+
 ## December 1 implementation continuation
 
 - Integrate the tested NBA player-level coverage queue into the existing draft workflow; the previous commit passed all nine PR workflows. Coverage gaps are recorded rather than treated as new forecasts.

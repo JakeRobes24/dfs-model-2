@@ -177,6 +177,9 @@ def test_nfl_staging_recovers_original_slate_and_mode_in_fresh_session(tmp_path,
     assert not first.exception
     saved=first.session_state['nfl_execution']
     assert json.loads(saved[1]['nfl_reconciliation.json'])['single_game'] is True
+    coverage = json.loads(saved[1]['nfl_player_coverage.json'])
+    assert len(coverage['players']) == json.loads(saved[1]['nfl_reconciliation.json'])['contest_players']
+    assert coverage['certified'] is False
     fresh=AppTest.from_file(path).run()
     fresh.selectbox(key='nfl_checkpoint_scope').select(checkpoint_key(saved)).run()
     fresh.button(key='nfl_checkpoint_recover').click().run()

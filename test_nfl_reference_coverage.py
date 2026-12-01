@@ -70,3 +70,40 @@ def test_no_cutoff_does_not_establish_timing():
     result = coverage_audit(audit, {'4for4': report})
     assert result['players'][0]['reference_count'] == 1
     assert result['players'][0]['timed_reference_count'] == 0
+
+
+def test_checkpoint_retains_exact_scope_capture_on_blank_refresh():
+    from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
+    audit, ref, cutoff = fixture()
+    packet = coverage_checkpoint(audit, {'4for4':ref}, cutoff_utc=cutoff)
+    resumed = coverage_checkpoint(audit, {}, previous=packet)
+    assert coverage_checkpoint_bytes(resumed) == coverage_checkpoint_bytes(packet)
+    assert resumed['audit']['summary']['timed_reference'] == 1
+
+def test_checkpoint_never_transfers_capture_to_changed_original_files():
+    from nfl_reference_coverage import coverage_checkpoint
+    audit, ref, cutoff = fixture()
+    packet = coverage_checkpoint(audit, {'4for4':ref}, cutoff_utc=cutoff)
+    changed = dict(audit, daily_sha256='new')
+    result = coverage_checkpoint(changed, {}, previous=packet)
+    assert result['references'] == {}
+    assert result['audit']['summary']['timed_reference'] == 0
+
+def test_checkpoint_new_cutoff_is_not_old_reference_evidence():
+    from nfl_reference_coverage import coverage_checkpoint
+    audit, ref, cutoff = fixture()
+    packet = coverage_checkpoint(audit, {'4for4':ref}, cutoff_utc=cutoff)
+    changed = coverage_checkpoint(audit, {}, cutoff_utc='2026-11-29T18:01:00Z', previous=packet)
+    assert changed['references'] == {}
+    assert changed['audit']['summary']['timed_reference'] == 0
+
+def test_checkpoint_records_full_pool_even_when_no_provider_is_captured():
+    from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
+    import json
+    audit, _, _ = fixture()
+    result = coverage_checkpoint(audit, {})
+    files = coverage_checkpoint_bytes(result)
+    assert json.loads(files['nfl_source_attempts.json']) == {}
+    rows = json.loads(files['nfl_player_coverage.json'])['players']
+    assert {p['player_id'] for p in rows} == {'1-1','1-2','1-3'}
+    assert not result['audit']['certified']

@@ -129,3 +129,26 @@ def coverage_audit(audit, references=None, *, cutoff_utc=None):
             'summary': summarize(active), 'source_status': source_status,
             'groups': groups, 'players': output, 'certified': False,
             'warning': 'Reference coverage only. No independent-family consensus, scoring change, or player exclusion.'}
+
+
+def coverage_checkpoint(audit, references, *, cutoff_utc=None, previous=None):
+    """Create complete recoverable advisory evidence; a blank refresh never erases a prior capture."""
+    scope = ('contest_id', 'contest_sha256', 'daily_sha256')
+    previous = previous or {}
+    prior_audit = previous.get('audit', {})
+    prior_refs = previous.get('references', {})
+    if not references and cutoff_utc is None and isinstance(prior_audit, dict) and isinstance(prior_refs, dict):
+        if all(audit.get(k) and audit[k] == prior_audit.get(k) for k in scope):
+            references = prior_refs
+            cutoff_utc = prior_audit.get('cutoff_utc')
+    gaps = coverage_audit(audit, references, cutoff_utc=cutoff_utc)
+    return {'audit': gaps, 'references': references}
+
+
+def coverage_checkpoint_bytes(packet):
+    """Deterministic evidence; no fresh timestamp asserted for recovered provider rows."""
+    import json
+    return {
+        'nfl_source_attempts.json': json.dumps(packet['references'], sort_keys=True, allow_nan=False).encode(),
+        'nfl_player_coverage.json': json.dumps(packet['audit'], sort_keys=True, allow_nan=False).encode(),
+    }
