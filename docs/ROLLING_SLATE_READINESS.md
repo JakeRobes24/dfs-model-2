@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NFL player market coverage
+
+- Add reviewer-supplied exact-contest, timestamped player-statistical prop evidence to the existing NFL market and weather workspace. Support passing yards/completions/TDs, rushing yards/attempts and receiving yards/receptions. Reject incomplete, stale, wrong-game/position or conflicting book quotes; compare no-vig over probabilities only at identical thresholds/kickoff, distinguish possible pushes. Show all contest players and missing markets, preserve reviewed evidence in the existing game-environment checkpoint. Thirteen regression cases added. No implied mean, automatic source acquisition, scoring weight or market authentication claimed.
+- Nine specialist checks passed for the previous NBA simulation grading batch; full regression running at initial inspection. Continue predictive and opportunity research, lawful public source acquisition, market calibration, simulations, personal challenger, historical learning and all original RC1 hosted acceptance items. Production unchanged.
+
 ## December 1 prospective NBA simulation grading
 
 - Verified all ten automated workflows for 9c5e2f31acc8d9ec0458e1575e84d69f12fb47e5. Integrate original shared-draw checkpoint grading into owner post-slate review. Require matching contest/date, exact evidence fingerprints and archived reviewed means/minutes; reject non-pregame timing labels, conflicts and unresolved outcomes. Grade complete played candidate ranges, paired Brier errors and maximum supplied-candidate outcomes without rerunning simulation or implying contest-field odds. Five regression cases added. Manual original checkpoint upload remains necessary; hosted roundtrip and multi-date prospective calibration remain outstanding.
