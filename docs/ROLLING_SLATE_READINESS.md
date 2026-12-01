@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 prospective NFL history continuity
+
+- All ten workflows passed for the previous upload retention and public data recovery commit ec122639cc125dd1d32585d30102eeac3125c67c. The red-zone capture recovered.
+- Integrate the existing expected-opportunity challenger into exact-input checkpoint preservation. Keep the original pregame receipt and input packet across eligibility changes, restore and verify arithmetic and slate scope, and allow final-outcome grading from recovered evidence without a second upload. Do not replace a previously frozen receipt or infer its authenticity from arithmetic. Four regression cases added. This remains a manual-input shadow study; no live source acquisition or scoring promotion.
+- Continue the original NBA and NFL predictive and comprehensive daily research roadmap, RC1, simulations, market and historical learning. Hosted verification and full official availability remain open.
+
 ## December 1 NFL upload and public-data recovery
 
 - Previous active-slate receipt batch: eight specialist workflows passed, red-zone capture failed on the public schedule asset with HTTP 404 "The specified blob does not exist", full regression still running at inspection. Preserve failure evidence; make one fresh request to the same public asset for that specific response. Ordinary missing assets and repeated failures still fail explicitly.

@@ -182,3 +182,21 @@ def freeze_expected_opportunity(audit, packet, *, frozen_at):
                 history_packet_sha256=digest,slate_date=packet['slate_date'],season=season,
                 cutoff_utc=packet['cutoff_utc'],frozen_at=freeze.isoformat(),rows=rows,
                 certified=False,warning='Reviewer-attested channel-only shadow forecasts; no full FD or optimizer substitution.')
+
+
+def expected_bundle_bytes(audit, packet, receipt, *, slate_date):
+    """Serialize an already-frozen receipt; do not regenerate its timestamp."""
+    if packet.get('slate_date') != slate_date or receipt.get('slate_date') != slate_date:
+        raise ValueError('Expected-opportunity receipt must match active slate date')
+    if receipt != freeze_expected_opportunity(audit, packet, frozen_at=receipt['frozen_at']):
+        raise ValueError('Frozen receipt does not reproduce from its inputs')
+    return json.dumps({'history_packet':packet,'forecast':receipt},
+                      sort_keys=True,allow_nan=False).encode()
+
+
+def recover_expected_bundle(audit, raw, *, slate_date):
+    bundle=json.loads(raw)
+    if not isinstance(bundle,dict):
+        raise ValueError('Expected an original frozen bundle')
+    expected_bundle_bytes(audit,bundle['history_packet'],bundle['forecast'],slate_date=slate_date)
+    return bundle

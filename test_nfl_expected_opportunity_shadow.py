@@ -86,3 +86,49 @@ def test_rushing_weight_and_season_gate():
     assert result['challenger']==pytest.approx(9.5)
     record['history'][0]['season']=2025
     assert freeze_expected_opportunity(a,p,frozen_at=NOW)['rows'][0]['channels']=={}
+
+
+def test_frozen_bundle_recovery_does_not_replace_original_time():
+    from nfl_expected_opportunity_shadow import expected_bundle_bytes,recover_expected_bundle
+    a,p=fixture()
+    receipt=freeze_expected_opportunity(a,p,frozen_at=NOW)
+    raw=expected_bundle_bytes(a,p,receipt,slate_date=p['slate_date'])
+    recovered=recover_expected_bundle(a,raw,slate_date=p['slate_date'])
+    assert recovered=={'history_packet':p,'forecast':receipt}
+    assert recovered['forecast']['frozen_at']==receipt['frozen_at']
+
+def test_frozen_bundle_rejects_cross_date_and_changed_source_inputs():
+    from nfl_expected_opportunity_shadow import expected_bundle_bytes,recover_expected_bundle
+    a,p=fixture()
+    r=freeze_expected_opportunity(a,p,frozen_at=NOW)
+    raw=expected_bundle_bytes(a,p,r,slate_date=p['slate_date'])
+    with pytest.raises(ValueError,match='slate date'):
+        recover_expected_bundle(a,raw,slate_date='2026-11-30')
+    with pytest.raises(ValueError):
+        recover_expected_bundle(dict(a,daily_sha256='c'*64),raw,slate_date=p['slate_date'])
+
+def test_frozen_bundle_rejects_changed_forecast():
+    from nfl_expected_opportunity_shadow import expected_bundle_bytes
+    a,p=fixture()
+    r=freeze_expected_opportunity(a,p,frozen_at=NOW)
+    r['rows'][0]['channels']['receiving']['challenger']+=1
+    with pytest.raises(ValueError,match='does not reproduce'):
+        expected_bundle_bytes(a,p,r,slate_date=p['slate_date'])
+
+def test_frozen_bundle_survives_eligibility_refresh_and_checkpoint_roundtrip():
+    from datetime import date
+    from slate_execution import new_execution, record, pack, unpack
+    from nfl_expected_opportunity_shadow import expected_bundle_bytes,recover_expected_bundle
+    a,p=fixture()
+    receipt=freeze_expected_opportunity(a,p,frozen_at=NOW)
+    raw=expected_bundle_bytes(a,p,receipt,slate_date=p['slate_date'])
+    s=new_execution('NFL',date.fromisoformat(p['slate_date']),'100',b'contest',b'daily',
+                    names=['contest.csv','daily.csv'],observed_at=NOW,model_version='a'*40)
+    s=record(s,'reconciliation','passed',observed_at=NOW,evidence={'pool.json':b'{}'},detail='Reconciled')
+    s=record(s,'eligibility','partial',observed_at=NOW,evidence={'status.json':b'{}'},detail='Review')
+    s=record(s,'preservation','partial',observed_at=NOW,
+             evidence={'nfl_expected_opportunity_frozen.json':raw},detail='Original freeze')
+    s=record(s,'eligibility','partial',observed_at=NOW,evidence={'status.json':b'[]'},detail='Changed news')
+    recovered=unpack(pack(s))[1]['nfl_expected_opportunity_frozen.json']
+    assert recovered==raw
+    assert recover_expected_bundle(a,recovered,slate_date=p['slate_date'])['forecast']==receipt

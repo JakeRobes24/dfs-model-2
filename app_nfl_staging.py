@@ -239,41 +239,53 @@ if contest and daily and contest_id:
                                        file_name="nfl_projection_review.json",mime="application/json")
 
         with st.expander("Expected-opportunity history challenger (research only)"):
+            from datetime import timezone
+            from nfl_expected_opportunity_shadow import (freeze_expected_opportunity,
+                expected_bundle_bytes, recover_expected_bundle)
             st.caption("Optional reviewer-verified prior four-game history packet. Fixed receiving/rushing component forecasts, not full FanDuel scores. Missing or untimed history remains unsupported.")
             history_packet=st.file_uploader("Expected-opportunity history JSON",type=["json"],key="nfl_expected_history")
-            if history_packet:
-                from hashlib import sha256
-                from datetime import datetime, timezone
-                from nfl_expected_opportunity_shadow import freeze_expected_opportunity
-                raw=history_packet.getvalue()
-                scope=(report["contest_sha256"],report["daily_sha256"],sha256(raw).hexdigest())
-                if st.button("Freeze expected-opportunity reference",key="nfl_expected_freeze"):
-                    st.session_state.pop("nfl_expected_shadow",None)
-                    try:
-                        packet=json.loads(raw)
-                        result=freeze_expected_opportunity(report,packet,frozen_at=datetime.now(timezone.utc).isoformat())
-                    except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
-                        st.error(str(exc))
-                    else:
-                        st.session_state["nfl_expected_shadow"]=(scope,result,packet)
-                saved=st.session_state.get("nfl_expected_shadow")
-                if saved is not None and saved[0]==scope:
-                    _,result,packet=saved
+            evidence_name='nfl_expected_opportunity_frozen.json'
+            # Preservation belongs to the original imports, not to the current
+            # eligibility decision. Later injury/solver changes cannot erase a
+            # prospective observation. Keep it separate from live scoring.
+            frozen_raw=st.session_state['nfl_execution'][1].get(evidence_name)
+            if history_packet and st.button("Freeze expected-opportunity reference",key="nfl_expected_freeze"):
+                try:
+                    packet=json.loads(history_packet.getvalue())
+                    if packet.get('slate_date') != day.isoformat():
+                        raise ValueError('History packet must match active slate date')
+                    if frozen_raw is not None:
+                        raise ValueError('An original frozen receipt already exists for these exact inputs. Retain it for grading.')
+                    result=freeze_expected_opportunity(report,packet,frozen_at=datetime.now(timezone.utc).isoformat())
+                    proposed=expected_bundle_bytes(report,packet,result,slate_date=day.isoformat())
+                    save_stage('NFL','preservation','partial',{evidence_name:proposed},
+                               'Original frozen historical component forecast saved. No scoring substitution.')
+                    frozen_raw=proposed
+                except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
+                    st.error(str(exc))
+            if frozen_raw is not None:
+                try:
+                    saved= recover_expected_bundle(report,frozen_raw,slate_date=day.isoformat())
+                except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
+                    st.error(f'Frozen receipt verification failed: {exc}')
+                else:
+                    result=saved['forecast']
                     st.warning(result["warning"])
-                    st.caption(f"Frozen at {result['frozen_at']}. Retain this exact receipt before games.")
+                    st.caption(f"Original freeze at {result['frozen_at']}. Saved with the active checkpoint.")
                     st.dataframe(pd.DataFrame(result["rows"]),hide_index=True)
                     st.download_button("Download frozen expected-opportunity reference",
-                        json.dumps({"history_packet":packet,"forecast":result},indent=2),
-                        file_name=f"{report['contest_id']}-expected-opportunity-shadow.json",mime="application/json")
+                        frozen_raw,file_name=f"{report['contest_id']}-expected-opportunity-shadow.json",
+                        mime="application/json")
 
         with st.expander("Grade a frozen expected-opportunity reference"):
             st.caption("Use the exact previously saved pregame receipt and independently reconciled final outcomes. This grades scoring channels only.")
             prior=st.file_uploader("Frozen expected-opportunity reference JSON",type=["json"],key="nfl_expected_prior")
             actuals=st.file_uploader("Verified final outcomes JSON",type=["json"],key="nfl_expected_actuals")
-            if prior and actuals:
+            if actuals and (prior or frozen_raw is not None):
                 from nfl_expected_opportunity_outcomes import compare_frozen_opportunity
                 try:
-                    bundle=json.loads(prior.getvalue())
+                    bundle=recover_expected_bundle(report,prior.getvalue() if prior else frozen_raw,
+                                                   slate_date=day.isoformat())
                     result=compare_frozen_opportunity(report,bundle["history_packet"],bundle["forecast"],
                                                       json.loads(actuals.getvalue()))
                 except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
