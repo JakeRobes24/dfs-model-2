@@ -7,7 +7,7 @@ import pandas as pd
 
 # name, NBA integration, NFL integration, research purpose
 SOURCES = (
-    ('Official NBA reports / NBA Stats','Automatic','Not applicable','Availability, official box scores, recent rotations and results'),
+    ('Official NBA reports / NBA Stats','Automatic','Not applicable','Availability, official box scores and rotations. Historical Stats player tracking and NBA Inside the Game/AWS/Hawk-Eye share related league provenance. Exact-date passing and hustle capture audited separately.'),
     ('Official NFL reports / statistics','Not applicable','Manual required','Availability, active/inactive, workload and verified results'),
     ('RotoWire','Automatic','Manual research','Minutes, lineups, roles and news. Public NFL recaps provide dated historical snaps and route counts. Verify against final schedules and box counts'),
     ('NBA House','Automatic','Not applicable','Minutes and rotation estimates; separately verified historical logs for potential assists on a selected played cohort. Historical tracking needs exact box-score matching'),
@@ -59,16 +59,20 @@ SOURCES = (
     ('Statz','Limited public component candidate','Not established','Public sample of points, rebounds, assists, threes, steals and blocks with ranges; minutes and turnovers not exposed in inspected board. Broader access requires account; no full FD rate or automatic vote.'),
     ('Huffalytics','Not established','Public weekly component candidate','Public weekly PPR depth-player receiving projections including receptions and yards. Publication time and upstream provenance unverified; ambiguous Rush/Touches/TD fields are not inferred as attempts, targets or channel-specific touchdowns. No automatic vote.'),
     ('Fantasy Football Gameplan','Not applicable','Public historical usage candidate','Week 11 target counts and rounded shares matched ten selected nflverse archive records. Shared nflverse/FTN lineage, not independent forecast evidence. Mixed week 11/12 page sections require scope checks; no snap or all-route counts.'),
-    ('hoopR / SportsDataverse','Historical acquisition candidate','Not applicable','Downloadable ESPN-derived historical schedule, boxes and play-by-play, plus NBA Stats lineup and possession datasets. Different season conventions; validate exact game/player crosswalk and completeness. Not independently downloaded or tested.'),
+    ('hoopR / SportsDataverse','Historical acquisition candidate','Not applicable','Downloadable ESPN-derived historical schedule, boxes and play-by-play, plus NBA Stats lineup and possession datasets. Digest-pinned ESPN historical season exports were acquired and tested. Different season conventions and identity lineage require exact crosswalks.'),
     ('SlateSims','Not applicable','Public historical usage candidate','Public aggregate usage leaders; advanced views may require free email. Routes reconstructed from on-field dropbacks, not charted routes. Shared nflverse/ffopportunity provenance; no independent projection vote.'),
     ('NFL Data Warehouse','Not applicable','Public historical usage candidate','Advertised weekly game-log and CSV export with opportunities and efficiency; inspected response contains no numeric player table. Supplied input lineage and expected-point scoring unverified. No automatic vote.'),
     ('Statsbench','Not applicable','Public postgame snap-count candidate','Week 12 offensive snaps and rounded shares matched 25 spot checks against NFL gamebooks and an official club snap report. Retrieve and save the dated opponent/week section; upstream lineage and release lag unverified. Postgame research only, no projection or independent vote.'),
     ('NFL Next Gen Stats','Not applicable','Historical research','Verified automated weekly tracking acquisition: 839 passing, 850 rushing and 1876 receiving matched observations across 2025 and 2026 through week 11 (December 1 capture). Minimum opportunity thresholds censor coverage. Same NFL tracking lineage via nflverse; no automatic scoring vote. Verify publication lag before prospective use.'),
+    ('Dunks & Threes','Public impact and rate reference','Not applicable','December 1 public expected EPM table displayed minutes, usage and per-100 statistical rates. Archive dates can reflect refitted models. Dated export access and independence from common NBA inputs are unverified. No projection vote.'),
+    ('Basketball-Reference BPM','Public impact reference','Not applicable','Documented box-score rate, in impact points per 100 possessions. Underlying counting data are overlapping, and this is not a minutes, opportunities or fantasy-points forecast.'),
     ('StatSplits','Public postgame basic box candidate','Not applicable','Nov. 30 game-level basic production and minutes supported 115 exact contest joins over six final games. The inspected table has rounded minutes and omits steals, blocks and turnovers. Derived splits and input availability need verification before any pregame use.'),
 )
 # Verified public access paths; links are not evidence of current coverage.
 # Recovered historical reference paths are not proof of present-day availability.
 HISTORICAL_RESEARCH_LINKS = {
+    'Dunks & Threes': 'https://dunksandthrees.com/epm',
+    'Basketball-Reference BPM': 'https://www.basketball-reference.com/about/bpm2.html',
     'NFL Next Gen Stats': 'https://nflreadr.nflverse.com/reference/load_nextgen_stats.html',
     'StatSplits': 'https://statsplits.com/en/nba/results',
     'Statsbench': 'https://blog.statsbench.com/nfl-snap-counts/',

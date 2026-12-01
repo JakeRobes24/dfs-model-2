@@ -76,13 +76,22 @@ def tracked_box_rows(scheduled, track, traditional):
             shooting = (all(type(value) is int and 0 <= value <= 70 for value in [*shot_counts, shots, field_goals])
                         and shot_counts[2] <= shot_counts[0] and shot_counts[3] <= shot_counts[1]
                         and sum(shot_counts[:2]) == shots and sum(shot_counts[2:]) == field_goals)
+            defense = observed.get('defendedAtRimFieldGoalsAttempted')
+            stops = stats.get('blocks')
+            touches, passes = observed.get('touches'), observed.get('passes')
             name = player_key(f"{player['firstName']} {player['familyName']}")
             rows.append(dict(date=day, game_id=game_id, game=f'{team_code(away)}@{team_code(home)}',
-                             team=team_code(club), nba_id=str(pid), name=name, minutes=minutes,
+                             team=team_code(club), team_id=counts['teamId'], nba_id=str(pid), name=name, minutes=minutes,
                              rounded_minutes=int(minutes+.5), rebounds=rebounds, assists=assists,
                              field_goals=field_goals if shooting else None, shots=shots if shooting else None,
                              contested_shots=shot_counts[0] if shooting else None,
-                             rebound_chances=chances if valid else None))
+                             rebound_chances=chances if valid else None,
+                             blocks=stops if type(stops) is int and 0 <= stops <= 30 else None,
+                             defended_rim_attempts=defense if type(defense) is int and 0 <= defense <= 70 else None,
+                             touches=touches if type(touches) is int and 0 <= touches <= 200 else None,
+                             passes=passes if type(passes) is int and 0 <= passes <= 200 else None,
+                             contested_makes=shot_counts[2] if shooting else None,
+                             uncontested_makes=shot_counts[3] if shooting else None))
     return rows
 
 

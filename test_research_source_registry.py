@@ -454,13 +454,13 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     from slate_research import POINT_SOURCE_GROUPS
     from research_source_registry import NBA_FORECAST_PROVIDERS
     inventory = source_inventory().set_index('Source')
-    assert len(inventory) == len(SOURCES) == 58
+    assert len(inventory) == len(SOURCES) == 60
     assert inventory.index.is_unique
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
         'Integrated advisory reference': 7,
         'Manual or historical research': 16,
-        'Candidate / further verification': 27,
+        'Candidate / further verification': 29,
     }
     accepted = set(inventory.index[inventory['NBA eligible point family']])
     assert accepted == {NBA_FORECAST_PROVIDERS[k] for k in POINT_SOURCE_GROUPS.values()}

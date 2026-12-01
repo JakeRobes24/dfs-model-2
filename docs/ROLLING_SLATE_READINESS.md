@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 official tracking and touchdown conversion follow-through
+
+- **NBA:** added a repeatable public tracking capture with exact game/player joins, missing-source receipts, and one-date passing scopes. Replayed 1,863 data-supported player-games with a complete 218-game calendar. Reject the defended-rim blocks prior on 195 holdouts. Shot-contest mix adds little to generic shrinkage on 101 holdouts. Keep earlier rebound-chance and potential-assist priorities, and widen coverage before any live changes.
+- **NFL:** reconciled PBP and weekly touchdowns by location and excluded attributed kneels from competitive volume. The overall probability benchmark remains preferable for rushing on 434 held-out records. A smoothed location mix is effectively tied for receiving on 678. Keep NGS, routes, first reads, opportunity budgets, weather/pressure and markets in the continuing validation queue.
+- **Sources and RC1:** preserve all 58 established providers and add two impact reference entries with no voting weight. Preserve pending official availability, authenticated backup, full-pool coverage, simulation and tournament calibration, exact final locks, personal and top-finisher learning. [Validation](validation/dec01-tracking-td-location.md) · [Private checkpoint](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-12-01-nba-tracking-nfl-td-location.md)
+
 ## December 1 NBA advanced tracking research priority (user-supplied lead)
 
 - Investigate the NBA's official [Inside the Game powered by AWS](https://www.nba.com/inside-the-game), [league partnership announcement](https://pr.nba.com/nba-aws-partnership/), [Shot Difficulty](https://www.nba.com/inside-the-game/shot-difficulty) and [NBA Stats glossary](https://www.nba.com/stats/help/glossary). Treat Hawk-Eye, official tracking, NBA Stats and AWS-derived metrics as related provenance, not multiple independent projection votes.

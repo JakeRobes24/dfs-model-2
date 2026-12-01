@@ -32,9 +32,11 @@ def chart_index(raw,year,games):
         result[key]=val
     return result,dict(counts)
 
-def extract(raw,year,games,chart,*,include_kneels=False):
+def extract(raw,year,games,chart,*,include_kneels=False,include_td_locations=False):
     fields={'game_id','play_id','season','week','season_type','posteam','defteam','play_type',
             'rush_attempt','pass_attempt','two_point_attempt','yardline_100','rusher_player_id','receiver_player_id'}
+    if include_td_locations:
+        fields.update(('rush_touchdown','pass_touchdown'))
     reader=csv.DictReader(io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(raw)),encoding='utf-8-sig'))
     if not fields<=set(reader.fieldnames or []):raise ValueError('Missing PBP fields: '+','.join(sorted(fields-set(reader.fieldnames or []))))
     out=defaultdict(Counter);seen=set();counts=Counter();seen_chart=set()
@@ -69,6 +71,12 @@ def extract(raw,year,games,chart,*,include_kneels=False):
                 # competitive scoring opportunities. Preserve the distinction.
                 if not kneel and yard<=20:rec['rz_'+metric]+=1
                 if not kneel and yard<=5:rec['inside5_'+metric]+=1
+                if include_td_locations and not kneel:
+                    td=base.num(r['rush_touchdown' if metric=='carries' else 'pass_touchdown'])
+                    if td in (0,1):
+                        band='inside5' if yard<=5 else 'red_zone' if yard<=20 else 'outside20'
+                        rec['loc_'+metric+'_'+band]+=1
+                        rec['td_'+metric+'_'+band]+=int(td)
             else:counts['missing_yardline']+=1
             if metric=='targets':
                 if k in chart:seen_chart.add(k);rec['chart_joined_targets']+=1

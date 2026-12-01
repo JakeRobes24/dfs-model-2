@@ -177,6 +177,7 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
     # The first matchup locks; all remaining players remain open.
     with (patch('site_ui.datetime',_SlateClock),
           patch('site_ui.public_research', return_value=([], [], [])),
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[
               dict(awayTeam={'teamTricode': away}, homeTeam={'teamTricode': home},
@@ -306,6 +307,7 @@ def test_owner_live_slate_archive_keeps_replay_capture_stable_on_retry():
     owner = {'email': environment['DFS_HISTORY_OWNER_EMAIL'], 'email_verified': True, 'is_logged_in': True}
     with (patch.dict('os.environ', environment, clear=True), patch.object(st, 'user', owner),
           patch('site_ui.public_research', return_value=([], [], [])),
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[]),
           patch('history_intake_ui.games_for_date', side_effect=OSError) as schedule,
@@ -379,6 +381,7 @@ def test_prepared_contingency_runtime_survives_news_refresh():
                 for away,home in [('BOS','NYK'),('CHI','TOR')]]
     with (patch('site_ui.datetime',_SlateClock),
           patch('site_ui.public_research', return_value=([], [], [])) as news,
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=schedule) as clock):
         app = AppTest.from_file(str(ROOT/'app_staging.py'),default_timeout=60).run()
