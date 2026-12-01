@@ -92,3 +92,36 @@ def test_counting_coverage_rejects_impossible_matched_counts():
     from nfl_high_value_opportunity import counting_coverage
     with pytest.raises(ValueError,match='denominator'):
         counting_coverage({},[dict(year=2026,channel='targets',position='WR')],[])
+
+
+def test_qb_competitive_rows_reconcile_official_counts_and_keep_zero():
+    from nfl_high_value_opportunity import qb_competitive_rows
+    s=dict(year=2026,week=1,position='QB',opp='BUF',carries=4,attempts=30)
+    stats={('g','KC','p'):s,('g','KC','q'):dict(s,carries=2),
+           ('g','KC','r'):dict(s,carries=0),('g','KC','x'):s}
+    pbp={('g','KC','p'):dict(carries=4,carries_yardline_known=4,kneels=2,rz_carries=1,inside5_carries=1),
+         ('g','KC','q'):dict(carries=2,carries_yardline_known=2,kneels=2)}
+    official,competitive,excluded=qb_competitive_rows(pbp,stats)
+    assert [x['opportunities'] for x in official]==[4,2,0]
+    assert [x['opportunities'] for x in competitive]==[2,0,0]
+    assert competitive[1]['explicit_zero_with_other_opportunity']
+    assert excluded['unreconciled_carries_or_yardline']==1
+
+def test_qb_comparison_uses_same_rows_and_fixed_weight():
+    from nfl_high_value_opportunity import qb_competitive_comparison
+    r,c=fixture()
+    for x in r:
+        x.update(position='QB',channel='carries')
+    live=[dict(x,opportunities=8) for x in r]
+    result,matched=qb_competitive_comparison(r,live,c)
+    assert matched and result['fixed_prior_weight']==40
+    assert result['summary']['2026']['red_zone']['official_volume_mae']==2
+    assert result['summary']['2026']['red_zone']['competitive_volume_mae']==0
+    assert result['official_only']==result['competitive_only']==0
+
+def test_qb_incoherent_kneel_counts_rejected():
+    from nfl_high_value_opportunity import qb_competitive_rows
+    s=dict(year=2026,week=1,position='QB',opp='BUF',carries=2,attempts=30)
+    with pytest.raises(ValueError,match='Incoherent'):
+        qb_competitive_rows({('g','KC','p'):dict(carries=2,carries_yardline_known=2,kneels=3)},
+                            {('g','KC','p'):s})

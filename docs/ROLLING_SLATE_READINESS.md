@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 verified QB carry reconciliation and competitive workload study
+
+- Public research run 46602190834 confirms 2025 positive QB carry records 339/584 to 584/584, 2026 203/343 to 343/343, no lost matches and all recovered records have complete yardlines. Explicitly attributed kneels explain the mismatch. [Verified receipt](validation/dec01-qb-kneel-results.md).
+- Extend the research pipeline with separate official and competitive QB carry denominators, supported zero-competitive games, and same-player-game comparison of workload and high-value count forecast errors. Freeze prior-study weight 40 rather than refitting the expanded sample. Three regression cases; numerical execution pending. Still conditional on observed participation, not independently prospective or a validated scoring change.
+- All original NBA/NFL daily research, predictive development, source acquisition, market calibration, simulation, personal challenger and RC1 hosted acceptance obligations remain active. Production unchanged.
+
 ## December 1 expanded opportunity results and QB workload reconciliation
 
 - Verified public research run 46601847855. Broader zero-opportunity cohort preserves improvement pattern: 401 carry and 922 target holdout observations, MAE improves three of four categories, equal-week MSE all four. [Exact results and limitations](validation/dec01-expanded-opportunity-results.md).

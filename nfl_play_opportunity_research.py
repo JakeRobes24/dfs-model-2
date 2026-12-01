@@ -122,6 +122,7 @@ def main(output):
             games,team_calendar=calendar(raw['schedule'])
             summary['seasons']={}
             combined=[]; supported_zeros=[]; all_stats={}; kneel_diagnostics=[]
+            qb_official=[]; qb_competitive=[]; qb_excluded=Counter()
             for year in base.YEARS:
                 stats,se=stat_index(raw[f'player_{year}'],year,games)
                 chart,ce=chart_index(raw[f'ftn_{year}'],year,games)
@@ -132,6 +133,9 @@ def main(output):
                 supported_zeros.extend(zero_channel_rows(extracted,stats))
                 all_stats.update(stats)
                 expanded_pbp,expanded_counts=extract(raw[f'pbp_{year}'],year,games,chart,include_kneels=True)
+                from nfl_high_value_opportunity import qb_competitive_rows
+                official,competitive,qb_skip=qb_competitive_rows(expanded_pbp,stats)
+                qb_official.extend(official);qb_competitive.extend(competitive);qb_excluded.update(qb_skip)
                 for (g,t,p),s in stats.items():
                     if s['position']!='QB' or not s['carries']:
                         continue
@@ -175,6 +179,12 @@ def main(output):
                         r['expanded_yardline_known']==r['weekly_carries'] for r in cohort),
                     attributed_kneels=sum(r['attributed_kneels'] for r in cohort))
             (output/'qb-kneel-diagnostic.json').write_text(json.dumps(kneel_diagnostics,allow_nan=False))
+            from nfl_high_value_opportunity import qb_competitive_comparison
+            comparison,matched=qb_competitive_comparison(qb_official,qb_competitive,team_calendar)
+            summary['qb_competitive_opportunity_benchmark']=dict(
+                comparison,weekly_rows=len(qb_official),excluded=dict(qb_excluded))
+            (output/'qb-competitive-rows.json').write_text(json.dumps(qb_competitive,allow_nan=False))
+            (output/'qb-competitive-pairs.json').write_text(json.dumps(matched,allow_nan=False))
         except Exception as exc:errors['reconciliation']=str(exc)
     summary['warning']='No routes denominator. First read only read_thrown=0; designed/checkdown/scramble drill distinct. Missing chart values not zero. Count-mismatched weekly records excluded. Not a forecast or live score.'
     (output/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False))

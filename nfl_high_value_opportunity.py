@@ -167,3 +167,69 @@ def counting_coverage(stats, reconciled, zeros):
         unmatched_positive=c['positive_count']-c['reconciled_positive'],
         supported_zero=c['supported_zero'])
         for (y,ch,p),c in sorted(counts.items())]
+
+
+def qb_competitive_rows(extracted,stats):
+    """Reconcile all official carries, then separate noncompetitive kneels."""
+    official=[];competitive=[];excluded=Counter()
+    for (g,t,p),s in stats.items():
+        if s['position']!='QB':
+            continue
+        n=s.get('carries')
+        if type(n) is not int or n<0:
+            excluded['missing_weekly_count']+=1
+            continue
+        e=extracted.get((g,t,p),{})
+        k,z,f=(e.get(x,0) for x in ('kneels','rz_carries','inside5_carries'))
+        if e.get('carries',0)!=n or e.get('carries_yardline_known',0)!=n:
+            excluded['unreconciled_carries_or_yardline']+=1
+            continue
+        if any(type(x) is not int for x in (k,z,f)) or not 0<=f<=z<=n-k<=n:
+            raise ValueError('Incoherent competitive carry counts')
+        other=any(type(s.get(x)) is int and s[x]>0 for x in ('attempts','sacks_suffered','targets'))
+        # A kneel alone is evidence of participation, but no other offensive
+        # opportunity is guaranteed. Exclude that case from the zero cohort.
+        if n-k==0 and not other:
+            excluded['zero_competitive_without_other_opportunity']+=1
+            continue
+        row=dict(year=s['year'],week=s['week'],game=g,team=t,opponent=s['opp'],id=p,
+                 position='QB',channel='carries',red_zone=z,inside5=f,kneels=k,
+                 official_carries=n)
+        official.append(dict(row,opportunities=n,explicit_zero_with_other_opportunity=n==0))
+        competitive.append(dict(row,opportunities=n-k,explicit_zero_with_other_opportunity=n==k))
+    return official,competitive,dict(excluded)
+
+
+def qb_competitive_comparison(official,competitive,calendar):
+    """Same supported QB player-games; fixed earlier-study weight, no refit.
+
+    Both methods predict competitive red-zone and inside-five counts. The
+    official-volume method retains kneels in the rate denominator; the
+    competitive-volume method removes them from both denominator and workload.
+    """
+    all_rows,_,_=pairs(official,calendar,include_explicit_zero=True)
+    live_rows,_,_=pairs(competitive,calendar,include_explicit_zero=True)
+    def key(r):
+        return (r['year'],r['week'],r['game'],r['team'],r['id'],r['metric'])
+    a={key(r):r for r in all_rows};b={key(r):r for r in live_rows}
+    matched=[]
+    for token in sorted(a.keys()&b.keys()):
+        old,new=a[token],b[token]
+        if old['actual']!=new['actual'] or old['history_weeks']!=new['history_weeks']:
+            raise ValueError('Competitive cohort target or history differs')
+        matched.append(dict(year=new['year'],week=new['week'],game=new['game'],team=new['team'],
+            id=new['id'],metric=new['metric'],actual=new['actual'],actual_competitive_volume=new['actual_volume'],
+            official_forecast=forecast(old,40),competitive_forecast=forecast(new,40),
+            official_volume_forecast=old['forecast_volume'],competitive_volume_forecast=new['forecast_volume']))
+    def summarize(rows):
+        if not rows:return {'n':0}
+        return dict(n=len(rows),weeks=len({r['week'] for r in rows}),
+                    players=len({r['id'] for r in rows}),**{
+            name+'_mae':mean(abs(r[name+'_forecast']-r['actual']) for r in rows)
+            for name in ('official','competitive')},
+            official_volume_mae=mean(abs(r['official_volume_forecast']-r['actual_competitive_volume']) for r in rows),
+            competitive_volume_mae=mean(abs(r['competitive_volume_forecast']-r['actual_competitive_volume']) for r in rows))
+    summary={str(y):{m:summarize([r for r in matched if r['year']==y and r['metric']==m])
+                         for m in METRICS} for y in (2025,2026)}
+    return dict(summary=summary,official_only=len(a.keys()-b.keys()),competitive_only=len(b.keys()-a.keys()),
+                fixed_prior_weight=40,warning='Exploratory matched QB cohort; no claim of prospective accuracy or TD scoring.'),matched
