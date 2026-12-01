@@ -1,5 +1,11 @@
 # Rolling slate readiness and development priorities
 
+## December 1 independent NBA tracking acquisition paths
+
+- The official capture uses final NBA liveData or public league box pages for counting identities and verifies shots and final team scores. Passing and hustle observations can join to these boxes when the optical endpoint is unavailable. Keep counting-only coverage distinct from actual tracking.
+- Acquire the documented ESPN and NBA Stats shot-location archives published by SportsDataverse. Freeze publisher manifests and source hashes for both seasons. Test location and shot-mix estimates prospectively at common projected attempts. Treat location-based models separately from official Shot Difficulty, Gravity, Handle Score and defender distance.
+- Keep the existing NBA House entry. Public individual pages expose useful numerical tracking, and the current terms restrict automated scraping and bulk copying. Continue manual reference or use an authorized feed. Review the existing minutes acquisition access separately. Keep all NBA/NFL forecast, source, portfolio and RC1 work open.
+
 ## December 1 opportunity and production validation
 
 - **NBA:** fit separate recent participation weights on the first half of 2025–26. Both directions selected the existing 25% weight. Keep the fixed participation and played-minutes challenger in shadow. Its equal-date fantasy-point MAE improved on 8,168 older holdout rows, two disjoint current-season blocks (1,939 and 1,990 rows), and 115 November 30 rows. November 30 participation Brier worsened slightly. Freeze and grade against DAILY and the reviewed model on future exact-pool checkpoints with official availability evidence.

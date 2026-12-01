@@ -53,10 +53,10 @@ def profile_assets(profile):
     return ASSETS if profile == 'original' else {**ASSETS, **PROFILE_DELTAS[profile]}
 
 
-def release_manifest():
+def release_manifest(assets=ASSETS, *, current_season=CURRENT_SEASON):
     """Resolve the published digests before download; freeze both same-run versions."""
     resolved = {}
-    for tag in sorted({v[0] for v in ASSETS.values()}):
+    for tag in sorted({v[0] for v in assets.values()}):
         url = RELEASE_API + tag
         headers = {**HEADERS, 'Accept': 'application/vnd.github+json'}
         with urlopen(Request(url, headers=headers), timeout=20) as response:
@@ -66,7 +66,7 @@ def release_manifest():
         release = json.loads(raw)
         if release.get('tag_name') != tag:
             raise ValueError('SportsDataverse release tag mismatch')
-        for name, (expected_tag, pinned_size, pinned_digest) in ASSETS.items():
+        for name, (expected_tag, pinned_size, pinned_digest) in assets.items():
             if expected_tag != tag:
                 continue
             matches = [a for a in release['assets'] if a.get('name') == name]
@@ -82,7 +82,7 @@ def release_manifest():
             stamp = datetime.fromisoformat(asset['updated_at'].replace('Z','+00:00'))
             if stamp.tzinfo is None:
                 raise ValueError('Release asset update time lacks timezone: ' + name)
-            if name not in CURRENT_SEASON and (asset['size'], digest[1]) != (pinned_size, pinned_digest):
+            if name not in current_season and (asset['size'], digest[1]) != (pinned_size, pinned_digest):
                 raise ValueError('Completed-season pin changed: ' + name)
             resolved[name] = dict(tag=tag, size=asset['size'], digest=digest[1], asset_id=asset['id'],
                                   updated_at=stamp.isoformat(), metadata_sha256=sha(raw),

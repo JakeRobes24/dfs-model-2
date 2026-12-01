@@ -4,9 +4,9 @@ import re
 import pandas as pd
 from bs4 import BeautifulSoup
 
+from nba_historical_roles import minutes as box_minutes
 from nba_possession_validation import _scheduled_player_rows
 from slate_import import player_key, team_code
-from slate_research import played_minutes
 
 TRACKING_COLUMNS = ['Game', 'Min', 'Ast', 'Pot. ast', 'Reb', 'Reb ch.', 'Touches',
                     'Drives', 'Passes', 'C&S 3PA', 'Defl.']
@@ -61,8 +61,9 @@ def tracked_box_rows(scheduled, track, traditional):
         for player in counts['players']:
             pid, stats = player['personId'], player['statistics']
             observed = by_id.get(pid, {}).get('statistics', {})
-            minutes = played_minutes(stats.get('minutes'))
-            if minutes is None or minutes < 10 or minutes != played_minutes(observed.get('minutes')):
+            minutes = box_minutes(stats.get('minutes'))
+            tracked_minutes = box_minutes(observed.get('minutes'))
+            if minutes is None or minutes < 10 or tracked_minutes is None or abs(minutes-tracked_minutes)>.51/60:
                 continue
             rebounds, assists = stats.get('reboundsTotal'), stats.get('assists')
             chances = observed.get('reboundChancesTotal')

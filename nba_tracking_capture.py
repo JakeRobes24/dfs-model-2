@@ -10,23 +10,32 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from bs4 import BeautifulSoup
+
+from nba_historical_roles import minutes
 from nba_tracking_challenge import tracked_box_rows
-from slate_import import team_code
-from slate_research import ET, games_for_date
+from slate_import import player_key, team_code
+from slate_research import ET, NBA_WEB, games_for_date
 
 STATS = 'https://stats.nba.com/stats/'
 ENDPOINTS = {'tracking':'boxscoreplayertrackv3','traditional':'boxscoretraditionalv3',
              'hustle':'hustlestatsboxscore'}
+CDN = 'https://cdn.nba.com/static/json/liveData/boxscore/'
 RANGES = dict(StartPeriod=0, EndPeriod=0, StartRange=0, EndRange=0, RangeType=0)
 
 
-def fetch_json(url):
+def fetch_bytes(url, accept, maximum):
     headers = {'User-Agent':'DFS Model 2.0 historical research', 'Referer':'https://www.nba.com/',
-               'Accept':'application/json'}
+               'Accept':accept}
     with urlopen(Request(url,headers=headers),timeout=7) as result:
-        raw=result.read(2_000_001)
-    if len(raw)>2_000_000:
+        raw=result.read(maximum+1)
+    if len(raw)>maximum:
         raise ValueError('NBA Stats response exceeded capture limit')
+    return raw
+
+
+def fetch_json(url):
+    raw = fetch_bytes(url,'application/json',2_000_000)
     return raw,json.loads(raw)
 
 
@@ -80,10 +89,83 @@ def merge_daily_passing(normalized, payload, day):
             row['potential']=item['POTENTIAL_AST']
 
 
+def counting_rows(scheduled, box):
+    day,gid,away,home = scheduled
+    if str(box['gameId']) != gid:
+        raise ValueError('Counting box game does not match')
+    rows = []
+    for side, club in (('awayTeam',away),('homeTeam',home)):
+        team = box[side]
+        if team_code(team['teamTricode']) != club or type(team['teamId']) is not int:
+            raise ValueError('Counting box team does not match')
+        players = team['players']
+        if len({str(p['personId']) for p in players}) != len(players):
+            raise ValueError('Duplicate counting player identity')
+        resolved = []
+        for player in players:
+            stats = player.get('statistics') or {}
+            played = minutes(stats.get('minutes'))
+            if played is None or played <= 0:
+                continue
+            pid = str(player['personId'])
+            name = player_key(f"{player['firstName']} {player['familyName']}")
+            counts = {k:stats[v] for k,v in {'assists':'assists','rebounds':'reboundsTotal','blocks':'blocks',
+                      'steals':'steals','field_goals':'fieldGoalsMade','shots':'fieldGoalsAttempted','points':'points'}.items()}
+            if not re.fullmatch(r'[1-9]\d{0,12}',pid) or not name or any(type(v) is not int or v<0 for v in counts.values()):
+                raise ValueError('Invalid counting player row')
+            if counts['field_goals'] > counts['shots']:
+                raise ValueError('Impossible field-goal count')
+            resolved.append(dict(date=day,game_id=gid,game=f'{away}@{home}',team=club,team_id=team['teamId'],
+                                 nba_id=pid,name=name,minutes=played,rounded_minutes=int(played+.5),**counts))
+        if len(resolved)<5:
+            raise ValueError('Incomplete counting box team')
+        published = team.get('score')
+        if type(published) is int and sum(r['points'] for r in resolved) != published:
+            raise ValueError('Counting box point total does not match final score')
+        rows.extend(resolved)
+    if len({r['nba_id'] for r in rows}) != len(rows):
+        raise ValueError('Player listed for both counting box teams')
+    return rows
+
+
+def load_public_counting(game, directory):
+    _,gid,away,home = game
+    urls = (('liveData',CDN+f'boxscore_{gid}.json'),
+            ('league_box_page',f'{NBA_WEB}/game/{away.lower()}-vs-{home.lower()}-{gid}/box-score'))
+    receipts = {}
+    for source,url in urls:
+        try:
+            if source == 'liveData':
+                raw, data = fetch_json(url)
+                box = data['game']
+            else:
+                raw = fetch_bytes(url,'text/html',10_000_000)
+                script = BeautifulSoup(raw,'html.parser').select_one('#__NEXT_DATA__')
+                if script is None or not script.string:
+                    raise ValueError('No embedded public league box')
+                box = json.loads(script.string)['props']['pageProps']['game']
+            if box.get('gameStatus') != 3:
+                raise ValueError('Public counting box is not final')
+            rows = counting_rows(game,box)
+            if source == 'league_box_page':
+                raw = json.dumps(box,separators=(',',':')).encode()
+            (directory/f'{gid}-{source}.json').write_bytes(raw)
+            receipts[source] = dict(status='captured',url=url,sha256=sha256(raw).hexdigest(),
+                                    encoding='source_json' if source=='liveData' else 'page_game_object_json',
+                                    observed_at=datetime.now(timezone.utc).isoformat())
+            return box,rows,source,receipts
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            receipts[source] = dict(status='unavailable',url=url,error=f'{type(exc).__name__}: {str(exc)[:160]}')
+    return None,[],'',receipts
+
+
 def fetch_game(game,directory):
     day,gid,away,home = game
-    meta={}; products={}
+    box, rows, counting_source, alternatives = load_public_counting(game,directory)
+    meta=dict(counting_attempts=alternatives); products={}
     for kind,name in ENDPOINTS.items():
+        if kind == 'traditional' and box is not None:
+            continue
         address=STATS+name+'?'+urlencode({'GameID':gid,**(RANGES if kind!='hustle' else {})})
         try:
             raw, payload = fetch_json(address)
@@ -102,14 +184,33 @@ def fetch_game(game,directory):
                             observed_at=datetime.now(timezone.utc).isoformat())
         except (OSError,ValueError,TypeError,KeyError) as exc:
             meta[kind]=dict(status='unavailable',error=f'{type(exc).__name__}: {str(exc)[:160]}',url=address)
-    rows=[]
-    if 'tracking' in products and 'traditional' in products:
+    if box is None and 'traditional' in products:
         try:
-            rows=tracked_box_rows(game,products['tracking'],products['traditional'])
-            if 'hustle' in products:
-                join_hustle(rows,products['hustle'],gid)
+            box = products['traditional']['boxScoreTraditional']
+            rows = counting_rows(game,box)
+            counting_source = 'traditional'
         except (ValueError,TypeError,KeyError) as exc:
-            meta['join']=dict(status='unavailable',error=str(exc)[:160])
+            box = None
+            meta['counting_join']=dict(status='unavailable',error=str(exc)[:160])
+    meta['counting_source'] = counting_source or None
+    if box is not None and 'tracking' in products:
+        try:
+            # Tracking normalizes displayed minutes to mm:ss. The public CDN
+            # uses ISO durations, which the shared adapter now understands.
+            tracked=tracked_box_rows(game,products['tracking'],{'boxScoreTraditional':box})
+            joined={r['nba_id']:r for r in tracked}
+            fields=('contested_shots','rebound_chances','defended_rim_attempts','touches','passes',
+                    'contested_makes','uncontested_makes')
+            for r in rows:
+                if r['nba_id'] in joined:
+                    r.update({k:joined[r['nba_id']][k] for k in fields})
+        except (ValueError,TypeError,KeyError) as exc:
+            meta['tracking_join']=dict(status='unavailable',error=str(exc)[:160])
+    if rows and 'hustle' in products:
+        try:
+            join_hustle(rows,products['hustle'],gid)
+        except (ValueError,TypeError,KeyError) as exc:
+            meta['hustle_join']=dict(status='unavailable',error=str(exc)[:160])
     return gid,meta,rows
 
 
@@ -169,7 +270,9 @@ def capture(days, directory):
     fields=('potential','rebound_chances','touches','passes','deflections','defensive_contested_twos','defended_rim_attempts')
     stats=Counter(f for r in rows for f in fields if r.get(f) is not None)
     report=dict(research_only=True,scheduled_final_games=len(scheduled),schedule_failures=failures,
-                joined_player_games=len(rows),availability={f:stats[f] for f in fields},
+                counting_player_games=len(rows),counting_games=sum(bool(r['counting_source']) for r in receipts.values()),
+                joined_player_games=sum(any(r.get(f) is not None for f in fields) for r in rows),
+                availability={f:stats[f] for f in fields},
                 attempt_receipts=receipts,passing_receipts=passing)
     (directory/'schedule.json').write_text(json.dumps(scheduled,indent=2)+'\n')
     (directory/'normalized.json').write_text(json.dumps(rows,allow_nan=False)+'\n')
