@@ -72,4 +72,40 @@ def render_nfl_context(audit, expected_date=None):
                     st.download_button('Download player market review',raw,
                         file_name=f"{audit['contest_id']}-player-market-review.json",mime='application/json')
 
+        export=st.file_uploader('Original NFL market event export JSON (decimal prices)',type=['json'],
+                                key='nfl_context_market_export')
+        export_observed=st.text_input('Original export observation time (ISO 8601 with timezone)',
+                                      key='nfl_market_export_observed').strip()
+        if export is not None:
+            if props is not None:
+                st.info('Use one player market input format at a time.')
+            elif not slate or not cutoff or not export_observed:
+                st.info('Set slate date, decision cutoff and original observation time.')
+            elif expected_date is not None and slate != expected_date:
+                st.error('Player market date does not match the reconciled contest.')
+            else:
+                try:
+                    from nfl_market_export import import_player_markets
+                    if export.size>1024*1024:
+                        raise ValueError('Use a market event export below 1 MiB.')
+                    original=json.loads(export.getvalue())
+                    result=import_player_markets(audit,original,slate_date=slate.isoformat(),
+                                                cutoff_utc=cutoff,observed_at=export_observed)
+                    raw=json.dumps(result,sort_keys=True,allow_nan=False).encode()
+                except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
+                    st.error(str(exc))
+                else:
+                    evidence['nfl_player_market_review.json']=raw
+                    evidence['nfl_original_market_export.json']=export.getvalue()
+                    st.caption('DAILY component minus market threshold is a discrepancy for review, not a probability or scoring adjustment.')
+                    st.write(result['coverage'])
+                    rows=[dict(player_id=r['player_id'],player=r['player'],**s)
+                          for r in result['players'] for s in r['summaries']]
+                    if rows:
+                        st.dataframe(pd.DataFrame(rows),hide_index=True)
+                    if result['import_skipped'] or result['rejected']:
+                        st.dataframe(pd.DataFrame(result['import_skipped']+result['rejected']),hide_index=True)
+                    st.download_button('Download imported player market review',raw,
+                        file_name=f"{audit['contest_id']}-imported-market-review.json",mime='application/json')
+
     return evidence

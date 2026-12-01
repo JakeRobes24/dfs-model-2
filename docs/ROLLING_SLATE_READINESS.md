@@ -1,5 +1,10 @@
 # Rolling slate readiness and development priorities
 
+## December 1 NFL original market exports and DAILY comparisons
+
+- Verified all ten workflows for c9f6842a2ef4e57e99811dab7ab34c8d38dc3d84. Accept original user-supplied NFL market event exports with explicit decimal odds and observation time, match unique contest names/games/positions, reject ambiguous events and conflicting same-book quotes, and preserve the original upload and review. Compare each qualifying threshold with the exact labeled DAILY offensive component; withhold discrepancies for identity or salary conflicts. Nine regression cases added. This is an import pathway, not automated acquisition or independently authenticated quote publication. No scoring or production changes.
+- Continue the full original NBA/NFL numerical research, provider coverage, predictive validation, market calibration, simulations, personal challenger, historical learning, and RC1 hosted acceptance roadmap.
+
 ## December 1 NFL player market coverage
 
 - Add reviewer-supplied exact-contest, timestamped player-statistical prop evidence to the existing NFL market and weather workspace. Support passing yards/completions/TDs, rushing yards/attempts and receiving yards/receptions. Reject incomplete, stale, wrong-game/position or conflicting book quotes; compare no-vig over probabilities only at identical thresholds/kickoff, distinguish possible pushes. Show all contest players and missing markets, preserve reviewed evidence in the existing game-environment checkpoint. Thirteen regression cases added. No implied mean, automatic source acquisition, scoring weight or market authentication claimed.

@@ -10,6 +10,9 @@ from nfl_projection_review import stamp
 from market_evidence import fair_over_probability
 
 ET=ZoneInfo('America/New_York')
+DAILY_FIELDS={'passing_yards':'passing_yards','passing_completions':'completions',
+              'passing_touchdowns':'passing_td','rushing_yards':'rushing_yards',
+              'rushing_attempts':'rushing_attempts','receiving_yards':'receiving_yards','receptions':'receptions'}
 # Explicit two-way statistical lines only; no anytime-TD or payout conversion.
 MARKETS={
     'passing_yards':(('QB',),0,700),
@@ -96,7 +99,13 @@ def review_player_markets(audit,packet,*,slate_date,cutoff_utc):
         summaries=[]
         for (key,line,kickoff),rows in sorted(buckets.items()):
             probabilities=[r['fair_over_conditional'] for r in rows]
+            components=p.get('offensive_components',{})
+            daily=components.get(DAILY_FIELDS[key]) if isinstance(components,dict) else None
+            if (set(p.get('issues',[])).intersection({'ambiguous_identity','position_layout_mismatch','daily_salary_mismatch'})
+                    or type(daily) not in (int,float) or not math.isfinite(daily) or not MARKETS[key][1]<=daily<=MARKETS[key][2]):
+                daily=None
             summaries.append(dict(market=key,line=line,kickoff=kickoff,books=len(rows),
+                daily_component=daily,daily_minus_line=daily-line if daily is not None else None,
                 median_fair_over_conditional=median(probabilities),
                 low_fair_over_conditional=min(probabilities),
                 high_fair_over_conditional=max(probabilities),push_possible=line.is_integer()))
