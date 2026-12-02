@@ -190,6 +190,25 @@ def test_nfl_staging_recovers_original_slate_and_mode_in_fresh_session(tmp_path,
     assert not fresh.exception and not fresh.error
     assert fresh.session_state['nfl_execution']==saved
     assert fresh.session_state['nfl_recovered_inputs'][0].data==contest
+    assert fresh.radio(key='nfl_contest_format').value == 'Single game'
+    assert fresh.text_input(key='nfl_contest_id_input').value == opts['contest_id']
+    # The visible controls must remain aligned after ordinary reruns.
+    fresh.run()
+    assert not fresh.exception
+    assert fresh.radio(key='nfl_contest_format').value == 'Single game'
+    assert fresh.text_input(key='nfl_contest_id_input').value == opts['contest_id']
+    # Conflicting edits cannot silently reinterpret a recovered pair.
+    fresh.radio(key='nfl_contest_format').set_value('Classic').run()
+    assert not fresh.exception
+    assert any('does not match the recovered files' in w.value for w in fresh.warning)
+    assert fresh.session_state['nfl_execution']==saved
+    fresh.radio(key='nfl_contest_format').set_value('Single game').run()
+    fresh.text_input(key='nfl_contest_id_input').set_value('999999').run()
+    assert not fresh.exception
+    assert any('does not match the recovered files' in w.value for w in fresh.warning)
+    assert fresh.session_state['nfl_execution']==saved
+    fresh.text_input(key='nfl_contest_id_input').set_value(opts['contest_id']).run()
+    assert not fresh.exception
     # The original pair must not be combined with a changed partial upload.
     fresh.file_uploader[1].upload('replacement.csv',daily+b'\n','text/csv').run()
     assert not fresh.exception
