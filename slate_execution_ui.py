@@ -45,7 +45,7 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def restore_controls(sport):
+def restore_controls(sport, *, on_continue=None):
     name = sport.lower()
     root = _root()
     with st.expander('Recover a saved slate'):
@@ -97,7 +97,8 @@ def restore_controls(sport):
                                    'earlier-candidates.zip','application/zip',key=f'{name}_fallback_download',
                                    on_click='ignore')
             st.dataframe(stage_report(saved), hide_index=True)
-            if st.button('Continue from verified original files', key=f'{name}_checkpoint_continue'):
+            if st.button('Continue from verified original files', key=f'{name}_checkpoint_continue',
+                         on_click=on_continue):
                 st.session_state.pop(f'{name}_resume', None)
                 settings = json.loads(files.get('nba_review_settings.json', b'{}')) if sport=='NBA' else {}
                 if sport=='NBA':
