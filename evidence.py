@@ -24,6 +24,26 @@ def unconditional_mask(frame):
     return good
 
 
+def retrieval_review(frame, publication, as_of):
+    """Validate supplied retrieval times without fabricating missing metadata.
+
+    Missing retrieval is a legacy coverage gap, not evidence of a successful
+    fetch. A supplied timestamp must be aware and between publication and cutoff.
+    """
+    reason = pd.Series('', index=frame.index, dtype=object)
+    if 'retrieved_at' not in frame:
+        return reason
+    raw = frame.retrieved_at.astype('string').fillna('').str.strip()
+    supplied = raw.ne('')
+    retrieved = publication_times(raw)
+    reason.loc[supplied & retrieved.isna()] = 'Invalid retrieval timestamp'
+    reason.loc[supplied & retrieved.notna() & publication.notna()
+               & retrieved.lt(publication)] = 'Retrieved before publication'
+    reason.loc[supplied & retrieved.notna()
+               & retrieved.gt(pd.Timestamp(as_of))] = 'Retrieved after as-of time'
+    return reason
+
+
 def source_family(source):
     """Canonicalize established provider names and their own URL domains."""
     from urllib.parse import urlsplit
