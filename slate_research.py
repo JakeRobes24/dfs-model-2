@@ -16,7 +16,7 @@ import pandas as pd
 import pdfplumber
 
 from model import consensus, norm
-from evidence import publication_times, unconditional_mask, validate_sources
+from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
 
@@ -1131,7 +1131,9 @@ def points_consensus(projections, evidence, as_of):
     frame['paired_minutes'] = pd.to_numeric(frame.get('paired_minutes', pd.Series(index=frame.index, dtype=float)), errors='coerce')
     frame['paired_minutes'] = frame.paired_minutes.where(frame.paired_minutes.gt(0) & frame.paired_minutes.le(60))
     age = (pd.Timestamp(as_of) - frame.time).dt.total_seconds() / 3600
-    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150) & unconditional_mask(frame)].copy()
+    retrieval_ok = retrieval_review(frame, frame.time, as_of).eq('')
+    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150)
+                      & unconditional_mask(frame) & retrieval_ok].copy()
     news = pd.DataFrame(evidence)
     if not news.empty:
         news['observed_at'] = publication_times(news.observed_at)
@@ -1193,8 +1195,12 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         row = dict(item)
         if pd.notna(row.get('minutes')) and 'published_at' in row:
             row['observed_at'] = row['published_at']
+        # Legacy notes without a basis retain their earlier contract; explicit
+        # conditional or unknown bases must survive to the numerical review.
+        row.setdefault('projection_basis', 'unconditional')
         notes.append(row)
-    evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {'retrieved_at', 'published_at'}))
+    evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {
+        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing'}))
     reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
     fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
     changes = official_changes(fresh)
@@ -1225,7 +1231,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         by_name = pool.set_index(names).loc[~names.duplicated(False).to_numpy(), 'fanduel_id']
         usable = (manual_minutes.valid_minutes & manual_minutes.key.isin(by_name.index)
                   & manual_minutes.source.astype('string').fillna('').str.strip().ne('')
-                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of))
+                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of)
+                  & retrieval_review(manual_minutes, manual_minutes.observed_at, as_of).eq(''))
         if not cutoff.empty:
             gate = manual_minutes.key.map(by_name).map(cutoff)
             usable &= gate.isna() | manual_minutes.observed_at.ge(gate)
