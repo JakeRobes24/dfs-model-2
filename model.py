@@ -108,8 +108,25 @@ def optimizer_pool_report(pool, *, exclude_uncertain=False):
 
 def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pairs=(), *,
              exclude_rosters=(), objective_column="adjusted_fd_points", fixed_slots=None, closed_players=(),
-             time_budget_seconds=None):
-    """Optimize full defensibly projected pool; preserve low-confidence labels, don't silently exclude."""
+             time_budget_seconds=None, required_players=(), excluded_players=(),
+             minimum_premium_count=0, premium_salary=9000):
+    """Optimize the defensibly projected pool; optional pre-tip challenger constraints never change scores."""
+    if (isinstance(required_players, str) or isinstance(excluded_players, str)):
+        raise ValueError('Challenger player constraints require collections of exact FanDuel IDs.')
+    required, forbidden = set(required_players), set(excluded_players)
+    if (isinstance(minimum_premium_count, (bool, np.bool_))
+            or not isinstance(minimum_premium_count, (int, np.integer))
+            or not 0 <= minimum_premium_count <= len(SLOTS)
+            or isinstance(premium_salary, (bool, np.bool_))
+            or not isinstance(premium_salary, (int, np.integer))
+            or not 0 < premium_salary <= 60000):
+        raise ValueError('Invalid challenger premium salary or count.')
+    if required & forbidden or not (required | forbidden) <= set(pool.fanduel_id):
+        raise ValueError('Challenger IDs must exist in the contest and cannot be both required and excluded.')
+    if len(required) > len(SLOTS):
+        raise ValueError('Too many required challenger players.')
+    if (required or forbidden or minimum_premium_count) and (fixed_slots or closed_players):
+        raise ValueError('Challenger constraints are pre-tip only; use the existing late-swap path.')
     if time_budget_seconds is not None and (isinstance(time_budget_seconds, bool)
             or not np.isfinite(time_budget_seconds) or time_budget_seconds <= 0):
         raise ValueError('Optimization time budget must be finite and positive')
@@ -118,6 +135,10 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     team_lookup = dict(zip(pool.fanduel_id, teams, strict=True)) if teams is not None else None
     eligibility_report = optimizer_pool_report(pool, exclude_uncertain=exclude_uncertain)
     a = pool.loc[eligibility_report.solver_decision.eq('selectable')].copy()
+    if not required <= set(a.fanduel_id):
+        raise ValueError('Required challenger players must pass ordinary solver eligibility.')
+    if forbidden:
+        a = a.loc[~a.fanduel_id.isin(forbidden)]
     fixed_slots = fixed_slots or {}
     pinned = pool.loc[pool.fanduel_id.isin(fixed_slots.values())]
     if len(pinned) != len(fixed_slots) or not pinned.fanduel_id.is_unique:
@@ -191,6 +212,21 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         A = vstack([A.tocsr(), lil_matrix(team_rows).tocsr()]).tolil()
         low = np.r_[low, np.zeros(len(team_rows))]
         high = np.r_[high, np.full(len(team_rows), MAX_PER_TEAM)]
+    challenger_rows = []
+    challenger_low = []
+    challenger_high = []
+    for pid in sorted(required):
+        challenger_rows.append((player_ids[player_index] == pid).astype(int))
+        challenger_low.append(1)
+        challenger_high.append(1)
+    if minimum_premium_count:
+        challenger_rows.append((salaries[player_index] >= premium_salary).astype(int))
+        challenger_low.append(minimum_premium_count)
+        challenger_high.append(len(SLOTS))
+    if challenger_rows:
+        A = vstack([A.tocsr(), lil_matrix(np.array(challenger_rows)).tocsr()]).tolil()
+        low = np.r_[low, challenger_low]
+        high = np.r_[high, challenger_high]
     excluded = [set(roster) for roster in exclude_rosters]
     sets=[];out=[]
     for t in range(number):
@@ -220,6 +256,10 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         assert len(selected)==9 and len({r.fanduel_id for _,r in selected})==9
         assert Counter(slot for slot, _ in selected) == Counter(SLOTS)
         assert sum(int(r.salary) for _,r in selected)<=60000
+        if (not required <= {r.fanduel_id for _, r in selected}
+                or forbidden & {r.fanduel_id for _, r in selected}
+                or sum(r.salary >= premium_salary for _, r in selected) < minimum_premium_count):
+            raise ValueError('Solver returned a roster violating challenger constraints.')
         if team_lookup is not None and not legal_team_counts(team_lookup[r.fanduel_id] for _,r in selected):
             raise ValueError('Solver returned invalid team composition')
         for slot,r in selected:out.append({'lineup':t+1,'slot':slot,'player':r.fanduel_name,'salary':int(r.salary),'adjusted_minutes':round(float(r.adjusted_minutes),2),'adjusted_fd_points':round(float(r.adjusted_fd_points),2),'confidence':r.confidence,'method':r.minutes_method,'injury_flag':r.injury_flag,'fanduel_id':r.fanduel_id,'solver_optimal':sol.status==0,'team_rules_verified':team_lookup is not None})
