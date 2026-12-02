@@ -1,20 +1,93 @@
 """Slate repair contracts spanning import, reviewed scoring and solver eligibility."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 import pandas as pd
 import pytest
 
 from evidence import validate_sources
-from model import optimizer_pool_report
-from nba_frozen_research import mark_conditional_pool
-from slate_research import DFF, PROPSIMS, score_slate
+from model import optimize, optimizer_pool_report
+from nba_frozen_research import mark_conditional_pool, restore_research
+from slate_research import DFF, PROPSIMS, RW_MINUTES, score_slate
+from test_nba_csv_pipeline_integration import synthetic_exports
 from test_provisional_minutes_order import inputs
 from test_everyday_slate import uploads
 from slate_import import reconcile_exports
 
 
 NOW = datetime(2026, 11, 24, 21, tzinfo=timezone.utc)
+
+
+def frozen_packet(pool, contest, daily, review_at, player):
+    publication = (review_at - timedelta(hours=1)).isoformat()
+    retrieval = (review_at - timedelta(minutes=30)).isoformat()
+    return dict(
+        contest_sha256=sha256(contest).hexdigest(), daily_sha256=sha256(daily).hexdigest(),
+        slate_date=review_at.date().isoformat(),
+        full_pool=pool.rename(columns={'fanduel_name': 'player'})[
+            ['fanduel_id', 'player', 'team', 'game', 'salary']].to_dict('records'),
+        history=[dict(fanduel_id=player.fanduel_id, day=(review_at.date() - timedelta(days=1)).isoformat(),
+                      team=player.team, played=True, minutes=30)],
+        providers=[dict(player=player.fanduel_name, team=player.team, game=player.game, source=source,
+                        points=45, published_at=publication, retrieved_at=retrieval,
+                        projection_basis='unconditional') for source in (DFF, PROPSIMS)],
+        official=[],
+    )
+
+
+def test_restored_frozen_research_changes_the_selected_roster_until_team_news():
+    contest, daily = synthetic_exports()
+    pool, _, _ = reconcile_exports(contest, daily)
+    target = pool.loc[pool.fanduel_id.eq('99999-1008')].iloc[0]
+    teammate = pool.loc[pool.fanduel_id.eq('99999-1012')].iloc[0]
+    packet = frozen_packet(pool, contest, daily, NOW, target)
+
+    def review():
+        return restore_research(json.dumps(packet).encode(), pool, contest, daily, NOW.date(), NOW)
+
+    history, notes, estimates, full_pool = review()
+    assert set(full_pool.fanduel_id) == set(pool.fanduel_id)
+    assert history.loc[history.player.eq(target.fanduel_name), 'recent_mpg'].item() == 30
+
+    baseline, _ = score_slate(pool, history, [], [], NOW)
+    reviewed, _ = score_slate(pool, history, notes, estimates, NOW)
+    player = reviewed.set_index('fanduel_id').loc[target.fanduel_id]
+    assert player.adjusted_fd_points == pytest.approx(43.2)
+    assert player.blend_status == '60/40 blend applied'
+    original = optimize(baseline, number=1)
+    blended = optimize(reviewed, number=1)
+    assert len(original) == len(blended) == 9
+    assert target.fanduel_id not in set(original.fanduel_id)
+    assert blended.loc[blended.fanduel_id.eq(target.fanduel_id), 'adjusted_fd_points'].item() == pytest.approx(43.2)
+
+    packet['official'].append(dict(
+        fanduel_id=teammate.fanduel_id, official=True, independent_group='nba', status='out',
+        observed_at=(NOW - timedelta(minutes=20)).isoformat(), retrieved_at=NOW.isoformat(),
+        source='https://ak-static.cms.nba.com/referee/injury/Injury-Report_fixture.pdf',
+    ))
+    history, notes, estimates, _ = review()
+    updated, _ = score_slate(pool, history, notes, estimates, NOW)
+    decisions = optimizer_pool_report(updated).set_index('fanduel_id')
+    assert decisions.loc[target.fanduel_id, 'adjusted_fd_points'] == pytest.approx(42)
+    assert decisions.loc[teammate.fanduel_id, 'solver_decision'] == 'ineligible'
+    assert set(optimize(updated, number=1).fanduel_id) == set(original.fanduel_id)
+
+
+def test_frozen_conditional_minutes_cannot_corroborate_unconditional_minutes():
+    contest, daily = synthetic_exports()
+    pool, _, _ = reconcile_exports(contest, daily)
+    target = pool.iloc[0]
+    packet = frozen_packet(pool, contest, daily, NOW, target)
+    packet['providers'][1].update(conditional_on_playing=True, paired_minutes=35)
+    history, notes, estimates, _ = restore_research(
+        json.dumps(packet).encode(), pool, contest, daily, NOW.date(), NOW)
+    assert not notes
+    assert [row['source'] for row in estimates] == [DFF]
+    rotowire = dict(fanduel_id=target.fanduel_id, source=RW_MINUTES, independent_group='rotowire',
+                    observed_at=NOW.isoformat(), official=False, status='', starter='', role='', minutes=35)
+    reviewed, _ = score_slate(pool, history, [rotowire, *notes], estimates, NOW)
+    assert reviewed.set_index('fanduel_id').loc[target.fanduel_id, 'adjusted_minutes'] == 30
 
 
 def test_timestamp_and_conditional_minutes_gate():

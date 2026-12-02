@@ -5,7 +5,7 @@ import json
 
 import pandas as pd
 
-from evidence import publication_times
+from evidence import publication_times, unconditional_mask
 from slate_import import game_code, matchup_key, team_code
 from model import norm
 from slate_research import DFF, PROPSIMS, historical_context, match_public
@@ -39,8 +39,10 @@ def restore_research(raw, pool, contest, daily, slate, as_of):
         logs = logs.loc[logs.played.eq(True)]
     history = historical_context(pool, logs, [], slate)
     points, notes = [], []
-    for row in match_public(pool, data['providers']):
-        if row['source'] not in (PROPSIMS, DFF) or row.get('projection_basis') != 'unconditional':
+    providers = [row for row in match_public(pool, data['providers'])
+                 if row['source'] in (PROPSIMS, DFF) and row.get('projection_basis') == 'unconditional']
+    for row, unconditional in zip(providers, unconditional_mask(pd.DataFrame(providers)), strict=True):
+        if not unconditional:
             continue
         stamps = publication_times(pd.Series([row['published_at'], row['retrieved_at']]))
         if stamps.isna().any() or not stamps[0] <= stamps[1] <= as_of:
