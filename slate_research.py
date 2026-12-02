@@ -548,12 +548,11 @@ def rotogrinders_research(slate, as_of):
             if not 0 <= minutes <= 48 or not all(0 <= value <= 150 for value in stats.values()):
                 continue
             common = dict(player=name.get_text(strip=True), team=team, game='@'.join(matchup),
-                          source=ROTOGRINDERS, observed_at=stamp.isoformat())
+                          source=ROTOGRINDERS, observed_at=stamp.isoformat(), fallback_basis_attested=False)
             notes.append(dict(common, independent_group='rotogrinders', official=False,
                               status='', starter='', role='', minutes=minutes))
             projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2),
-                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional',
-                                    fallback_basis_attested=False))
+                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional'))
     if not notes:
         raise ValueError('No verifiable public RotoGrinders estimates for upcoming games')
     return (notes, projections), f'{len(notes)} pre-tip estimates · updated {stamp:%I:%M %p ET}'

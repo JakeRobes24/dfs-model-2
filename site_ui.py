@@ -468,11 +468,16 @@ def render_slate(history_slot):
     if manual is None:
         return
     minutes, minutes_history, prelock, ceiling, exclude, overlap, reviewed_points = manual
-    matched_notes = match_public(pool, notes)
+    # The live boards may provide useful reference numbers without publishing
+    # whether they include availability. Keep those rows out of scoring.
+    matched_notes = match_public(pool, (row for row in notes if row.get('fallback_basis_attested') is not False))
     if prelock is not None:
         matched_notes += prelock.to_dict('records')
     historical = historical_context(pool, history, rotations, slate)
-    matched_points = match_public(pool, projections)
+    matched_points = match_public(pool, (row for row in projections if row.get('fallback_basis_attested') is not False))
+    reference_only = sum(row.get('fallback_basis_attested') is False for row in projections)
+    if reference_only:
+        st.caption(f'{reference_only} returned point estimates have an unverified forecast basis and are held for reference.')
     if reviewed_points is not None:
         if not reviewed_points.fanduel_id.isin(pool.fanduel_id).all():
             st.error('LineupExperts points must use player IDs from the loaded contest.')
