@@ -53,6 +53,20 @@ def test_retry_confirms_identical_packet_without_overwriting():
             submit_reviewed_slate('test-only', '.github/workflows/override.yml', raw)
 
 
+@pytest.mark.parametrize('gateway_error', [True, False])
+def test_uncertain_write_checks_exact_remote_packet_without_second_put(gateway_error):
+    path, raw = make_submission(reviewed_pool(), SLATE)
+    response = BytesIO(b'{"incomplete":')
+    response.status = 201
+    write = HTTPError('https://example.org', 502, 'gateway', {}, None) if gateway_error else response
+    with patch('history_intake.build_opener') as opener:
+        call = opener.return_value.open
+        call.side_effect = [write, BytesIO(raw)]
+        assert submit_reviewed_slate('test-only', path, raw) is None
+        assert [args.args[0].get_method() for args in call.call_args_list] == ['PUT', 'GET']
+        assert call.call_args.args[0].full_url.endswith('?ref=main')
+
+
 def test_only_verified_owner_can_submit_the_current_pool():
     import streamlit as st
     from streamlit.testing.v1 import AppTest
@@ -220,6 +234,10 @@ def test_prepare_packet_does_not_submit_and_save_reuses_exact_bytes():
         app.button(key='history_intake_save').click().run()
         assert not app.exception
         send.assert_called_once_with('test-only',path,raw)
+        app.run()
+        assert 'abcdef0' in app.success[0].value
+        assert app.session_state['history_prepared_packet'] == (path, raw)
+        send.assert_called_once_with('test-only', path, raw)
 
 
 @pytest.mark.parametrize('readback_matches', [True, False])

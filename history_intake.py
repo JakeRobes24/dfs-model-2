@@ -96,16 +96,19 @@ def submit_reviewed_slate(token, path, raw):
     commit = None
     try:
         with opener.open(Request(url, payload, headers, method='PUT'), timeout=15) as response:
-            result = json.load(response)
-            commit = result.get('commit', {}).get('sha')
-            if response.status != 201 or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
-                raise OSError('GitHub did not confirm a new submission.')
-            # A 201 acknowledges creation. Verify the packet at that exact revision.
+            if response.status == 201:
+                result = json.load(response)
+                metadata = result.get('commit') if isinstance(result, dict) else None
+                sha = metadata.get('sha') if isinstance(metadata, dict) else None
+                if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha):
+                    commit = sha
     except HTTPError as error:
-        if error.code not in (409, 422):
+        if error.code not in (409, 422) and not 500 <= error.code < 600:
             raise OSError('The private archive rejected the submission.') from error
-    except (URLError, TimeoutError):
+    except (URLError, TimeoutError, ValueError):
         pass
+    # A gateway failure or unreadable response can follow a successful write.
+    # Check the content-addressed path once before reporting an uncertain save.
     read_headers = dict(headers, Accept='application/vnd.github.raw+json')
     try:
         with opener.open(Request(url + '?ref=' + (commit or 'main'), headers=read_headers), timeout=15) as response:

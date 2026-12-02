@@ -129,18 +129,13 @@ def render_slate_archive(pool, *, slate_date=None, generated_lineups=None, repla
                 # session reset; session_state alone does not.
                 st.session_state['history_prepared_packet'] = (path, raw)
                 if save:
-                    commit = submit_reviewed_slate(token, path, raw)
+                    with st.spinner('Submitting and verifying the exact archive packet…'):
+                        commit = submit_reviewed_slate(token, path, raw)
                     st.session_state['history_packet_receipt'] = (path, commit)
                 else:
                     st.success('Packet prepared locally. Download it before submitting. Nothing uploaded.')
             except (ValueError, OSError) as error:
                 st.error(str(error))
-            else:
-                if save:
-                    if commit:
-                        st.success(f'Exact slate packet verified in the archive ({commit}). Backup publication is separate.')
-                    else:
-                        st.info('These exact slate inputs are already in the private archive queue.')
         prepared = st.session_state.get('history_prepared_packet')
         if prepared is not None:
             path, raw = prepared
@@ -150,7 +145,8 @@ def render_slate_archive(pool, *, slate_date=None, generated_lineups=None, repla
                                key='history_packet_download',on_click='ignore')
             receipt=st.session_state.get('history_packet_receipt')
             if receipt is not None and receipt[0]==path:
-                st.caption('Archive packet verified by readback. Backup publication is separate.')
+                revision = f' ({receipt[1]})' if receipt[1] else ''
+                st.success(f'Exact slate packet verified in the archive{revision}. Backup publication is separate.')
 
 
 def render_archive_receipt_check():
