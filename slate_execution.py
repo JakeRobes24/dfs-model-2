@@ -195,6 +195,15 @@ def same_execution_inputs(left, right):
                         for name in ('contest.csv', 'daily.csv', 'execution_policy.json')))
 
 
+def has_proven_candidates(execution):
+    manifest, files = execution
+    if not {'nba_candidates.csv', 'nfl_alternatives.json'}.intersection(files):
+        return False
+    settings = json.loads(files.get('nba_solver_settings.json', b'{}'))
+    return (manifest['stages'].get('optimization', {}).get('status') == 'passed'
+            or isinstance(settings, dict) and settings.get('solver_proven') is True)
+
+
 def _connect(directory):
     root = Path(directory).expanduser().resolve(strict=True)
     path = root / 'active-slates.sqlite'
@@ -226,12 +235,7 @@ def save_execution(directory, execution, *, expected_revision):
                 raise ValueError('Stored candidate checkpoint fingerprint mismatch.')
             if not same_execution_inputs(execution, unpack(prior[1])):
                 db.execute('DELETE FROM candidate_checkpoints WHERE scope=?', (scope,))
-        files = execution[1]
-        optimization = execution[0]['stages'].get('optimization', {})
-        proven = optimization.get('status') == 'passed'
-        if 'nba_solver_settings.json' in files:
-            proven = proven or json.loads(files['nba_solver_settings.json']).get('solver_proven') is True
-        if proven and {'nba_candidates.csv','nfl_alternatives.json'}.intersection(files):
+        if has_proven_candidates(execution):
             db.execute('INSERT OR REPLACE INTO candidate_checkpoints VALUES (?, ?, ?)', (scope,revision,raw))
     return revision
 

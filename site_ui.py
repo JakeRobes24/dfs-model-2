@@ -342,7 +342,7 @@ def render_slate(history_slot):
         for key in ('slate_retained_uploads','slate_results',
                     'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
                     'nba_resume_record','nba_revision','nba_save_receipt',
-                    'nba_recovered_candidate_execution','nba_archived_candidate_reference',
+                    'nba_recovered_candidate_execution','nba_archived_candidate_reference','nba_original_checkpoint',
                     'nba_fallback','nba_saved_research'):
             st.session_state.pop(key, None)
     uploads = st.container()

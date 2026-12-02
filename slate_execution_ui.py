@@ -13,6 +13,7 @@ import streamlit as st
 
 from slate_execution import (CONFIG_BYTES, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
                              new_execution, pack, record, same_execution_inputs, save_execution, stage_report, unpack)
+from slate_execution_github import BRANCH, GitHubSlateStore
 from slate_upload_session import SlateUpload
 
 
@@ -22,6 +23,27 @@ def _root():
     owner = os.environ.get('DFS_HISTORY_OWNER_EMAIL', '').strip()
     root = os.environ.get('DFS_ACTIVE_SLATE_DIR', '').strip()
     return root if owner and root and owner_can_view_history(owner, st.user) else None
+
+
+def _storage():
+    root = _root()
+    if root or os.environ.get('DFS_ACTIVE_SLATE_GITHUB') != '1':
+        return root
+    from history_panel import owner_can_view_history
+
+    owner = os.environ.get('DFS_HISTORY_OWNER_EMAIL', '').strip()
+    token = (os.environ.get('DFS_ACTIVE_SLATE_TOKEN', '').strip()
+             or os.environ.get('DFS_HISTORY_INTAKE_TOKEN', '').strip())
+    if owner and token and owner_can_view_history(owner, st.user):
+        return GitHubSlateStore(token)
+    return None
+
+
+def _save_change(sport):
+    if _root() is not None:
+        persist(sport)
+    else:
+        st.session_state[f'{sport.lower()}_active_pending'] = True
 
 
 @lru_cache(maxsize=1)
@@ -47,29 +69,48 @@ def _now():
 
 def restore_controls(sport, *, on_continue=None):
     name = sport.lower()
-    root = _root()
+    storage = _storage()
+    remote = isinstance(storage, GitHubSlateStore)
     with st.expander('Recover a saved slate'):
         uploaded = st.file_uploader('Verified slate checkpoint ZIP', type=['zip'], key=f'{name}_checkpoint_upload')
+        scopes = []
         try:
-            scopes = checkpoint_scopes(root, sport) if root else []
+            if remote:
+                cache_key = f'{name}_remote_scopes'
+                saved_scopes = st.session_state.get(cache_key)
+                refresh = st.button('List private saved slates', key=f'{name}_checkpoint_list')
+                if saved_scopes is None or refresh:
+                    st.session_state[cache_key] = []
+                    st.session_state[cache_key] = storage.scopes(sport)
+                scopes = st.session_state[cache_key]
+            elif storage:
+                scopes = checkpoint_scopes(storage, sport)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            st.warning(f'Saved slate listing unavailable. {exc}')
+        try:
             key = st.selectbox('Saved active slate', scopes, index=None, key=f'{name}_checkpoint_scope') if scopes else None
             if st.button('Recover slate', key=f'{name}_checkpoint_recover', disabled=not (uploaded or key)):
                 if uploaded is not None:
-                    execution = unpack(uploaded.getvalue())
+                    packet = uploaded.getvalue()
+                    execution = unpack(packet)
                     revision = None
                     prior = None
                 else:
-                    recovered = load_execution(root, key)
+                    packet = None
+                    if remote:
+                        recovered, prior = storage.recover(key)
+                    else:
+                        recovered = load_execution(storage, key)
+                        prior = load_execution(storage, key, candidate_fallback=True)
                     if recovered is None:
                         raise ValueError('Saved slate no longer exists.')
                     revision, execution = recovered
-                    prior = load_execution(root, key, candidate_fallback=True)
                 if execution[0]['sport'] != sport:
                     raise ValueError('This checkpoint belongs to a different sport.')
                 fallback = (prior[1] if prior and prior[0] != revision
                             and same_execution_inputs(prior[1], execution) else None)
                 st.session_state[f'{name}_resume'] = execution
-                st.session_state[f'{name}_resume_record'] = (revision, fallback)
+                st.session_state[f'{name}_resume_record'] = (revision, fallback, packet)
         except (ValueError, OSError, sqlite3.Error) as exc:
             st.warning(f'Slate recovery unavailable. {exc}')
         saved = st.session_state.get(f'{name}_resume')
@@ -82,7 +123,7 @@ def restore_controls(sport, *, on_continue=None):
                 if field in files:
                     st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,
                                        key=f'{name}_restore_{field}', on_click='ignore')
-            revision, fallback = st.session_state.get(f'{name}_resume_record', (None, None))
+            revision, fallback, packet = st.session_state.get(f'{name}_resume_record', (None, None, None))
             if same_execution_inputs(fallback, saved):
                 st.download_button('Download the earlier candidate checkpoint for review', pack(fallback),
                                    'earlier-candidates.zip','application/zip',key=f'{name}_fallback_download',
@@ -105,9 +146,12 @@ def restore_controls(sport, *, on_continue=None):
                 st.session_state.pop(f'{name}_resume_record', None)
                 st.session_state.pop(f'{name}_revision', None)
                 st.session_state.pop(f'{name}_save_receipt', None)
+                st.session_state.pop(f'{name}_active_pending', None)
                 st.session_state.pop(f'{name}_fallback', None)
                 st.session_state.pop(f'{name}_recovered_candidate_execution', None)
                 st.session_state[f'{name}_execution'] = saved
+                st.session_state[f'{name}_original_checkpoint'] = (
+                    checkpoint_key(saved), files['contest.csv'], files['daily.csv'], packet or pack(saved))
                 if fallback is not None:
                     st.session_state[f'{name}_fallback'] = fallback
                 if revision is not None:
@@ -145,8 +189,12 @@ def start(sport, slate, contest_id, pair):
         current = new_execution(sport, slate, contest_id, pair[0].data, pair[1].data,
                                 names=[p.name for p in pair], observed_at=_now(), model_version=model_version)
         st.session_state[key] = current
-        persist(sport)
+        _save_change(sport)
     name = sport.lower()
+    archived_key = f'{name}_original_checkpoint'
+    archived = st.session_state.get(archived_key)
+    if archived is not None and archived[:3] != (checkpoint_key(current), pair[0].data, pair[1].data):
+        st.session_state.pop(archived_key, None)
     for field in ('fallback', 'recovered_candidate_execution'):
         state_key = f'{name}_{field}'
         if not same_execution_inputs(st.session_state.get(state_key), current):
@@ -162,17 +210,17 @@ def save_stage(sport, stage, status, evidence, detail, *, retain=()):
     current = record(prior, stage, status, observed_at=_now(), evidence=evidence, detail=detail)
     if current is not prior:
         st.session_state[key] = current
-        persist(sport)
+        _save_change(sport)
     return current
 
 
 def persist(sport):
     name = sport.lower()
     receipt_key = f'{name}_save_receipt'
-    root = _root()
+    storage = _storage()
     execution = st.session_state[f'{name}_execution']
     scope = checkpoint_key(execution)
-    if root is None:
+    if storage is None:
         st.session_state.pop(receipt_key, None)
         return
     known = st.session_state.get(f'{name}_revision')
@@ -181,15 +229,21 @@ def persist(sport):
     receipt = {'scope':scope,'status':'unverified','checked_at':_now()}
     st.session_state[receipt_key] = receipt
     try:
-        revision = save_execution(root, execution, expected_revision=known[1] if known and known[0]==scope else None)
+        expected = known[1] if known and known[0] == scope else None
+        remote = isinstance(storage, GitHubSlateStore)
+        revision = (storage.save(execution, expected_revision=expected) if remote
+                    else save_execution(storage, execution, expected_revision=expected))
         st.session_state[f'{name}_revision'] = (scope, revision)
-        recovered = load_execution(root, scope)
-        if recovered is None or recovered[0] != revision or recovered[1] != execution:
+        if not remote and load_execution(storage, scope) != (revision, execution):
             raise ValueError('The saved revision could not be confirmed by readback.')
     except (ValueError, OSError, sqlite3.Error) as exc:
         st.session_state[receipt_key] = {**receipt,'status':'unverified','reason':str(exc)}
         st.warning(f'Active slate save unavailable or unverified. {exc} Download the checkpoint below.')
     else:
+        st.session_state.pop(f'{name}_active_pending', None)
+        if remote and f'{name}_remote_scopes' in st.session_state:
+            saved_scopes = st.session_state[f'{name}_remote_scopes']
+            st.session_state[f'{name}_remote_scopes'] = sorted({scope, *saved_scopes}, reverse=True)
         st.session_state[receipt_key] = {**receipt,'revision':revision,'status':'verified','checked_at':_now()}
 
 
@@ -198,10 +252,21 @@ def show_checkpoint(sport):
     execution = st.session_state.get(f'{name}_execution')
     if execution is None:
         return
+    storage = _storage()
+    scope = checkpoint_key(execution)
+    prior = st.session_state.get(f'{name}_save_receipt', {})
+    if (isinstance(storage, GitHubSlateStore) and st.session_state.get(f'{name}_active_pending')
+            and (prior.get('scope'), prior.get('status')) != (scope, 'unverified')):
+        # Publish once after assembling the reviewed checkpoint, even when many stages changed.
+        persist(sport)
     with st.expander('Execution status and recoverable checkpoint'):
-        if _root() is None:
+        if storage is None:
             st.info('Owner active-slate storage is not available in this session. Download a checkpoint ZIP to preserve this work.')
         else:
+            if isinstance(storage, GitHubSlateStore):
+                st.caption(f'Private active-slate storage · {BRANCH}')
+            else:
+                st.caption('Local checkpoint storage. Recovery after a restart depends on the host volume.')
             receipt = st.session_state.get(f'{name}_save_receipt', {})
             known = st.session_state.get(f'{name}_revision')
             if (receipt.get('status')=='verified' and receipt.get('scope')==checkpoint_key(execution)
@@ -217,6 +282,11 @@ def show_checkpoint(sport):
         blockers = entry_blockers(execution)
         st.caption(f'{len(blockers)} entry checks still need evidence.' if blockers else 'All required stages have saved evidence.')
         st.dataframe(stage_report(execution), hide_index=True)
+        archived = st.session_state.get(f'{name}_original_checkpoint')
+        if archived is not None:
+            st.download_button('Download original recovered checkpoint', archived[3],
+                               scope.replace('/', '-') + '-original.zip', 'application/zip',
+                               key=f'{name}_original_checkpoint_download', on_click='ignore')
         try:
             packet = pack(execution)
         except ValueError as exc:
