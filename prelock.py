@@ -84,7 +84,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 labels.append(f'{column}: {distinct[0]}')
             else:
                 labels.append(f'Conflicting official {column}')
-                if column == 'status' and any(value in OFFICIAL_OUT for value in distinct):
+                if column == 'status':
                     result.at[idx, 'eligible'] = False
 
         roles = entries.loc[entries.role.ne(''), 'role'].unique()

@@ -67,3 +67,14 @@ def test_salary_disposition_flows_to_solver(raw,state,held):
     assert p.daily_salary_state.iloc[0] == state
     scored, _ = score_slate(p, pd.DataFrame(columns=["player"]), [], [], NOW)
     assert (optimizer_pool_report(scored).solver_decision.iloc[0] == 'daily_salary_review') == held
+
+
+def test_simultaneous_official_conflict_keeps_status_unresolved_and_holds_solver():
+    pool, history, note = inputs()
+    pool = pool.assign(roster_eligibility='PG/UTIL')
+    reports = [dict(note(source, 'nba', None), official=True, status=status)
+               for source, status in [('official report', 'available'), ('team', 'doubtful')]]
+    scored, _ = score_slate(pool, history, reports, [], NOW)
+    assert scored.prelock_status.iloc[0] == ''
+    assert 'Conflicting official status' in scored.prelock_change.iloc[0]
+    assert optimizer_pool_report(scored).solver_decision.iloc[0] == 'ineligible'

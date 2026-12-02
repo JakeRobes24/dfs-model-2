@@ -415,6 +415,11 @@ def render_slate(history_slot):
         if not reviewed_points.fanduel_id.isin(pool.fanduel_id).all():
             st.error('LineupExperts points must use player IDs from the loaded contest.')
             return
+        reviewed_points = reviewed_points.copy()
+        if 'published_at' not in reviewed_points:
+            reviewed_points['published_at'] = reviewed_points.observed_at
+        if 'projection_basis' not in reviewed_points:
+            reviewed_points['projection_basis'] = 'unconditional'
         matched_points += reviewed_points.assign(source=LINEUPEXPERTS_TODAY).to_dict('records')
     # Re-run freshness and identity checks on every restored research file.
     from nba_frozen_research import restore_research, combine_history, mark_conditional_pool
@@ -428,6 +433,7 @@ def render_slate(history_slot):
     if frozen_bytes is None and remembered and remembered[0] == binding:
         frozen_bytes = remembered[1]
     frozen_review = None
+    saved_points, saved_notes = [], []
     if frozen_bytes is not None:
         try:
             saved_history, saved_notes, saved_points, frozen_review = restore_research(
@@ -503,6 +509,11 @@ def render_slate(history_slot):
     with st.expander('Exact contest coverage by research provider'):
         from slate_research import public_coverage
         coverage_table = public_coverage(scored, notes, projections)
+        if frozen_review is not None:
+            coverage_table['Capture'] = 'Live research'
+            restored_coverage = public_coverage(scored, [row for row in saved_notes if row.get('player')], saved_points)
+            coverage_table = pd.concat([coverage_table, restored_coverage.assign(Capture='Recovered research')],
+                                       ignore_index=True)
         from coverage_queue import coverage_queue, coverage_summary
         player_coverage = coverage_queue(scored)
         coverage_totals = coverage_summary(player_coverage)

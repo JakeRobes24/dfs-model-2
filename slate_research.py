@@ -359,7 +359,8 @@ def dff_projections(slate, as_of):
         if not (name and team and opponent and re.fullmatch(r'\d+(?:\.\d+)?', points)):
             continue
         rows.append(dict(player=name, team=team, game=f'{team}@{opponent}', points=float(points),
-                         source=DFF, observed_at=stamp.isoformat()))
+                         source=DFF, observed_at=stamp.isoformat(), published_at=stamp.isoformat(),
+                         projection_basis='unconditional'))
     if not rows:
         raise ValueError('Public projection table unavailable')
     return rows, f'{len(rows)} public projections · updated {stamp:%I:%M %p ET}'
@@ -454,7 +455,8 @@ def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
             continue
         common = dict(player=name.get_text(strip=True), team=team, game=f'{team}@{opponent}',
                       source=PROPSIMS, observed_at=stamp.isoformat())
-        projections.append(dict(common, points=points, paired_minutes=minutes,
+        projections.append(dict(common, points=points, paired_minutes=minutes, published_at=stamp.isoformat(),
+                                projection_basis='unconditional',
                                 **propsims_distribution(row, points)))
         notes.append(dict(common, independent_group='propsims', official=False, status='',
                           starter='', role='', minutes=minutes))
@@ -518,7 +520,8 @@ def rotogrinders_research(slate, as_of):
                           source=ROTOGRINDERS, observed_at=stamp.isoformat())
             notes.append(dict(common, independent_group='rotogrinders', official=False,
                               status='', starter='', role='', minutes=minutes))
-            projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2), paired_minutes=minutes))
+            projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2),
+                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional'))
     if not notes:
         raise ValueError('No verifiable public RotoGrinders estimates for upcoming games')
     return (notes, projections), f'{len(notes)} pre-tip estimates · updated {stamp:%I:%M %p ET}'
