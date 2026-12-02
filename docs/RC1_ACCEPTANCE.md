@@ -1,6 +1,6 @@
 # DFS Model 2.0 RC1 acceptance
 
-Updated December 1, 2026. [Original requirements](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-11-30-rc1-and-rolling-roadmap.md) · [Authoritative rolling roadmap](ROLLING_SLATE_READINESS.md) · [Draft development PR](https://github.com/JakeRobes24/dfs-model-2/pull/12)
+Updated December 2, 2026. [Original requirements](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/project-control/2026-11-30-rc1-and-rolling-roadmap.md) · [Authoritative rolling roadmap](ROLLING_SLATE_READINESS.md) · [Draft development PR](https://github.com/JakeRobes24/dfs-model-2/pull/12)
 
 Model 1.0 is the original process. Model 2.0 Dev holds tested and experimental development. Model 2.0 RC1 is the first tested operational bundle accepted together. Model 2.0 Prod is the approved and verified deployed release. PR #7 was merged at 2d86b31 on November 25. A merge or a passing regression alone establishes neither hosted behavior nor formal RC1 acceptance. The acceptance package remains open.
 
@@ -26,3 +26,13 @@ The draft now verifies an NBA session recovery after tip with a preserved earlie
 
 
 December 1 adds explicit owner-gated active-slate write/readback receipts and a conflict-safe retry control, shared by NBA and NFL. A successful local readback proves only that the configured active storage returned the exact saved revision; it is not a durable hosted backup guarantee. Missing owner access or failed verification requires a checkpoint ZIP, and concurrent revisions are not overwritten. Full hosted owner acceptance remains open.
+
+## December 2 operational acceptance recheck
+
+| Original workstream | Verified evidence | Release acceptance still open |
+| --- | --- | --- |
+| Persistent database | Owner verified hosted sign-in, private snapshot and an existing immutable archive packet. Hosted contest 137472 recovered 36 checksum-verified artifacts and the exact candidate CSV via ZIP. Local isolated archive tests verified exact write/readback, duplicate-free retry, backup publication and fresh-checkout restore, including a gateway failure after commit. The private active-slate branch exists and the app has an owner-gated backend with compare-and-swap, exact readback and original ZIP recovery. | Enable the backend on the preview and recover after restart. Complete one real reviewed archive submission and verify its published backup. Issue #9 still requires production logs from the failed save. |
+| Automatic pre-lock validation | Local mobile exercised official scratch intake, stale source invalidation, lock-aware late swap, exact entered lineup import and legal ordered replacements. Hosted NBA 137472 reconciled all 208 IDs and generated four legal candidates. | Retain timely final official injury and starter evidence, affected-player reoptimization, FanDuel entry or swap confirmation, and actual entered roster on a fresh hosted slate. Complete the equivalent exact NFL flows. |
+| Genuine GPP simulation and ownership | Existing candidate, portfolio, simulation and ownership regression coverage remains in the gate. | Freeze and grade real-slate draws with timed ownership and leverage evidence. Prior calibration and missing field coverage still limit interpretation. |
+| Full-pool and whole-lineup alternatives | The hosted NBA optimizer produced four legal rosters. Local mobile downloads and fresh recovery preserve original scores and legal alternatives. Existing same-constraint whole-lineup and personal challenger tests cover NBA and NFL staging. | Verify full-pool whole-lineup alternatives in the hosted slate cycle, including NFL classic and single game. Keep later-game tie-break and concentration reasoning tied to evidence. |
+| Automatic post-slate learning | Existing post-slate grading, explicit DNP and unknown handling, top-finisher review and recurring error diagnostics remain in scope. The November 30 outcome import and prospective dual-baseline grader have verified local evidence. | Retain actual personal and model entries separately, then run a fresh hosted final result import, top-10 comparison and recurring error review from the same saved slate. |
