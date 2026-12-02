@@ -29,7 +29,7 @@ SOURCES = (
     ('KeelStats','Reference','Not established','Public dated Tonight minutes and historical L10/starts/usage; returning players omitted from redistribution; reference only'),
     ('FantasyProjections','Identity unresolved','Identity unresolved','Confirm exact provider before numerical use'),
     ('The Fantasy Footballers','Not applicable','Manual required','Weekly roles, matchup, injury and DFS research'),
-    ('Fantasy Points','Not established','Manual research','Weekly projections, usage and efficiency'),
+    ('Fantasy Points','Not established','Manual research','Weekly projections, XFP, routes, first-read share, teammate splits and efficiency. Data Suite requires sign-in; use free public newsletter/articles as one source family, research only; no automatic scoring vote'),
     ('4for4','Not applicable','Public weekly reference','Dated FanDuel points and components, including defense points allowed, sacks and turnovers. Verify matchup and cutoff. Full board requires authorized subscription access'),
     ('FantasySharks','Not applicable','Manual research','Weekly platform-specific projections'),
     ('Upper Hand Fantasy','Not applicable','Manual required','Workload, role and matchup analysis'),
@@ -71,6 +71,7 @@ SOURCES = (
 # Verified public access paths; links are not evidence of current coverage.
 # Recovered historical reference paths are not proof of present-day availability.
 HISTORICAL_RESEARCH_LINKS = {
+    'Fantasy Points': 'https://fantasypointsdata.com/',
     'Dunks & Threes': 'https://dunksandthrees.com/epm',
     'Basketball-Reference BPM': 'https://www.basketball-reference.com/about/bpm2.html',
     'NFL Next Gen Stats': 'https://nflreadr.nflverse.com/reference/load_nextgen_stats.html',
@@ -85,6 +86,7 @@ HISTORICAL_RESEARCH_LINKS = {
     'KeelStats': 'https://keelstats.com/nba/usage',
 }
 RESEARCH_LINKS = {
+    'Fantasy Points': 'https://newsletter.fantasypoints.com/',
     'Huffalytics': 'https://huffalytics.com/nfl/w/12/',
     'TipoffLab': 'https://dfs.tipofflab.com/nba-dfs-projections/2026-11-27',
     'Statz': 'https://statz.ai/nba/projections/players',
