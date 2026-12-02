@@ -128,6 +128,14 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     assert original[1]['nba_candidates.csv'] == before_breadth
     breadth_files = ('nba_breadth_candidates.csv','nba_breadth_audit.csv','nba_breadth_receipt.json')
     assert set(breadth_files) <= original[1].keys()
+    from nba_scoring_inputs import ARTIFACT, replay_scoring_inputs
+    assert ARTIFACT in original[1]
+    replay, _ = replay_scoring_inputs(original[1][ARTIFACT],contest,daily,date(2026,11,29))
+    import pandas as pd
+    from io import BytesIO
+    reviewed = pd.read_csv(BytesIO(original[1]['nba_reviewed_scores.csv']))
+    assert replay.fanduel_id.tolist() == reviewed.fanduel_id.tolist()
+    assert replay.adjusted_fd_points.tolist() == pytest.approx(reviewed.adjusted_fd_points.tolist())
     breadth_receipt = json.loads(original[1]['nba_breadth_receipt.json'])
     assert breadth_receipt['historical_replay'] is True
     assert breadth_receipt['objective'] == 'adjusted_fd_points'
@@ -142,7 +150,7 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     restored = fresh.session_state['nba_resume']
     assert restored[1]['contest.csv']==contest and restored[1]['daily.csv']==daily
     assert restored[1]['nba_candidates.csv']==original[1]['nba_candidates.csv']
-    assert all(restored[1][name] == original[1][name] for name in breadth_files)
+    assert all(restored[1][name] == original[1][name] for name in (*breadth_files, ARTIFACT))
     assert restored[1]['nba_solver_settings.json']==original[1]['nba_solver_settings.json']
     assert restored[1]['nba_daily_player_review.csv']==original[1]['nba_daily_player_review.csv']
     # Restart uses the saved pair even though neither new widget received input bytes.
