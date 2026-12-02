@@ -49,3 +49,13 @@ def test_reject_held_nominations(pool):
     pool.loc[pool.fanduel_id.eq('99999-1000'), 'eligible'] = False
     with pytest.raises(ValueError, match='ordinary solver eligibility'):
         compare_candidate_structures(pool, nominated_ids=['99999-1000'])
+
+def test_review_budget_protects_late_news_window():
+    from nba_candidate_breadth_ui import review_budget
+    now = pd.Timestamp('2026-12-02T23:00:00Z')
+    assert review_budget(now, None) == 0
+    assert review_budget(now, '2026-12-02T23:14:00Z') == 0
+    assert review_budget(now, '2026-12-02T23:15:15Z') == 10
+    assert review_budget(now, '2026-12-02T23:30:00Z') == 30
+    assert review_budget(now, '2026-12-02T23:30:00') == 0
+    assert review_budget(now, None, historical_replay=True) == 30
