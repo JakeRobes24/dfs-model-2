@@ -50,6 +50,8 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
     monkeypatch.setattr('site_ui.datetime', Clock)
     monkeypatch.setattr('slate_execution_ui._model_revision', lambda: 'a' * 40)
     monkeypatch.setattr('site_ui.public_rotations', lambda day, games: ([], 'No fixture history'))
+    # The complete same-day schedule opens the optional longer window automatically.
+    monkeypatch.setattr('site_ui.extended_rotations', lambda day, games: ([], 'No extended fixture history'))
     monkeypatch.setattr('slate_research.get_reference_research', lambda *args: ({}, {}))
     contest, _ = synthetic_exports()
     pool, _, _ = reconcile_exports(contest, b'')
