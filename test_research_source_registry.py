@@ -522,3 +522,18 @@ def test_ngs_registry_is_historical_not_a_second_projection_vote():
     assert row['Highest established use'] == 'Manual or historical research'
     assert 'NFL Next Gen Stats' in set(research_checklist('NFL').Source)
     assert 'NFL Next Gen Stats' not in set(research_checklist('NBA').Source)
+
+def test_fantasy_points_free_research_remains_one_advisory_family():
+    from research_source_registry import source_inventory
+    nfl = research_checklist('NFL').set_index('Source')
+    row = nfl.loc['Fantasy Points']
+    assert row['Integration'] == 'Manual research'
+    assert row['Verified access link'] == 'https://newsletter.fantasypoints.com/'
+    assert row['Historical reference link'] == 'https://fantasypointsdata.com/'
+    assert 'sign-in' in row['Research purpose']
+    assert 'one source family' in row['Research purpose']
+    inventory = source_inventory()
+    family = inventory[inventory.Source.str.startswith('Fantasy Points')]
+    assert len(family) == 1
+    assert family.iloc[0]['Highest established use'] == 'Manual or historical research'
+    assert not family.iloc[0]['NFL automatic point consensus']
