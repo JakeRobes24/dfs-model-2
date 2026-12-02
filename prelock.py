@@ -1,5 +1,5 @@
 """Apply dated, reviewed pre-lock evidence without replacing the contest pool."""
-from evidence import publication_times, source_family
+from evidence import publication_times, source_family, unconditional_mask, retrieval_review
 
 import numpy as np
 import pandas as pd
@@ -54,6 +54,13 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
         ['Unknown contest ID', 'Missing source', 'Missing/invalid timestamp', 'After as-of time', 'Stale'],
         default='Reviewed',
     )
+    # A conditional numeric estimate cannot corroborate ordinary minutes.
+    # Keep legacy notes without a declared basis under their existing contract.
+    conditional = notes.minutes.notna() & ~unconditional_mask(notes)
+    notes.loc[notes.review.eq('Reviewed') & conditional, 'review'] = 'Conditional minutes estimate'
+    retrieval = retrieval_review(notes, notes.observed_at, cutoff)
+    rejected = notes.review.eq('Reviewed') & retrieval.ne('')
+    notes.loc[rejected, 'review'] = retrieval.loc[rejected]
     return notes
 
 
