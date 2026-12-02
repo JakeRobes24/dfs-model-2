@@ -80,6 +80,8 @@ def candidate_fingerprint(pool, scope, overlap, exclude, objective):
     for field in ('ceiling_fd_points', 'questionable_hold', 'daily_salary_state', 'daily_salary'):
         if field in pool and field not in fields:
             fields.append(field)
+    if 'fallback_projection_applied' in pool and pool.fallback_projection_applied.eq(True).any():
+        fields.extend(field for field in ('fallback_projection_applied', 'fallback_method') if field in pool)
     if not set(fields) <= set(pool):
         raise ValueError('Complete candidate inputs required.')
     if pool.fanduel_id.isna().any() or not pool.fanduel_id.is_unique:

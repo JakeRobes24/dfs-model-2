@@ -150,8 +150,9 @@ def build_replay_rows(pool, results, slate):
     optional_fields = set(PARTICIPATION_FIELDS) | set(CONFIRMED_ROLE_FIELDS) | set(SEASON_COMPONENT_FIELDS) | set(ADAPTIVE_MINUTES_FIELDS) | readiness_fields | set(POOLED_HISTORY_FIELDS) | set(COMPONENT_CAPTURE_FIELDS) | set(REFERENCE_ARCHIVE_FIELDS) | set(HISTORY_WINDOW_FIELDS) | set(CONSENSUS_HISTORY_FIELDS) | set(LARGE_MINUTES_CAPTURE_FIELDS) | set(OWNERSHIP_FIELDS) | set(METHOD_COLUMNS) | set(FEATURES) | set(OPPORTUNITY_FEATURES) | set(COMBINED_FIELDS) | set(COMPONENT_FIELDS) | {'daily_box_'+k for k in COMPONENT_STATS} | {
         'replay_player_props_json', 'projection_sources_json', 'projection_scored_at_utc', 'injury_flag',
         'propsims_distribution_json', 'matchwiz_reference_json', 'replay_source_acquisition_json',
-        'replay_optimizer_execution_json',
+        'replay_optimizer_execution_json', 'daily_baseline_usable',
     }
+    optional_fields.update(field for field in pool if field.startswith('fallback_'))
     rows = pool[sorted(projection_fields | replay_fields | (optional_fields & set(pool)))].copy()
     rows['eligible'] = rows.eligible.astype(str).str.lower().eq('true')
     rows['replay_before_full_slate_tip'] = True

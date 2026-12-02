@@ -17,11 +17,13 @@ def _paired_samples(replay):
     eligible = replay.loc[replay.eligible.eq(True)]
     played = eligible.verified_outcome.eq('played')
     did_not_play = eligible.verified_outcome.eq('did_not_play')
+    baseline_usable = (eligible.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False)
+                       if 'daily_baseline_usable' in eligible else pd.Series(True, index=eligible.index))
     for metric, baseline, adjusted, outcome, scope in [
         ('FanDuel points', 'daily_points', 'adjusted_fd_points', 'actual_points', played | did_not_play),
         ('Minutes', 'daily_minutes', 'adjusted_minutes', 'actual_minutes', played),
     ]:
-        values = eligible.loc[scope, [baseline, adjusted, outcome]].apply(pd.to_numeric, errors='coerce')
+        values = eligible.loc[scope & baseline_usable, [baseline, adjusted, outcome]].apply(pd.to_numeric, errors='coerce')
         values = values.replace([np.inf, -np.inf], np.nan)
         if metric == 'FanDuel points':
             values.loc[did_not_play.reindex(values.index), outcome] = 0
@@ -52,6 +54,33 @@ def compare_frozen_projections(replay):
         for group, paired in [('All paired players', sample), ('Changed projections', sample.loc[sample.changed])]:
             rows.append({'Metric': metric, 'Sample': group, 'Eligible with verified outcome': available,
                          **_metrics(paired)})
+    return pd.DataFrame(rows)
+
+
+def grade_fallback_projections(replay):
+    """Grade the frozen missing-DAILY cohort separately from paired DAILY accuracy."""
+    fields = {'fallback_projection_applied', 'fallback_fd_points', 'fallback_method'}
+    if not fields <= set(replay):
+        return pd.DataFrame()
+    if not REQUIRED_COLUMNS <= set(replay) or not replay.fanduel_id.is_unique:
+        raise ValueError('Use one frozen replay with unique FanDuel player IDs.')
+    applied = replay.fallback_projection_applied.astype('string').str.casefold().eq('true').fillna(False)
+    players = replay.loc[applied & replay.eligible.eq(True)].copy()
+    points = pd.to_numeric(players.fallback_fd_points, errors='coerce')
+    adjusted = pd.to_numeric(players.adjusted_fd_points, errors='coerce')
+    if not (np.isfinite(points) & points.gt(0) & points.eq(adjusted)).fillna(False).all():
+        raise ValueError('Fallback points do not match the frozen reviewed projections.')
+    actual = pd.to_numeric(players.actual_points, errors='coerce')
+    played = players.verified_outcome.eq('played') & np.isfinite(actual)
+    players['error'] = (points - actual).where(played)
+    players['nonparticipant'] = players.verified_outcome.eq('did_not_play')
+    rows = []
+    for method, group in players.groupby('fallback_method', dropna=False):
+        graded = int(group.error.notna().sum())
+        dnp = int(group.nonparticipant.sum())
+        rows.append({'Fallback method': method, 'Forecasts': len(group), 'Verified played': graded,
+                     'Verified DNP': dnp, 'Unresolved': len(group) - graded - dnp,
+                     'Played MAE': group.error.abs().mean(), 'Played bias': group.error.mean()})
     return pd.DataFrame(rows)
 
 

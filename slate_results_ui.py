@@ -11,7 +11,7 @@ from history_intake_ui import _intake_token
 from history_panel import owner_can_view_history, render_history_panel
 from market_evidence import review_player_props, summarize_player_props
 from nba_ownership import OWNERSHIP_FIELDS, compare_ownership
-from nba_projection_review import compare_adjustment_methods, compare_frozen_projections
+from nba_projection_review import compare_adjustment_methods, compare_frozen_projections, grade_fallback_projections
 from nba_player_decision_audit import audit_player_decisions, summarize_player_decisions, summarize_error_attribution
 from slate_import import game_code, matchup_key
 from slate_replay_capture import build_replay_rows
@@ -216,8 +216,8 @@ def render_post_slate():
     summary = lineup_review(lineups, results)
     if not summary.empty:
         st.subheader('Saved lineups')
-        st.caption('Each row compares the two forecasts for the same nine players. Errors appear once both forecasts '
-                   'and all results are available. A confirmed did-not-play result contributes zero.')
+        st.caption('Paired errors use the same nine players and both forecasts. A reviewed lineup using fallback points '
+                   'can be graded separately when all results are available. A confirmed did-not-play result contributes zero.')
         st.dataframe(summary.round(2), hide_index=True)
     if lineups is not None and not lineups.empty and set(finals) == set(games):
         with st.expander('Historical contest-field comparison'):
@@ -241,9 +241,13 @@ def render_post_slate():
     if not flags.empty:
         st.subheader('Results to review')
         st.dataframe(flags, hide_index=True)
-    gaps = results.loc[played & results.projected_fd_points.isna()].sort_values('nba_fd_points', ascending=False)
-    with st.expander(f'Played without a DAILY projection · {len(gaps)}'):
-        st.dataframe(gaps[['fanduel_name', 'team', 'nba_actual_minutes', 'nba_fd_points', 'nba_source']], hide_index=True)
+    missing_daily = ~results.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False) if (
+        'daily_baseline_usable' in results) else results.projected_fd_points.isna()
+    gaps = results.loc[played & missing_daily].sort_values('nba_fd_points', ascending=False)
+    with st.expander(f'Played without a usable DAILY projection · {len(gaps)}'):
+        fields = ('fanduel_name', 'team', 'nba_actual_minutes', 'nba_fd_points', 'nba_source',
+                  'fallback_fd_points', 'fallback_method', 'fallback_reason')
+        st.dataframe(gaps[[field for field in fields if field in gaps]], hide_index=True)
     with st.expander(f'Full audit · {len(results)} players'):
         st.dataframe(results, hide_index=True)
     st.download_button('Download post-slate audit', results.to_csv(index=False),
@@ -262,6 +266,16 @@ def render_post_slate():
                 st.info('Some games are pending. These errors cover currently verified results.')
             errors = compare_frozen_projections(replay)
             st.dataframe(errors.round(2), hide_index=True)
+            try:
+                fallback_grade = grade_fallback_projections(replay)
+            except ValueError as exc:
+                st.warning(str(exc))
+            else:
+                if not fallback_grade.empty:
+                    st.caption('Missing-DAILY fallback accuracy on verified played outcomes. Confirmed DNPs and unresolved outcomes are counted separately.')
+                    st.dataframe(fallback_grade.round(2), hide_index=True)
+                    st.download_button('Download fallback forecast accuracy', fallback_grade.to_csv(index=False),
+                                       f'{slate}_{contest}_{version[:12]}_fallback_accuracy.csv', mime='text/csv')
             from nba_shadow_research import compare_shadow_forecasts
             if len(finals) == len(games):
                 from nba_confirmed_role_shadow import compare_frozen_role_shadow

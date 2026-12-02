@@ -130,6 +130,10 @@ def compare_results(pool, day, boxes, prior_scores):
     result = pool[['fanduel_id', 'fanduel_name', 'team', 'game']].copy()
     for name in ('projected_fd_points', 'adjusted_fd_points', 'adjusted_minutes'):
         result[name] = pd.to_numeric(pool.get(name), errors='coerce')
+    for name in ('daily_baseline_usable', 'fallback_projection_applied', 'fallback_fd_points',
+                 'fallback_method', 'fallback_reason'):
+        if name in pool:
+            result[name] = pool[name]
     result[columns] = pd.DataFrame(comparisons, columns=columns, index=pool.index)
     for name in ('nba_actual_minutes', 'nba_fd_points', *stat_columns):
         result[name] = pd.to_numeric(result[name], errors='coerce')
@@ -156,11 +160,15 @@ def lineup_review(lineups, results):
     for label, players in joined.groupby('lineup', sort=False):
         if len(players) != 9 or players.fanduel_id.nunique() != 9:
             continue
-        daily = players.projected_fd_points.sum(min_count=9)
+        daily_points = players.projected_fd_points
+        if 'daily_baseline_usable' in players:
+            usable = players.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False)
+            daily_points = daily_points.where(usable)
+        daily = daily_points.sum(min_count=9)
         adjusted = players.adjusted_fd_points.sum(min_count=9)
         actual = players.result_for_total.sum(min_count=9)
         paired = pd.notna(daily) and pd.notna(adjusted) and pd.notna(actual)
-        scores.append({
+        row = {
             'Lineup': label,
             'DAILY projection': daily,
             'Pre-lock projection': adjusted,
@@ -168,5 +176,11 @@ def lineup_review(lineups, results):
             'DAILY absolute error': abs(daily - actual) if paired else None,
             'Pre-lock absolute error': abs(adjusted - actual) if paired else None,
             'Players still unresolved': int(players.result_for_total.isna().sum()),
-        })
+        }
+        if 'fallback_projection_applied' in players:
+            count = int(players.fallback_projection_applied.astype('string').str.casefold().eq('true').sum())
+            if count:
+                row['Fallback players'] = count
+                row['Pre-lock absolute error with fallback'] = abs(adjusted - actual)
+        scores.append(row)
     return pd.DataFrame(scores)

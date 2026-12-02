@@ -103,7 +103,8 @@ def optimizer_pool_report(pool, *, exclude_uncertain=False):
     reason.loc[usable & ~valid_slots] = 'no_allowed_roster_slot'
     return pool[[k for k in ('fanduel_id','fanduel_name','team','game','salary','roster_eligibility',
                               'eligible','injury_flag','prelock_status','import_issue','confidence',
-                              'adjusted_fd_points') if k in pool]].assign(solver_decision=reason)
+                              'adjusted_fd_points','fallback_projection_applied','fallback_fd_points',
+                              'fallback_method') if k in pool]].assign(solver_decision=reason)
 
 
 def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pairs=(), *,
@@ -229,6 +230,7 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         high = np.r_[high, challenger_high]
     excluded = [set(roster) for roster in exclude_rosters]
     sets=[];out=[]
+    audit_fallback = 'fallback_projection_applied' in a and a.fallback_projection_applied.eq(True).any()
     for t in range(number):
         if deadline is not None and monotonic() >= deadline:
             break
@@ -262,7 +264,18 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
             raise ValueError('Solver returned a roster violating challenger constraints.')
         if team_lookup is not None and not legal_team_counts(team_lookup[r.fanduel_id] for _,r in selected):
             raise ValueError('Solver returned invalid team composition')
-        for slot,r in selected:out.append({'lineup':t+1,'slot':slot,'player':r.fanduel_name,'salary':int(r.salary),'adjusted_minutes':round(float(r.adjusted_minutes),2),'adjusted_fd_points':round(float(r.adjusted_fd_points),2),'confidence':r.confidence,'method':r.minutes_method,'injury_flag':r.injury_flag,'fanduel_id':r.fanduel_id,'solver_optimal':sol.status==0,'team_rules_verified':team_lookup is not None})
+        for slot, row in selected:
+            minutes = round(float(row.adjusted_minutes), 2) if pd.notna(row.adjusted_minutes) else float('nan')
+            selected_row = {'lineup': t + 1, 'slot': slot, 'player': row.fanduel_name,
+                            'salary': int(row.salary), 'adjusted_minutes': minutes,
+                            'adjusted_fd_points': round(float(row.adjusted_fd_points), 2),
+                            'confidence': row.confidence, 'method': row.minutes_method, 'injury_flag': row.injury_flag,
+                            'fanduel_id': row.fanduel_id, 'solver_optimal': sol.status == 0,
+                            'team_rules_verified': team_lookup is not None}
+            if audit_fallback:
+                selected_row['fallback_projection_applied'] = row.fallback_projection_applied
+                selected_row['fallback_method'] = row.get('fallback_method', '')
+            out.append(selected_row)
     return pd.DataFrame(out)
 
 

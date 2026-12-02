@@ -25,7 +25,10 @@ def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing
     roster_columns = ['lineup', 'fanduel_id']
     point_columns = ['adjusted_minutes','adjusted_fd_points']
     ranges_columns = ['lineup','reviewed_fd','fd_p10','fd_p50','fd_p90','fd_stddev']
-    players = rosters[roster_columns].merge(pool[['fanduel_id', *point_columns]], on='fanduel_id',
+    fallback_columns = []
+    if 'fallback_projection_applied' in pool and pool.fallback_projection_applied.eq(True).any():
+        fallback_columns = [field for field in ('fallback_projection_applied', 'fallback_method') if field in pool]
+    players = rosters[roster_columns].merge(pool[['fanduel_id', *point_columns, *fallback_columns]], on='fanduel_id',
                                            how='left',validate='many_to_one')
     ids = players.fanduel_id
     if (players.empty or not ids.str.fullmatch(r'\d+-\d+').all()
@@ -45,12 +48,19 @@ def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing
     expected = projections.adjusted_fd_points.groupby(players.lineup).sum()
     if not np.allclose(scores.lineup.map(expected), numeric.reviewed_fd, atol=1e-8, rtol=0):
         raise ValueError('Candidate projected totals disagree with the displayed inputs.')
+    fallback = players.get('fallback_projection_applied')
+    caveat = {'fallback_calibration': 'Ranges use earlier DAILY residuals centered on the reviewed fallback; '
+              'fallback-specific interval calibration is unavailable.'} if fallback is not None and fallback.eq(True).any() else {}
+    if fallback is not None:
+        players['fallback_projection_applied'] = fallback.eq(True)
+    if 'fallback_method' in players:
+        players['fallback_method'] = players.fallback_method.fillna('')
     return json.dumps(dict(schema=1, contest=ids.iloc[0].split('-')[0], slate_date=slate.isoformat(),
                            captured_at_utc=when.tz_convert('UTC').isoformat(), timing=timing,
                            method='reviewed_minutes_independent_played_residuals', conditional_on_playing=True,
                            draws=draws, seed=seed, training_players=training_players,
                            players=players.assign(**projections).to_dict('records'),
-                           ranges=scores.assign(**numeric).to_dict('records')),
+                           ranges=scores.assign(**numeric).to_dict('records'), **caveat),
                       indent=2, allow_nan=False)+'\n'
 
 
@@ -268,6 +278,9 @@ def simulate_reviewed_candidates(history, scored_pool, rosters, slate_date, *, d
     target = selected[['fanduel_id', 'adjusted_minutes', 'adjusted_fd_points']].rename(columns={
         'adjusted_minutes': 'projected_minutes', 'adjusted_fd_points': 'projected_fd_points',
     }).sort_values('fanduel_id')
+    workload = _numeric(target, ['projected_minutes']).projected_minutes
+    if not (workload.gt(0) & workload.le(48)).fillna(False).all():
+        raise ValueError('Candidate simulation requires positive reviewed minutes for every selected player.')
     outcomes = simulate_nba(history, target, slate_date, draws=draws, seed=seed)
     ranges = outcomes.lineup_ranges(rosters)
     points = target.set_index('fanduel_id').projected_fd_points
