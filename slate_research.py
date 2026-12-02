@@ -370,9 +370,11 @@ def dff_projections(slate, as_of):
         name = row.get('data-name', '')
         if not (name and team and opponent and re.fullmatch(r'\d+(?:\.\d+)?', points)):
             continue
+        # The dated board does not attest whether the forecast includes DNP risk.
+        # Preserve its legacy DAILY comparison while withholding a fallback vote.
         rows.append(dict(player=name, team=team, game=f'{team}@{opponent}', points=float(points),
                          source=DFF, observed_at=stamp.isoformat(), published_at=stamp.isoformat(),
-                         projection_basis='unconditional'))
+                         projection_basis='unconditional', fallback_basis_attested=False))
     if not rows:
         raise ValueError('Public projection table unavailable')
     return rows, f'{len(rows)} public projections · updated {stamp:%I:%M %p ET}'

@@ -34,6 +34,29 @@ def test_positive_daily_keeps_the_incumbent_blend_with_same_inputs():
     assert scored.at[0, 'adjusted_fd_points'] == pytest.approx(.6 * 31.2 + .4 * 33.5)
 
 
+def test_dated_dff_board_without_availability_basis_cannot_vote_for_fallback(monkeypatch):
+    from slate_research import dff_projections
+
+    board = b'''Updated At: Tue, Nov 24, 2026, 3:15 PM ET
+      <table><tr class="projections-listing" data-start_date="2026-11-24"
+        data-ppg_proj="33" data-name="Example Player" data-team="BOS" data-opp="NYK"></tr></table>'''
+    monkeypatch.setattr('slate_research.fetch', lambda _: board)
+    source_rows, _ = dff_projections(NOW.date(), NOW)
+    assert source_rows[0]['fallback_basis_attested'] is False
+    forecasts = [dict(source_rows[0], fanduel_id=PLAYER, retrieved_at=FETCHED), points(PROPSIMS, 34)]
+
+    pool, history, _ = inputs()
+    legacy, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert legacy.at[0, 'adjusted_fd_points'] == pytest.approx(.6 * 31.2 + .4 * 33.5)
+
+    pool, history, _ = missing_pool()
+    missing, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert not missing.at[0, 'fallback_projection_applied']
+    assert pd.isna(missing.at[0, 'adjusted_fd_points'])
+    evidence = json.loads(missing.at[0, 'fallback_inputs_json'])
+    assert [item['family'] for item in evidence['points']] == ['propsims']
+
+
 @pytest.mark.parametrize('bad', [
     dict(retrieved_at=None), dict(retrieved_at='2026-11-24T21:15:00Z'),
     dict(retrieved_at='2026-11-24T20:10:00Z'), dict(projection_basis='conditional'),
