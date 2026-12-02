@@ -63,3 +63,58 @@ def test_explicit_conditional_points_cannot_override_unconditional_rows():
     assert result.projection_source_count.iloc[0] == 2
     assert result.independent_fd_points.iloc[0] == pytest.approx(32.)
     assert result.adjusted_fd_points.iloc[0] == pytest.approx(.6*31.2 + .4*32.)
+
+@pytest.mark.parametrize('extra,reason', [
+    ({'projection_basis':'conditional'}, 'Conditional minutes estimate'),
+    ({'conditional_on_playing':True}, 'Conditional minutes estimate'),
+    ({'projection_basis':None}, 'Conditional minutes estimate'),
+    ({'retrieved_at':'2026-11-24T19:59:00Z'}, 'Retrieved before publication'),
+    ({'retrieved_at':'2026-11-24T21:01:00Z'}, 'Retrieved after as-of time'),
+    ({'retrieved_at':'2026-11-24 20:30:00'}, 'Invalid retrieval timestamp'),
+])
+def test_live_minutes_cannot_corroborate_with_invalid_basis_or_retrieval(extra, reason):
+    from slate_research import ROTOGRINDERS
+    pool, history, note = inputs()
+    valid = note(PROPSIMS, 'propsims', 34.)
+    invalid = dict(note(ROTOGRINDERS, 'rotogrinders', 34.), **extra)
+    result, audit = score_slate(pool, history, [valid, invalid], [], NOW)
+    assert result.adjusted_minutes.iloc[0] == 26.
+    assert audit.loc[audit.source.eq(ROTOGRINDERS), 'review'].item() == reason
+
+
+@pytest.mark.parametrize('retrieved', ['2026-11-24T19:59:00Z',
+                                       '2026-11-24T21:01:00Z',
+                                       '2026-11-24 20:30:00'])
+def test_point_consensus_rejects_inconsistent_supplied_retrieval(retrieved):
+    pool, history, _ = inputs()
+    common = dict(fanduel_id='100-1', observed_at='2026-11-24T20:00:00Z',
+                  published_at='2026-11-24T20:00:00Z', points=34.,
+                  projection_basis='unconditional')
+    rows = [dict(common, source=DFF, retrieved_at='2026-11-24T20:30:00Z'),
+            dict(common, source=PROPSIMS, retrieved_at=retrieved)]
+    result, _ = score_slate(pool, history, [], rows, NOW)
+    assert result.projection_source_count.iloc[0] == 1
+    assert result.adjusted_fd_points.iloc[0] == pytest.approx(31.2)
+
+
+def test_chronologically_valid_minutes_still_corroborate_legacy_rows():
+    from slate_research import ROTOGRINDERS
+    pool, history, note = inputs()
+    valid = dict(note(PROPSIMS, 'propsims', 34.), projection_basis='unconditional',
+                 retrieved_at='2026-11-24T20:30:00Z')
+    legacy = note(ROTOGRINDERS, 'rotogrinders', 34.)
+    result, audit = score_slate(pool, history, [valid, legacy], [], NOW)
+    assert result.adjusted_minutes.iloc[0] == 34.
+    assert audit.review.eq('Reviewed').all()
+
+
+def test_manual_minutes_future_retrieval_cannot_supply_second_vote():
+    from slate_research import ROTOGRINDERS
+    pool, history, _ = inputs()
+    common = dict(player='Example Player', minutes=34., observed_at='2026-11-24T20:00:00Z')
+    frame = pd.DataFrame([dict(common, source=PROPSIMS),
+                          dict(common, source=ROTOGRINDERS, retrieved_at='2026-11-24T21:01:00Z')])
+    result, _ = score_slate(pool, history, [], [], NOW, manual_minutes=frame)
+    assert result.independent_sources.iloc[0] == 1
+    assert result.adjusted_minutes.iloc[0] == 34.
+    assert result.minutes_method.iloc[0] == 'single_source_or_disagreement'
