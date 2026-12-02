@@ -133,7 +133,24 @@ def league_injuries(slate, as_of):
         raise ValueError('No dated NBA injury report found')
     stamp, url = reports[0]
     rows = injury_records(fetch(url), slate, stamp, url)
-    return rows, f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
+    detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
+    # A repeated listing is not new team news. Compare one earlier report for
+    # the same identities, without reviving a player absent from the latest PDF.
+    def identity(row):
+        return (player_key(row['player']), row['team'], matchup_key(row['game']))
+
+    current = {identity(row) for row in rows}
+    for prior_stamp, prior_url in reports[1:3]:
+        if prior_stamp < as_of - timedelta(hours=6):
+            break
+        try:
+            earlier = injury_records(fetch(prior_url), slate, prior_stamp, prior_url)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        prior = [row for row in earlier if identity(row) in current]
+        if prior:
+            return prior + rows, detail + f' · compared with {prior_stamp:%I:%M %p ET}'
+    return rows, detail
 
 
 def nba_page(url):
@@ -470,7 +487,7 @@ def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
         common = dict(player=name.get_text(strip=True), team=team, game=f'{team}@{opponent}',
                       source=PROPSIMS, observed_at=stamp.isoformat())
         projections.append(dict(common, points=points, paired_minutes=minutes, published_at=stamp.isoformat(),
-                                projection_basis='unconditional',
+                                projection_basis='unconditional', forecast_statistic='overall_median',
                                 **propsims_distribution(row, points)))
         notes.append(dict(common, independent_group='propsims', official=False, status='',
                           starter='', role='', minutes=minutes))
@@ -535,7 +552,8 @@ def rotogrinders_research(slate, as_of):
             notes.append(dict(common, independent_group='rotogrinders', official=False,
                               status='', starter='', role='', minutes=minutes))
             projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2),
-                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional'))
+                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional',
+                                    fallback_basis_attested=False))
     if not notes:
         raise ValueError('No verifiable public RotoGrinders estimates for upcoming games')
     return (notes, projections), f'{len(notes)} pre-tip estimates · updated {stamp:%I:%M %p ET}'
@@ -1198,7 +1216,7 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
                             source_count=len(group), spread=group.points.max() - group.points.min(),
                             detail=' · '.join(f'{row.family} {row.points:.2f}' for row in group.itertuples()),
                             inputs_json=group.reindex(columns=['source', 'family', 'points', 'time', 'weight', 'paired_minutes',
-                                                          'retrieved_at', 'projection_basis'])
+                                                          'retrieved_at', 'projection_basis', 'forecast_statistic'])
                                 .rename(columns={'time': 'observed_at'})
                                 .to_json(orient='records', date_format='iso', double_precision=15))
     result = pd.DataFrame.from_dict(rows, orient='index', columns=columns)

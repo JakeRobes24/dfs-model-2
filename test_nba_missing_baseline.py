@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import pytest
 
-from slate_research import DFF, PROPSIMS, ROTOGRINDERS, historical_context, score_slate
+from slate_research import DFF, PROPSIMS, ROTOGRINDERS, historical_context, league_injuries, score_slate
 from test_provisional_minutes_order import inputs
 
 
@@ -127,3 +127,28 @@ def test_fresh_availability_hold_overrides_two_agreeing_forecasts(status):
     scored, _ = score_slate(pool, history, [official], [points(DFF), points(PROPSIMS, 31)], NOW)
     assert scored.at[0, 'fallback_reason'] == 'Availability or eligibility hold'
     assert not scored.at[0, 'fallback_projection_applied']
+
+
+def test_live_injury_comparison_keeps_repeat_provenance_without_reviving_omitted_rows(monkeypatch):
+    pool, history, note = missing_pool()
+    teammate = pool.assign(fanduel_id='100-2', fanduel_name='Teammate')
+    pool = pd.concat([pool, teammate], ignore_index=True)
+    prior = pd.Timestamp('2026-11-24T20:00:00Z')
+    current = pd.Timestamp('2026-11-24T20:30:00Z')
+    monkeypatch.setattr('slate_research.report_links', lambda *_: [(current, 'recent'), (prior, 'earlier')])
+    monkeypatch.setattr('slate_research.fetch', lambda url: url)
+
+    def report(document, slate, stamp, url):
+        teammate_row = dict(note(url, 'nba', None), fanduel_id='100-2', player='Teammate', team='BOS',
+                            game='BOS@ATL', official=True, status='out', observed_at=stamp.isoformat())
+        omitted = dict(teammate_row, fanduel_id=PLAYER, player='Example Player')
+        return [teammate_row, omitted] if document == 'earlier' else [teammate_row]
+
+    monkeypatch.setattr('slate_research.injury_records', report)
+    timeline, details = league_injuries(NOW.date(), NOW)
+    assert len(timeline) == 2 and all(row['fanduel_id'] == '100-2' for row in timeline)
+    assert 'compared with' in details
+    forecasts = [points(DFF), points(PROPSIMS, 31)]
+    scored, _ = score_slate(pool, history, timeline, forecasts, NOW)
+    assert scored.at[0, 'fallback_projection_applied']
+    assert not scored.at[1, 'eligible']
