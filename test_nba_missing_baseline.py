@@ -1,0 +1,106 @@
+from datetime import timedelta
+import json
+
+import pandas as pd
+import pytest
+
+from slate_research import DFF, PROPSIMS, ROTOGRINDERS, historical_context, score_slate
+from test_provisional_minutes_order import inputs
+
+
+NOW = pd.Timestamp('2026-11-24T21:00:00Z')
+PUBLISHED = '2026-11-24T20:15:00Z'
+FETCHED = '2026-11-24T20:20:00Z'
+PLAYER = '100-1'
+
+
+def points(source, points=30, minutes=None, **changes):
+    return dict(dict(fanduel_id=PLAYER, source=source, points=points, paired_minutes=minutes,
+                     published_at=PUBLISHED, observed_at=PUBLISHED, retrieved_at=FETCHED,
+                     projection_basis='unconditional'), **changes)
+
+
+def missing_pool():
+    pool, history, note = inputs()
+    return pool.assign(team='BOS', projected_fd_points=float('nan'), projected_minutes=float('nan')), history, note
+
+
+def test_positive_daily_keeps_the_incumbent_blend_with_same_inputs():
+    pool, history, _ = inputs()
+    forecasts = [points(DFF, 33), points(PROPSIMS, 34)]
+    scored, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert not scored.at[0, 'fallback_projection_applied']
+    assert scored.at[0, 'projected_fd_points'] == 31.2
+    assert scored.at[0, 'adjusted_fd_points'] == pytest.approx(.6 * 31.2 + .4 * 33.5)
+
+
+@pytest.mark.parametrize('bad', [
+    dict(retrieved_at=None), dict(retrieved_at='2026-11-24T21:15:00Z'),
+    dict(retrieved_at='2026-11-24T20:10:00Z'), dict(projection_basis='conditional'),
+    dict(published_at='2026-11-24T13:00:00Z'), dict(published_at='2026-11-24 20:15'),
+    dict(source=DFF), dict(points=44),
+])
+def test_unverified_or_disagreeing_sources_cannot_replace_daily(bad):
+    pool, history, _ = missing_pool()
+    forecasts = [points(DFF), dict(points(PROPSIMS, 31), **bad)]
+    scored, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert not scored.at[0, 'fallback_projection_applied']
+    assert pd.isna(scored.at[0, 'adjusted_fd_points'])
+    assert scored.at[0, 'fallback_reason']
+
+
+def test_direct_fallback_times_and_duplicate_conflicts():
+    pool, history, _ = missing_pool()
+    forecasts = [points(DFF, 30, 28), points(PROPSIMS, 32, 30)]
+    scored, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert scored.at[0, 'fallback_fd_points'] == 31
+    assert scored.at[0, 'adjusted_minutes'] == 29
+    evidence = json.loads(scored.at[0, 'fallback_inputs_json'])
+    assert {row['family'] for row in evidence['points']} == {'daily-fantasy-fuel', 'propsims'}
+    assert all(row['retrieved_at'] == FETCHED for row in evidence['points'])
+    conflict = [*forecasts, points(PROPSIMS, 33, 30), points(ROTOGRINDERS, 31, 29)]
+    scored, _ = score_slate(pool, history, [], conflict, NOW)
+    assert scored.at[0, 'fallback_reason'] == 'Conflicting current numerical or role evidence'
+    assert pd.isna(scored.at[0, 'adjusted_fd_points'])
+
+
+def test_post_scratch_minutes_and_role_compatible_official_rate_can_replace_daily():
+    pool, history, note = missing_pool()
+    pool = pd.concat([pool, pool.assign(fanduel_id='100-2', fanduel_name='Teammate')], ignore_index=True)
+    slate = NOW.date()
+    boxes = []
+    for age in (2, 4, 6):
+        game_id = f'00226000{age:02d}'
+        boxes.append(dict(player='Example Player', team='BOS', game_date=slate - timedelta(days=age),
+                          nba_id='21', minutes=25, points=20, reboundsTotal=5, assists=4, steals=1,
+                          blocks=0, turnovers=2, started=True, game_id=game_id,
+                          source=f'https://www.nba.com/game/atl-vs-bos-{game_id}/box-score',
+                          effective_basis='verified_final_observation', retrieved_at=FETCHED))
+    history = historical_context(pool, pd.DataFrame(), boxes, slate)
+    minutes = [dict(note(src, family, 30 + i * 2), observed_at=PUBLISHED, published_at=PUBLISHED,
+                    retrieved_at=FETCHED, projection_basis='unconditional')
+               for i, (src, family) in enumerate([(PROPSIMS, 'propsims'), (ROTOGRINDERS, 'rotogrinders')])]
+    starter = dict(note('Official', 'league', None), official=True, starter='starter',
+                   observed_at='2026-11-24T20:00:00Z')
+    scratch = dict(starter, fanduel_id='100-2', status='out', starter='', observed_at='2026-11-24T20:25:00Z')
+    scored, _ = score_slate(pool, history, [*minutes, starter, scratch], [], NOW)
+    assert pd.isna(scored.at[0, 'fallback_fd_points'])
+    refreshed = [dict(row, published_at='2026-11-24T20:30:00Z', retrieved_at='2026-11-24T20:35:00Z')
+                 for row in minutes]
+    scored, _ = score_slate(pool, history, [*refreshed, starter, scratch], [], NOW)
+    assert scored.at[0, 'fallback_method'] == 'reviewed_minutes_times_historical_rate'
+    assert scored.at[0, 'adjusted_minutes'] == 31
+    assert scored.at[0, 'fallback_fd_points'] == pytest.approx(31 * 33 / 25)
+    assert not scored.at[1, 'eligible'] and not scored.at[1, 'fallback_projection_applied']
+    bench = dict(starter, starter='bench')
+    scored, _ = score_slate(pool, history, [*refreshed, bench, scratch], [], NOW)
+    assert not scored.at[0, 'fallback_projection_applied']
+
+
+@pytest.mark.parametrize('status', ['questionable', 'doubtful', 'out'])
+def test_fresh_availability_hold_overrides_two_agreeing_forecasts(status):
+    pool, history, note = missing_pool()
+    official = dict(note('Official', 'league', None), official=True, status=status)
+    scored, _ = score_slate(pool, history, [official], [points(DFF), points(PROPSIMS, 31)], NOW)
+    assert scored.at[0, 'fallback_reason'] == 'Availability or eligibility hold'
+    assert not scored.at[0, 'fallback_projection_applied']

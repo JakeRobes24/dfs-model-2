@@ -19,6 +19,7 @@ from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
+from nba_missing_baseline import apply_missing_baseline, dated_unconditional, official_rate_samples, usable_daily
 
 
 ET = ZoneInfo('America/New_York')
@@ -1042,6 +1043,8 @@ def get_public_research(slate, as_of):
     for minutes, points in additional:
         starters.extend(minutes)
         projections.extend(points)
+    acquired = datetime.now(ET).isoformat()
+    projections = [dict(row, retrieved_at=row.get('retrieved_at') or acquired) for row in projections]
     return injuries + starters, projections, status
 
 
@@ -1120,8 +1123,9 @@ def historical_context(pool, verified, rotations, slate):
             records.append(dict(player=player.fanduel_name, season_mpg=None, last5_mpg=None, last10_mpg=None,
                                 history_games=len(samples), history_latest=dates[-1].isoformat(),
                                 history_source=' + '.join(sources), recent_starts=sum(row['started'] is True for row in logs)
-                                if any(row['started'] is not None for row in logs) else None, recent_mpg=mean))
-    return pd.DataFrame(records, columns=HISTORY_COLUMNS + ['recent_mpg'])
+                                if any(row['started'] is not None for row in logs) else None, recent_mpg=mean,
+                                fallback_rate_history_json=official_rate_samples(logs)))
+    return pd.DataFrame(records, columns=HISTORY_COLUMNS + ['recent_mpg', 'fallback_rate_history_json'])
 
 
 POINT_SOURCE_GROUPS = {
@@ -1130,11 +1134,16 @@ POINT_SOURCE_GROUPS = {
 }
 
 
-def points_consensus(projections, evidence, as_of):
+def points_consensus(projections, evidence, as_of, *, fallback=False):
     """Weight verified point estimates by recency and count each source family once."""
     frame = pd.DataFrame(projections)
+    columns = ['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json']
+    if fallback:
+        frame = dated_unconditional(frame, as_of)
+        if 'fallback_basis_attested' in frame:
+            frame = frame.loc[~frame.fallback_basis_attested.eq(False)]
     if frame.empty:
-        return pd.DataFrame(columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
+        return pd.DataFrame(columns=columns)
     frame['family'] = frame.source.map(POINT_SOURCE_GROUPS)
     frame['time'] = publication_times(frame['published_at'] if 'published_at' in frame else frame.observed_at)
     frame['points'] = pd.to_numeric(frame.points, errors='coerce')
@@ -1158,7 +1167,9 @@ def points_consensus(projections, evidence, as_of):
     # Identical replays are one vote. Conflicting latest evidence cannot revive an older row.
     values = ['points', 'paired_minutes']
     frame = frame.drop_duplicates(keys + values)
-    frame = frame.loc[~frame.duplicated(keys, keep=False)]
+    duplicates = frame.duplicated(keys, keep=False)
+    conflicts = set(frame.loc[duplicates, 'fanduel_id']) if fallback else set()
+    frame = frame.loc[~duplicates]
     # Relative recency weights are mathematically equivalent to absolute age weights.
     # Anchoring to each player's latest accepted estimate avoids clock-only score drift.
     relative_age = (frame.groupby('fanduel_id').time.transform('max') - frame.time).dt.total_seconds() / 3600
@@ -1188,7 +1199,11 @@ def points_consensus(projections, evidence, as_of):
                                                           'retrieved_at', 'projection_basis'])
                                 .rename(columns={'time': 'observed_at'})
                                 .to_json(orient='records', date_format='iso', double_precision=15))
-    return pd.DataFrame.from_dict(rows, orient='index', columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
+    result = pd.DataFrame.from_dict(rows, orient='index', columns=columns)
+    if fallback:
+        result = result.reindex(result.index.union(sorted(conflicts)))
+        result['conflicted'] = result.index.isin(conflicts)
+    return result
 
 
 def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None):
@@ -1198,6 +1213,10 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     pool = pool.copy()
     history = history.copy()
     if manual_history is not None:
+        manual_history = manual_history.drop(columns='fallback_rate_history_json', errors='ignore')
+        rate_samples = history.set_index('player')['fallback_rate_history_json'] if 'fallback_rate_history_json' in history else None
+        if rate_samples is not None and rate_samples.index.is_unique:
+            manual_history = manual_history.assign(fallback_rate_history_json=manual_history.player.map(rate_samples))
         existing = {norm(name) for name in manual_history.player}
         history = pd.concat([history.loc[~history.player.map(norm).isin(existing)], manual_history], ignore_index=True)
     # Retrieval timestamps document acquisition. They cannot certify a numerical publication.
@@ -1208,10 +1227,11 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
             row['observed_at'] = row['published_at']
         # Legacy notes without a basis retain their earlier contract; explicit
         # conditional or unknown bases must survive to the numerical review.
+        row['explicit_numeric_basis'] = 'projection_basis' in row
         row.setdefault('projection_basis', 'unconditional')
         notes.append(row)
     evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {
-        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing'}))
+        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing', 'explicit_numeric_basis'}))
     reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
     fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
     changes = official_changes(fresh)
@@ -1234,6 +1254,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         projections = [row for row in projections if row.get('fanduel_id') not in cutoff or
                        publication_times(pd.Series([row.get('published_at', row.get('observed_at'))])).iloc[0]
                        >= cutoff[row['fanduel_id']]]
+    manual_workload = []
     if manual_minutes is not None:
         if pd.Timestamp(as_of).tzinfo is None:
             raise ValueError('Manual minutes require a timezone-aware as-of time')
@@ -1248,6 +1269,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
             gate = manual_minutes.key.map(by_name).map(cutoff)
             usable &= gate.isna() | manual_minutes.observed_at.ge(gate)
         manual_minutes = manual_minutes.loc[usable]
+        manual_workload = manual_minutes.assign(fanduel_id=manual_minutes.key.map(by_name)).to_dict('records')
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
         result['recent_mpg'] = None
@@ -1330,6 +1352,11 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         result.loc[mask, 'blend_status'] = label
     result['projection_method'] = 'DAILY with applicable minutes and status checks'
     result.loc[use_blend, 'projection_method'] = '60% DAILY / 40% independent blend'
+    verified_points = (points_consensus(projections, fresh.to_dict('records'), as_of, fallback=True)
+                       if not usable_daily(result).all() else pd.DataFrame())
+    workload_notes = fresh.loc[~fresh.official & fresh.explicit_numeric_basis.eq(True) & fresh.minutes.notna()]
+    result = apply_missing_baseline(result, verified_points, [*workload_notes.to_dict('records'), *manual_workload],
+                                    as_of, latest_news)
     disputes = (source_conflict | result.fd_disagreement.abs().ge(5) | minute_gap.abs().gt(5)
                 | (result.independent_minutes - baseline).abs().gt(5))
     result['research_attention'] = ''

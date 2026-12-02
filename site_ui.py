@@ -150,10 +150,10 @@ def manual_inputs(as_of):
         history = st.file_uploader('Historical minutes CSV', type='csv', key='slate_manual_history')
         prelock = st.file_uploader('Reviewed pre-lock CSV', type='csv', key='slate_manual_prelock')
         reviewed_points = st.file_uploader('Verified LineupExperts points and optional paired minutes CSV', type='csv', key='slate_reviewed_points')
-        st.caption('Optional LineupExperts data requires fanduel_id, points, and observed_at with a timezone. Use a verified source update time. Optional paired_minutes must be from the same published projection, not another minutes site.')
+        st.caption('Optional LineupExperts data requires fanduel_id, points, and observed_at with a timezone. Use a verified source update time. For missing-DAILY fallback, also supply the original retrieved_at and an explicit unconditional projection_basis. Paired minutes must come from the same published projection.')
         ceiling = st.file_uploader('Researched GPP ceilings CSV', type='csv', key='slate_manual_ceiling')
         st.caption('For GPP upside, supply fanduel_id and ceiling_fd_points for each optimizable player.')
-        st.caption('Minutes: player, source, minutes, observed_at, independent_group (optional). History: player, season_mpg, last5_mpg, last10_mpg.')
+        st.caption('Minutes: player, source, minutes, observed_at, independent_group (optional). Fallback minutes also require published_at, retrieved_at and unconditional projection_basis. History: player, season_mpg, last5_mpg, last10_mpg.')
         st.caption('Reviewed pre-lock: fanduel_id, source, independent_group, observed_at, official, status, starter, role, minutes.')
         exclude = st.checkbox('Exclude low-confidence players', value=POLICY['NBA']['exclude_low_confidence'],
                               key='slate_exclude')
@@ -478,6 +478,7 @@ def render_slate(history_slot):
             st.error('LineupExperts points must use player IDs from the loaded contest.')
             return
         reviewed_points = reviewed_points.copy()
+        reviewed_points['fallback_basis_attested'] = 'projection_basis' in reviewed_points
         if 'published_at' not in reviewed_points:
             reviewed_points['published_at'] = reviewed_points.observed_at
         if 'projection_basis' not in reviewed_points:
@@ -565,6 +566,23 @@ def render_slate(history_slot):
                 **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {})},
                f'{missing} eligible players have no positive usable forecast. DAILY and source decisions retained.')
     st.caption(f'{selectable}/{len(solver_pool)} contest rows selectable under the current settings.')
+    needs_baseline = scored.loc[~scored.daily_baseline_usable]
+    if not needs_baseline.empty:
+        resolved = int(needs_baseline.fallback_projection_applied.sum())
+        held = int(needs_baseline.fallback_reason.eq('Availability or eligibility hold').sum())
+        unresolved = len(needs_baseline) - resolved - held
+        st.caption(f'DAILY unavailable or unusable for {len(needs_baseline)} players · '
+                   f'{resolved} with fallback forecasts · {unresolved} unresolved · {held} availability or eligibility holds')
+        with st.expander('Review fallback projections by game'):
+            summary = needs_baseline.assign(
+                Decision=needs_baseline.fallback_method.where(needs_baseline.fallback_projection_applied,
+                                                              needs_baseline.fallback_reason))
+            st.dataframe(summary.groupby(['game', 'Decision']).size().rename('Players').reset_index(), hide_index=True)
+            fields = ['fanduel_id', 'fanduel_name', 'team', 'game', 'projected_fd_points', 'adjusted_minutes',
+                      'fallback_fd_points', 'fallback_method', 'fallback_reason', 'confidence', 'fallback_inputs_json']
+            st.download_button('Download exact fallback evidence and unresolved IDs',
+                               needs_baseline[fields].to_csv(index=False), 'nba_fallback_review.csv', 'text/csv',
+                               on_click='ignore')
     with st.expander('See why players were excluded'):
         st.dataframe(solver_pool.loc[solver_pool.solver_decision.ne('selectable')], hide_index=True)
     if missing:
@@ -575,7 +593,7 @@ def render_slate(history_slot):
     independent_count = int(usable.projection_source_count.ge(2).sum())
     st.caption(f'Independent point coverage (2+ fresh sources): {independent_count}/{len(usable)} usable players · 60/40 blend applied: {blends}/{len(usable)}')
     if not blends:
-        st.warning('No verified 60/40 blends applied. Scores use DAILY and applicable reviewed minutes/status adjustments; independent scoring coverage is incomplete.')
+        st.warning('No verified 60/40 blends applied. See the reviewed pool for baseline and fallback decisions.')
     if slate < now.date():
         st.info('Historical slate: this session does not reconstruct the original pre-lock research. Use frozen archived projections for a true historical replay.')
     with st.expander('Exact contest coverage by research provider'):
@@ -969,7 +987,8 @@ def render_slate(history_slot):
                           'roster_eligibility', 'injury_flag',
                           'prelock_status', 'prelock_starter', 'prelock_role', 'projected_minutes', 'recent_mpg', 'independent_minutes',
                           'adjusted_minutes', 'projected_fd_points', 'independent_fd_points',
-                          'blended_fd_points', 'projection_source_estimates', 'projection_source_count', 'projection_method', 'blend_status',
+                          'blended_fd_points', 'fallback_fd_points', 'fallback_reason', 'projection_source_estimates',
+                          'projection_source_count', 'projection_method', 'blend_status',
                           'minutes_method', 'import_issue', 'identity_match']]
         st.dataframe(display.rename(columns={
             'fanduel_name':'Player', 'projected_fd_points':'DAILY FD', 'adjusted_fd_points':'Adjusted FD',
