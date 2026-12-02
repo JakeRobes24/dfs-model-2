@@ -305,21 +305,24 @@ def render_slate(history_slot):
     from slate_upload_session import SlateUpload, select_upload_pair
     # Widget metadata can outlive its uploaded bytes on a rerun. Keep the exact
     # reconciled pair in this user's session, never in a shared Streamlit cache.
-    if st.button('Clear slate files and results', key='slate_clear_uploads'):
-        for key in ('slate_contest','slate_daily','slate_retained_uploads','slate_results',
+    clear_uploads = st.button('Clear slate files and results', key='slate_clear_uploads')
+    if clear_uploads:
+        for key in ('slate_retained_uploads','slate_results',
                     'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
                     'nba_resume_record','nba_revision','nba_save_receipt',
                     'nba_recovered_candidate_execution','nba_fallback','nba_saved_research'):
             st.session_state.pop(key, None)
     uploads = st.container()
     restored = restore_controls('NBA')
-    if restored:
-        # Widgets from a different open slate must not override the restored pair on rerun.
-        st.session_state.pop('slate_contest', None)
-        st.session_state.pop('slate_daily', None)
+    generation = st.session_state.get('nba_upload_generation', 0)
+    if clear_uploads or restored:
+        # Remount the browser uploaders so stale file chips cannot survive recovery or clear.
+        generation += 1
+        st.session_state['nba_upload_generation'] = generation
+    suffix = f'_{generation}' if generation else ''
     with uploads:
-        contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
-        daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
+        contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest' + suffix)
+        daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily' + suffix)
     now = datetime.now(ET)
     def snapshot(upload):
         if upload is None:
@@ -352,6 +355,7 @@ def render_slate(history_slot):
         st.session_state['slate_retained_uploads'] = pair
         if recovered:
             st.warning('Recovered the last reconciled CSV pair from this session. Check the filenames and contest below; use Clear slate files and results to replace them.')
+        if restored or recovered:
             st.caption(f'{contest_copy.name} · {daily_copy.name}')
     except (ValueError, OSError, KeyError) as exc:
         st.error(str(exc))

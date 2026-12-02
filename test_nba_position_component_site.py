@@ -110,6 +110,8 @@ def test_shadow_roundtrip_keeps_original_scores_optimizer_and_saved_date(monkeyp
     assert fresh.session_state['nba_resume'][1][ARTIFACT] == raw
     fresh.button(key='nba_checkpoint_continue').click().run()
     assert not fresh.exception and not fresh.error
+    assert fresh.file_uploader(key='slate_contest_1').value is None
+    assert fresh.file_uploader(key='slate_daily_1').value is None
     assert fresh.date_input(key=f'slate_date_{receipt["contest_id"]}').value == slate
     fresh.run()
     assert not fresh.exception and not fresh.error
@@ -118,3 +120,7 @@ def test_shadow_roundtrip_keeps_original_scores_optimizer_and_saved_date(monkeyp
     assert restored['daily.csv'] == daily and restored[ARTIFACT] == raw
     assert fresh.session_state['nba_recovered_candidate_execution'][1]['nba_candidates.csv'] == prior['nba_candidates.csv']
     assert all(b.key != 'freeze_component_shadow' for b in fresh.button)
+    fresh.button(key='slate_clear_uploads').click().run()
+    assert not fresh.exception and 'slate_retained_uploads' not in fresh.session_state
+    assert fresh.file_uploader(key='slate_contest_2').value is None
+    assert fresh.file_uploader(key='slate_daily_2').value is None
