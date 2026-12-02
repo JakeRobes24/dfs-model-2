@@ -946,6 +946,7 @@ def render_slate(history_slot):
                                                      verified_league_schedule=complete)).encode()},
                'League tip times recorded when available. Operator contest lock and entered slots require review.',
                retain=('nba_contingencies.json','nba_entered_swap.csv','nba_swap_actions.json'))
+    tips = []
     if complete:
         scoped = set(pool.game.map(matchup_key))
         tips = [str(entry.get('gameTimeUtc')) for entry in schedule
@@ -1235,6 +1236,11 @@ def render_slate(history_slot):
                     st.download_button('Download exposure change review', exposure_review[2].to_csv(index=False),
                                        'portfolio_exposure_changes.csv', mime='text/csv')
         if not started and not lineups.empty:
+            from nba_candidate_breadth_ui import render_candidate_breadth
+            render_candidate_breadth(scored, lineups, candidate_key=candidate_key,
+                                     exclude_uncertain=exclude, historical_replay=research_replay,
+                                     first_tip=min(tips, key=pd.Timestamp) if complete and tips else None,
+                                     clock=lambda: datetime.now(ET))
             with st.expander('Historical minutes and production sensitivity'):
                 st.caption('Fixed legal candidates under the existing 20% historical challengers. Unsupported players keep reviewed scores; this is sensitivity only, not a new optimization or a validated scoring rule.')
                 try:
