@@ -1201,13 +1201,14 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     cutoff = changes.groupby('fanduel_id').observed_at.max()
     if 'team' in pool:
         teams = pool.set_index('fanduel_id').team
-        transitions = changes.loc[changes.transition | changes.state.map(
-            lambda values: bool(values.intersection({'out', 'inactive', 'suspended', 'doubtful'})))]
+        availability_loss = changes.state.map(
+            lambda values: bool(values.intersection({'out', 'inactive', 'suspended', 'doubtful'}))).astype(bool)
+        transitions = changes.loc[changes.transition | availability_loss]
         team_cutoff = transitions.groupby(transitions.fanduel_id.map(teams)).observed_at.max()
-        cutoffs = pd.concat([pd.to_datetime(cutoff, utc=True),
-                             pd.to_datetime(teams.map(team_cutoff), utc=True)], axis=1)
-        player_cutoff = cutoffs.max(axis=1)
-        cutoff = player_cutoff.dropna()
+        # Reindex preserves the UTC dtype even when no team has changed.
+        by_player_team = team_cutoff.reindex(teams).set_axis(teams.index)
+        cutoff = pd.concat([cutoff, by_player_team], axis=1).max(axis=1).dropna()
+    if 'team' in pool and not cutoff.empty:
         for frame in (reviewed, fresh):
             boundary = frame.fanduel_id.map(cutoff)
             old = ~frame.official & boundary.notna() & frame.observed_at.lt(boundary)
@@ -1222,11 +1223,12 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         manual_minutes = validate_sources(manual_minutes)
         names = pool.fanduel_name.map(norm)
         by_name = pool.set_index(names).loc[~names.duplicated(False).to_numpy(), 'fanduel_id']
-        gate = manual_minutes.key.map(by_name).map(cutoff)
         usable = (manual_minutes.valid_minutes & manual_minutes.key.isin(by_name.index)
                   & manual_minutes.source.astype('string').fillna('').str.strip().ne('')
-                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of)
-                  & (gate.isna() | manual_minutes.observed_at.ge(gate)))
+                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of))
+        if not cutoff.empty:
+            gate = manual_minutes.key.map(by_name).map(cutoff)
+            usable &= gate.isna() | manual_minutes.observed_at.ge(gate)
         manual_minutes = manual_minutes.loc[usable]
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
@@ -1241,8 +1243,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     }.items():
         result[target] = result.fanduel_id.map(independent[field])
     result['projection_source_count'] = result.projection_source_count.fillna(0).astype(int)
-    result['projection_sources_json'] = result.projection_sources_json.fillna('[]')
-    result['propsims_distribution_json'] = result.propsims_distribution_json.fillna('[]')
+    for field in ('projection_sources_json', 'propsims_distribution_json'):
+        result[field] = result[field].astype('string').fillna('[]')
     result['fd_disagreement'] = result.independent_fd_points - result.projected_fd_points
     baseline, historical = result.projected_minutes, pd.to_numeric(result.recent_mpg, errors='coerce')
     minute_gap = historical - baseline

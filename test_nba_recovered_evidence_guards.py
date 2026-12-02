@@ -28,6 +28,16 @@ def test_manual_minutes_gates_reach_scoring():
     assert result.independent_sources.iloc[0] == 0
 
 
+def test_undated_manual_minutes_leave_baseline_available():
+    pool, history, _ = inputs()
+    minutes = pd.DataFrame([dict(player='Example Player', source=PROPSIMS, minutes=42)])
+    reviewed = validate_sources(minutes)
+    assert reviewed.stale_or_undated.tolist() == [True]
+    result, _ = score_slate(pool, history, [], [], NOW, manual_minutes=minutes)
+    assert result.adjusted_minutes.iloc[0] == 26
+    assert result.independent_sources.iloc[0] == 0
+
+
 def test_publication_time_cannot_be_replaced_by_retrieval():
     pool, history, _ = inputs()
     frame = pd.DataFrame([

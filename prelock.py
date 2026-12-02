@@ -41,7 +41,9 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
     notes['observed_at'] = publication_times(notes.observed_at)
     notes['source'] = notes.source.astype('string').fillna('').astype(str).str.strip()
     notes['independent_group'] = notes.independent_group.astype('string').fillna('').astype(str).str.strip().str.casefold()
-    notes['independent_group'] = notes.source.map(source_family).fillna(notes.independent_group)
+    # Normalize declared provider families without inventing a missing declaration.
+    family = notes.source.map(source_family)
+    notes['independent_group'] = family.where(notes.independent_group.ne('') & family.notna(), notes.independent_group)
     notes['official'] = notes.official.astype('string').fillna('').astype(str).str.casefold().isin({'true', '1'})
     for col in ('status', 'starter', 'role'):
         notes[col] = notes[col].astype('string').fillna('').astype(str).str.strip()
