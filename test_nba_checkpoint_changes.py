@@ -61,6 +61,12 @@ def test_fingerprint_tracks_exact_solver_and_review_inputs():
     assert key(pool,exclude=True) != baseline
     assert key(pool,scopes=(*scope[:-1],'new-daily')) != baseline
     assert key(pool.assign(ceiling_fd_points=40)) != baseline
+    with_holds = pool.assign(questionable_hold=False, daily_salary_state='provided', daily_salary=4000)
+    assert key(with_holds) != baseline
+    for column, value in [('questionable_hold',True), ('daily_salary_state','malformed'), ('daily_salary',4100)]:
+        revised = with_holds.copy()
+        revised.loc[0,column] = value
+        assert key(revised) != key(with_holds), column
     assert key(pool.assign(gpp_objective=35,ceiling_fd_points=40),objective='gpp_objective') != baseline
 
 
