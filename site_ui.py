@@ -446,13 +446,23 @@ def render_slate(history_slot):
             st.error(f'Saved research could not be applied: {exc}')
             return
     now = datetime.now(ET)
-    scored, audit = score_slate(pool, historical, matched_notes, matched_points, now,
+    scoring_as_of = now
+    scored, audit = score_slate(pool, historical, matched_notes, matched_points, scoring_as_of,
                               manual_minutes=minutes, manual_history=minutes_history)
-    include_questionable = False
+    include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
+                                       value=False, key='slate_conditional_' + binding[0])
+    scored = mark_conditional_pool(scored, include_questionable)
+    from nba_scoring_inputs import ARTIFACT as SCORING_INPUTS, capture_scoring_inputs
+    scoring_receipt = None
+    try:
+        scoring_receipt = capture_scoring_inputs(
+            contest_bytes, daily_bytes, slate, scoring_as_of, historical, matched_notes, matched_points,
+            manual_minutes=minutes, manual_history=minutes_history,
+            include_questionable=include_questionable,
+            model_revision=st.session_state['nba_execution'][0]['model_version'])
+    except (ValueError, TypeError, KeyError) as exc:
+        st.warning(f'Scoring input receipt unavailable: {exc}')
     if frozen_review is not None:
-        include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
-                                           value=False, key='slate_conditional_' + binding[0])
-        scored = mark_conditional_pool(scored, include_questionable)
         with st.expander('Saved full-pool research and scoring decisions'):
             st.dataframe(frozen_review.merge(scored[['fanduel_id', 'minutes_method', 'blend_status',
                                                      'adjusted_fd_points']], on='fanduel_id', validate='one_to_one'),
@@ -1711,7 +1721,8 @@ def render_slate(history_slot):
                    {'nba_market_context.json':b'[]'},
                    'No matched market evidence captured. Missing quotes do not affect the baseline.')
     save_stage('NBA','preservation','passed',
-               {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode()},
+               {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode(),
+                **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {})},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
                retain=(STARTER_ARCHIVE,))
     with st.expander('Archived reference-board coverage'):
