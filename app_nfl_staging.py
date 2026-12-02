@@ -21,11 +21,24 @@ st.title("DFS Model 2.0 — NFL import staging")
 st.warning("Read-only coverage audit. No certified lineup, live status check, or scoring promotion.")
 with st.expander("Complete NFL research checklist"):
     st.dataframe(research_checklist("NFL"),hide_index=True)
-mode=st.radio("Contest format",("Classic","Single game"))
-contest_id=st.text_input("Exact FanDuel contest ID")
+def _restore_visible_nfl_controls():
+    """Apply the verified checkpoint to widgets before Streamlit renders them."""
+    saved = st.session_state.get('nfl_resume')
+    if saved is None or saved[0].get('sport') != 'NFL':
+        return
+    manifest, files = saved
+    st.session_state['nfl_contest_id_input'] = manifest['contest_id']
+    if 'nfl_reconciliation.json' in files:
+        single_game = json.loads(files['nfl_reconciliation.json']).get('single_game')
+        if type(single_game) is bool:
+            st.session_state['nfl_contest_format'] = "Single game" if single_game else "Classic"
+
+
+mode=st.radio("Contest format",("Classic","Single game"),key='nfl_contest_format')
+contest_id=st.text_input("Exact FanDuel contest ID",key='nfl_contest_id_input')
 contest=st.file_uploader("Original FanDuel contest CSV",type=["csv"])
 daily=st.file_uploader("Original DAILY projection CSV",type=["csv"])
-restored = restore_controls('NFL')
+restored = restore_controls('NFL', on_continue=_restore_visible_nfl_controls)
 incoming = tuple(SlateUpload(item.name,item.getvalue()) if item is not None else None
                  for item in (contest,daily))
 retained = st.session_state.get('nfl_recovered_inputs')
@@ -43,8 +56,10 @@ if recovered_pair:
     saved = st.session_state.get('nfl_execution')
     if (saved and 'nfl_reconciliation.json' in saved[1]
             and (saved[1]['contest.csv'],saved[1]['daily.csv']) == (contest.data,daily.data)):
-        mode = "Single game" if json.loads(saved[1]['nfl_reconciliation.json'])['single_game'] else "Classic"
-        contest_id = saved[0]['contest_id']
+        saved_mode = "Single game" if json.loads(saved[1]['nfl_reconciliation.json'])['single_game'] else "Classic"
+        if mode != saved_mode or contest_id != saved[0]['contest_id']:
+            st.warning('Contest format or ID does not match the recovered files. Restore the saved values or upload a complete new pair.')
+            st.stop()
         st.caption('Using the verified retained contest and DAILY pair.')
 if contest and daily and not contest_id:
     state = st.session_state.get('nfl_execution')
