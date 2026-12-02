@@ -87,7 +87,8 @@ def restore_controls(sport, *, on_continue=None):
             manifest, files = saved
             st.caption(f"Recovered {manifest['contest_id']} · {manifest['slate_date']} · "
                        'A fresh review is required before modifying a saved lineup.')
-            for field in ('nba_candidates.csv','nfl_alternatives.json','nba_simulation.json'):
+            for field in ('nba_candidates.csv','nfl_alternatives.json','nba_simulation.json',
+                          'nba_scoring_inputs.json'):
                 if field in files:
                     st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,
                                        key=f'{name}_restore_{field}', on_click='ignore')
@@ -105,10 +106,10 @@ def restore_controls(sport, *, on_continue=None):
                     settings.update(json.loads(files.get('nba_solver_settings.json', b'{}')))
                 if sport=='NBA':
                     st.session_state.pop('nba_saved_research', None)
+                    binding = tuple(sha256(files[n]).hexdigest() for n in ('contest.csv', 'daily.csv'))
+                    st.session_state['slate_conditional_' + binding[0]] = settings.get('include_questionable_scenario') is True
                     if 'nba_frozen_research.json' in files:
-                        binding = tuple(sha256(files[n]).hexdigest() for n in ('contest.csv', 'daily.csv'))
                         st.session_state['nba_saved_research'] = (binding, files['nba_frozen_research.json'])
-                        st.session_state['slate_conditional_' + binding[0]] = settings.get('include_questionable_scenario') is True
                     st.session_state['nba_recovered_candidate_execution'] = (
                         fallback if same_execution_inputs(fallback, saved) and not settings.get('solver_proven') else
                         saved if 'nba_candidates.csv' in files else None)
