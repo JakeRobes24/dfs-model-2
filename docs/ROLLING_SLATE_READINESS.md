@@ -592,3 +592,7 @@ The original FanDuel and DAILY files support 167 strict rows, 14 unique missing-
 ### December 2 component rate replay
 
 [Executed component-rate audit](validation/dec02-nba-component-rate-replay.md): 5,757 earlier reference, 4,637 tune, 2,462 later played rows; common six-game minutes. All component recency weights zero; factorized shooting MAE 8.061915 -> 7.962676, 21/28 dates improve, modest 1.23% gain against simple baseline only. Reused dates and upper-bound shrinkage choice; compare existing Nov30 forward component model prospectively before promotion. Priorities remain role-informed opportunities, workload, ceiling/candidate breadth, NFL and RC1. No live change or Codex usage.
+
+### December 2 return workload and participation
+
+[Executed return workload audit](validation/dec02-nba-return-workload.md): 3,379 later played and 495 verified DNP observations; automatic return minutes correction negligible (return subgroup MAE 5.178 -> 5.155, interval includes zero). Historical role/streak plus p6 participation blend improves Brier .08533 -> .08139, unconditional FD MAE 7.411 -> 7.368, but worsens FD MAE on prior-DNP subgroup. Excludes long absences without any played history in six team games. Shadow only; prioritize explicit injury restrictions and confirmed roles, separate availability and conditional workload. No live changes, preserve all RC1/NFL priorities and Codex allowance.
