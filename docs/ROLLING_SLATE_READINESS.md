@@ -578,3 +578,9 @@ See [forward receipt and grade](validation/nov30-nfl-pass-rush-forward-capture.m
 ## November 30 season-scale NBA role-rate ablation
 
 [Executed rate ablation](validation/nov30-nba-season-role-rate.md): 4513 reference/5878 tune/2459 later played observations. Equal-date FD MAE six 7.91758, uniform recent blend 7.93394, regime blend 7.92369. No consistent gain, no promotion; same reused dates and common projected minutes. Three local tests passed, exact script/paired rows archived, new CI pending. All eight predecessor workflows passed. Preserve RC1 and all 55 sources.
+
+### December 1 NBA contest 137472 operational repair
+
+The hosted preview identified its source as `dev/streamlit-runtime-validation`. It accepted both original uploads, reviewed 208 players, reached the generation control and exported all reviewed scores. Refresh returned to empty upload controls. Hosted owner-authenticated active-slate save, readback and backup recovery remain open. The repaired draft supports a contest-bound evidence file that can be replayed with the existing checkpoint controls. Before generating candidates, check current availability and source times. A fresh availability report can change the eligible pool.
+
+The original FanDuel and DAILY files support 167 strict rows, 14 unique missing-salary recoveries, 26 absent projections and one different-team/game conflict. Preserve the provider's publication and retrieval times. The dated PropSims DFS table and Daily Fantasy Fuel public forecasts can enter the existing scoring rules. The PropSims game-board if-playing medians, untimed minutes, historical component rates and conditional rotation scenarios remain independent review evidence. The full per-ID comparison, private input hashes and actual hosted export belong with the private contest checkpoint. Final-lock verification and the earlier rolling tasks remain open.

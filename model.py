@@ -87,6 +87,14 @@ def optimizer_pool_report(pool, *, exclude_uncertain=False):
     reason.loc[~eligible] = 'ineligible'
     reason.loc[eligible & ~np.isfinite(score)] = 'missing_or_invalid_projection'
     reason.loc[eligible & score.le(0)] = 'nonpositive_projection'
+    if 'daily_salary_state' in pool:
+        salary_hold = pool.daily_salary_state.eq('malformed') | (
+            pool.daily_salary_state.eq('provided') & pool.daily_salary.ne(pool.salary))
+        reason.loc[eligible & salary_hold] = 'daily_salary_review'
+    if 'questionable_hold' in pool:
+        reason.loc[eligible & pool.questionable_hold.eq(True)] = 'questionable_scenario_hold'
+    if 'prelock_status' in pool:
+        reason.loc[pool.prelock_status.eq('doubtful')] = 'official_doubtful_hold'
     usable = reason.eq('selectable')
     if exclude_uncertain:
         reason.loc[usable & pool.confidence.isin(['low','missing'])] = 'low_confidence_policy'
@@ -125,7 +133,9 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     # player in an open game must still pass the ordinary eligibility checks.
     truly_closed = pinned.fanduel_id.isin(set(closed_players))
     invalid_open = pinned.loc[~truly_closed]
-    if (not invalid_open.eligible.all() or invalid_open.adjusted_fd_points.isna().any()
+    held_ids = set(eligibility_report.loc[eligibility_report.solver_decision.isin(
+        ['official_doubtful_hold', 'daily_salary_review', 'questionable_scenario_hold']), 'fanduel_id'])
+    if (invalid_open.fanduel_id.isin(held_ids).any() or not invalid_open.eligible.all() or invalid_open.adjusted_fd_points.isna().any()
             or not np.isfinite(invalid_open.adjusted_fd_points).all()
             or (invalid_open.adjusted_fd_points <= 0).any()):
         raise ValueError('Open-game pinned players require eligible, finite positive projections.')

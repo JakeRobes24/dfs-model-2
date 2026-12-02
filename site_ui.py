@@ -308,7 +308,7 @@ def render_slate(history_slot):
     if st.button('Clear slate files and results', key='slate_clear_uploads'):
         for key in ('slate_contest','slate_daily','slate_retained_uploads','slate_results',
                     'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
-                    'nba_recovered_candidate_execution','nba_fallback'):
+                    'nba_recovered_candidate_execution','nba_fallback','nba_saved_research'):
             st.session_state.pop(key, None)
     contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
     daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
@@ -416,9 +416,41 @@ def render_slate(history_slot):
             st.error('LineupExperts points must use player IDs from the loaded contest.')
             return
         matched_points += reviewed_points.assign(source=LINEUPEXPERTS_TODAY).to_dict('records')
+    # Re-run freshness and identity checks on every restored research file.
+    from nba_frozen_research import restore_research, combine_history, mark_conditional_pool
+    execution_files = st.session_state['nba_execution'][1]
+    with st.expander('Use a saved full-pool research file'):
+        frozen_upload = st.file_uploader('Contest-bound NBA research JSON', type='json',
+                                         key='slate_frozen_' + sha256(contest_bytes + daily_bytes).hexdigest())
+    frozen_bytes = frozen_upload.getvalue() if frozen_upload is not None else execution_files.get('nba_frozen_research.json')
+    remembered = st.session_state.get('nba_saved_research')
+    binding = (sha256(contest_bytes).hexdigest(), sha256(daily_bytes).hexdigest())
+    if frozen_bytes is None and remembered and remembered[0] == binding:
+        frozen_bytes = remembered[1]
+    frozen_review = None
+    if frozen_bytes is not None:
+        try:
+            saved_history, saved_notes, saved_points, frozen_review = restore_research(
+                frozen_bytes, pool, contest_bytes, daily_bytes, slate, datetime.now(ET))
+            st.session_state['nba_saved_research'] = (binding, frozen_bytes)
+            historical = combine_history(historical, saved_history)
+            matched_notes.extend(saved_notes)
+            matched_points.extend(saved_points)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            st.error(f'Saved research could not be applied: {exc}')
+            return
     now = datetime.now(ET)
     scored, audit = score_slate(pool, historical, matched_notes, matched_points, now,
                               manual_minutes=minutes, manual_history=minutes_history)
+    include_questionable = False
+    if frozen_review is not None:
+        include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
+                                           value=False, key='slate_conditional_' + binding[0])
+        scored = mark_conditional_pool(scored, include_questionable)
+        with st.expander('Saved full-pool research and scoring decisions'):
+            st.dataframe(frozen_review.merge(scored[['fanduel_id', 'minutes_method', 'blend_status',
+                                                     'adjusted_fd_points']], on='fanduel_id', validate='one_to_one'),
+                         hide_index=True)
     missing = int((scored.eligible & ~scored.adjusted_fd_points.gt(0)).sum())
     starters = int(scored.prelock_starter.eq('starter').sum())
     if ceiling is not None:
@@ -449,7 +481,10 @@ def render_slate(history_slot):
                f'{selectable}/{len(solver_pool)} original rows selectable. Each other row has a reason.')
     save_stage('NBA','projection_review','partial' if missing else 'passed',
                {'nba_reviewed_scores.csv':scored.to_csv(index=False).encode(),
-                'nba_reviewed_news.csv':audit.to_csv(index=False).encode()},
+                'nba_reviewed_news.csv':audit.to_csv(index=False).encode(),
+                'nba_review_settings.json':json.dumps({'max_overlap':overlap, 'exclude_low_confidence':exclude,
+                        'include_questionable_scenario':include_questionable}).encode(),
+                **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {})},
                f'{missing} eligible players have no positive usable forecast. DAILY and source decisions retained.')
     st.caption(f'{selectable}/{len(solver_pool)} contest rows selectable under the current settings.')
     with st.expander('See why players were excluded'):

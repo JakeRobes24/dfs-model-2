@@ -375,7 +375,7 @@ def test_prepared_contingency_runtime_survives_news_refresh():
     contest['Injury Indicator'] = ''
     scratch = contest.loc[0, 'Id']
     contest.loc[0, ['Injury Indicator', 'Salary']] = ['Q', 3500]
-    daily.loc[0, ['fantasy', 'minutes']] = [85., 40.]
+    daily.loc[0, ['fantasy', 'minutes', 'salary']] = [85., 40., 3500]
     schedule = [dict(awayTeam={'teamTricode':away}, homeTeam={'teamTricode':home},
                      gameTimeUtc=(_SlateClock.now(ET)+timedelta(minutes=45)).isoformat(), gameStatus=1)
                 for away,home in [('BOS','NYK'),('CHI','TOR')]]

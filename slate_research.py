@@ -17,7 +17,7 @@ import pdfplumber
 
 from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources
-from prelock import REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
+from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
 
 
@@ -332,6 +332,7 @@ def rotowire_research(slate, as_of):
                 continue
             notes.append(dict(player=player.get_text(strip=True), team=team, game=pretip_teams[team],
                               source=RW_MINUTES, independent_group='rotowire', observed_at=as_of.isoformat(),
+                              retrieved_at=as_of.isoformat(), published_at=None,
                               official=False, status='', starter='',
                               role='Projected starter' if label == 'starters' else 'Projected bench',
                               minutes=minutes))
@@ -557,6 +558,7 @@ def nba_house_minutes(slate, as_of):
                 if 0 <= minutes <= 48:
                     notes.append(dict(player=player.get_text(strip=True), team=team, game=f'{away}@{home}',
                                       source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
+                                      retrieved_at=as_of.isoformat(), published_at=None,
                                       official=False, status='', starter='', role='', minutes=minutes))
     if not notes:
         raise ValueError('No NBA House minutes for upcoming games')
@@ -1129,18 +1131,18 @@ def points_consensus(projections, evidence, as_of):
     frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150) & unconditional_mask(frame)].copy()
     news = pd.DataFrame(evidence)
     if not news.empty:
-        affecting = news.loc[news.official.eq(True) & (
-            news.status.str.casefold().isin(OFFICIAL_STATUS) |
-            news.starter.isin(['starter', 'bench'])
-        )].copy()
-        affecting['time'] = pd.to_datetime(affecting.observed_at, utc=True, errors='coerce', format='mixed')
-        newest = affecting.loc[affecting.time.le(as_of)].groupby('fanduel_id').time.max()
+        news['observed_at'] = publication_times(news.observed_at)
+        affecting = official_changes(news.loc[news.observed_at.le(as_of)])
+        newest = affecting.groupby('fanduel_id').observed_at.max()
         if not newest.empty and not frame.empty:
             cutoff = frame.fanduel_id.map(newest)
             frame = frame.loc[cutoff.isna() | frame.time.ge(cutoff)].copy()
-    frame = frame.sort_values('time')
-    frame = frame.loc[~frame.duplicated(['fanduel_id', 'family', 'time'], keep=False)]
-    frame = frame.drop_duplicates(['fanduel_id', 'family'], keep='last')
+    keys = ['fanduel_id', 'family']
+    frame = frame.loc[frame.time.eq(frame.groupby(keys).time.transform('max'))]
+    # Identical replays are one vote. Conflicting latest evidence cannot revive an older row.
+    values = ['points', 'paired_minutes']
+    frame = frame.drop_duplicates(keys + values)
+    frame = frame.loc[~frame.duplicated(keys, keep=False)]
     # Relative recency weights are mathematically equivalent to absolute age weights.
     # Anchoring to each player's latest accepted estimate avoids clock-only score drift.
     relative_age = (frame.groupby('fanduel_id').time.transform('max') - frame.time).dt.total_seconds() / 3600
@@ -1166,7 +1168,8 @@ def points_consensus(projections, evidence, as_of):
                             observed_at=group.time.max().isoformat(), source=', '.join(group.source),
                             source_count=len(group), spread=group.points.max() - group.points.min(),
                             detail=' · '.join(f'{row.family} {row.points:.2f}' for row in group.itertuples()),
-                            inputs_json=group[['source', 'family', 'points', 'time', 'weight', 'paired_minutes']]
+                            inputs_json=group.reindex(columns=['source', 'family', 'points', 'time', 'weight', 'paired_minutes',
+                                                          'retrieved_at', 'projection_basis'])
                                 .rename(columns={'time': 'observed_at'})
                                 .to_json(orient='records', date_format='iso', double_precision=15))
     return pd.DataFrame.from_dict(rows, orient='index', columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
@@ -1181,22 +1184,50 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     if manual_history is not None:
         existing = {norm(name) for name in manual_history.player}
         history = pd.concat([history.loc[~history.player.map(norm).isin(existing)], manual_history], ignore_index=True)
+    # Retrieval timestamps document acquisition. They cannot certify a numerical publication.
+    notes = []
+    for item in evidence:
+        row = dict(item)
+        if pd.notna(row.get('minutes')) and 'published_at' in row:
+            row['observed_at'] = row['published_at']
+        notes.append(row)
+    evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {'retrieved_at', 'published_at'}))
+    reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
+    fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
+    changes = official_changes(fresh)
+    cutoff = changes.groupby('fanduel_id').observed_at.max()
+    if 'team' in pool:
+        teams = pool.set_index('fanduel_id').team
+        transitions = changes.loc[changes.transition | changes.state.map(
+            lambda values: bool(values.intersection({'out', 'inactive', 'suspended', 'doubtful'})))]
+        team_cutoff = transitions.groupby(transitions.fanduel_id.map(teams)).observed_at.max()
+        cutoffs = pd.concat([pd.to_datetime(cutoff, utc=True),
+                             pd.to_datetime(teams.map(team_cutoff), utc=True)], axis=1)
+        player_cutoff = cutoffs.max(axis=1)
+        cutoff = player_cutoff.dropna()
+        for frame in (reviewed, fresh):
+            boundary = frame.fanduel_id.map(cutoff)
+            old = ~frame.official & boundary.notna() & frame.observed_at.lt(boundary)
+            frame.loc[old, 'review'] = 'Predates official player or team change'
+        fresh = fresh.loc[fresh.review.eq('Reviewed')]
+        projections = [row for row in projections if row.get('fanduel_id') not in cutoff or
+                       publication_times(pd.Series([row.get('published_at', row.get('observed_at'))])).iloc[0]
+                       >= cutoff[row['fanduel_id']]]
     if manual_minutes is not None:
-        checked = validate_sources(manual_minutes)
-        published = pd.to_datetime(checked.observed_at, utc=True, errors='coerce')
-        cutoff = pd.Timestamp(as_of)
-        if cutoff.tzinfo is None:
+        if pd.Timestamp(as_of).tzinfo is None:
             raise ValueError('Manual minutes require a timezone-aware as-of time')
-        accepted = (checked.valid_minutes & published.between(cutoff - pd.Timedelta(hours=6), cutoff)
-                    & checked.source.astype('string').fillna('').str.strip().ne(''))
-        manual_minutes = checked.loc[accepted].copy()
+        manual_minutes = validate_sources(manual_minutes)
+        names = pool.fanduel_name.map(norm)
+        by_name = pool.set_index(names).loc[~names.duplicated(False).to_numpy(), 'fanduel_id']
+        gate = manual_minutes.key.map(by_name).map(cutoff)
+        usable = (manual_minutes.valid_minutes & manual_minutes.key.isin(by_name.index)
+                  & manual_minutes.source.astype('string').fillna('').str.strip().ne('')
+                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of)
+                  & (gate.isna() | manual_minutes.observed_at.ge(gate)))
+        manual_minutes = manual_minutes.loc[usable]
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
         result['recent_mpg'] = None
-    # History alone is context. A moderate, same-direction discrepancy in an independent
-    # points model can support a small, explicitly provisional minutes adjustment.
-    reviewed = review_prelock_evidence(pool, pd.DataFrame(evidence, columns=sorted(REQUIRED)), as_of)
-    fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
     independent = points_consensus(projections, fresh.to_dict('records'), as_of)
     for target, field in {
         'independent_fd_points': 'points', 'independent_projection_at': 'observed_at',
@@ -1219,9 +1250,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         {'out', 'inactive', 'suspended', 'doubtful', 'questionable'}), 'fanduel_id'])
     candidates = fresh.loc[fresh.source.isin({RW_MINUTES, PROPSIMS, ROTOGRINDERS, NBA_HOUSE})
                            & fresh.minutes.notna() & fresh.independent_group.ne('')].copy()
-    changes = fresh.loc[fresh.official & (fresh.status.str.casefold().isin(OFFICIAL_STATUS)
-                                         | fresh.starter.str.casefold().isin({'starter', 'bench'}))]
-    latest_news = changes.groupby('fanduel_id').observed_at.max()
+    latest_news = cutoff
     if not latest_news.empty and not candidates.empty:
         cutoff = candidates.fanduel_id.map(latest_news)
         candidates = candidates.loc[cutoff.isna() | candidates.observed_at.ge(cutoff)]
@@ -1250,7 +1279,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     result.loc[corroborated, 'adjusted_fd_points'] = result.fppm * result.adjusted_minutes
     result.loc[corroborated, 'minutes_method'] = 'provisional_corroborated_rotation'
     result.loc[corroborated, 'projection_warning'] = 'Provisional adjustment based on recent rotations and independent estimates'
-    result, audit = apply_prelock(result, pd.DataFrame(evidence, columns=sorted(REQUIRED)), as_of)
+    result, _ = apply_prelock(result, fresh, as_of)
+    audit = reviewed
     uncertain = result.prelock_status.isin(['questionable', 'doubtful']) | result.injury_flag.isin(['Q', 'D', 'GTD'])
     # Verified minutes adjustments and official scratches have priority.
     use_blend = (result.eligible & ~uncertain & ~source_conflict

@@ -1,4 +1,6 @@
 """Apply dated, reviewed pre-lock evidence without replacing the contest pool."""
+from evidence import publication_times, source_family
+
 import numpy as np
 import pandas as pd
 
@@ -7,6 +9,19 @@ REQUIRED = {'fanduel_id', 'source', 'independent_group', 'observed_at', 'officia
 OFFICIAL_OUT = {'out', 'inactive', 'suspended'}
 OFFICIAL_STATUS = OFFICIAL_OUT | {'available', 'probable', 'questionable', 'doubtful'}
 STARTING_STATUS = {'starter', 'bench'}
+
+
+def official_changes(notes):
+    """First observed state and actual transitions. Simultaneous conflicts form a distinct state."""
+    events = []
+    for field, allowed in [('status', OFFICIAL_STATUS), ('starter', STARTING_STATUS)]:
+        rows = notes.loc[notes.official & notes[field].str.casefold().isin(allowed)].copy()
+        rows['state'] = rows[field].str.casefold()
+        states = rows.groupby(['fanduel_id', 'observed_at']).state.agg(frozenset).reset_index()
+        previous = states.groupby('fanduel_id').state.shift()
+        states['transition'] = previous.notna()
+        events.append(states.loc[states.state.ne(previous)])
+    return pd.concat(events, ignore_index=True)
 
 
 def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
@@ -23,11 +38,10 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
         raise ValueError('Evidence age must be positive')
 
     notes = evidence.copy()
-    dated = notes.observed_at.astype('string').fillna('').astype(str).str.strip()
-    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
-    notes['observed_at'] = pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+    notes['observed_at'] = publication_times(notes.observed_at)
     notes['source'] = notes.source.astype('string').fillna('').astype(str).str.strip()
     notes['independent_group'] = notes.independent_group.astype('string').fillna('').astype(str).str.strip().str.casefold()
+    notes['independent_group'] = notes.source.map(source_family).fillna(notes.independent_group)
     notes['official'] = notes.official.astype('string').fillna('').astype(str).str.casefold().isin({'true', '1'})
     for col in ('status', 'starter', 'role'):
         notes[col] = notes[col].astype('string').fillna('').astype(str).str.strip()
@@ -105,8 +119,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
             estimates = entries[entries.minutes.notna() & entries.independent_group.ne('')]
             # Estimates predating a reviewed official role/status change
             # cannot confirm the player's current minutes.
-            changes = official.loc[official.status.str.casefold().isin(OFFICIAL_STATUS)
-                                   | official.starter.str.casefold().isin(STARTING_STATUS)]
+            changes = official_changes(official)
             if not changes.empty:
                 estimates = estimates.loc[estimates.observed_at.ge(changes.observed_at.max())]
             latest = estimates.loc[estimates.observed_at.eq(

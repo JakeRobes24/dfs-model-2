@@ -94,6 +94,8 @@ VERIFIED_SUFFIX_ALIASES = {
     '188444': ('ggjackson', 'gregoryjackson'),
     '189467': ('craigporter', 'craigporterjr'),
     '203719': ('terrenceshannon', 'terrenceshannonjr'),
+    # December 1 original CSVs agree on player, team and game. DAILY lists the suffix.
+    '248944': ('labaronphilon', 'labaronphilonjr'),
     '248950': ('christiananderson', 'christianandersonjr'),
 }
 
@@ -163,7 +165,12 @@ def reconcile_exports(contest_raw, daily_raw):
     daily['daily_key'] = daily.daily_key.map(lambda key: scoped_aliases.get(key, key))
     daily['projected_minutes'] = number(field(daily, 'Minutes')).where(lambda x: x.gt(0) & x.le(48))
     daily['projected_fd_points'] = number(field(daily, 'Fantasy')).where(lambda x: x.ge(0))
-    daily['daily_salary'] = number(field(daily, 'Salary', required=False))
+    salary_text = field(daily, 'Salary', required=False)
+    missing_salary = salary_text.str.upper().isin({'', 'N/A', 'NA'})
+    valid_salary = salary_text.str.fullmatch(r'\$?(?:[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.0+)?')
+    daily['daily_salary'] = number(salary_text.where(valid_salary))
+    daily['daily_salary_state'] = np.select([missing_salary, valid_salary & daily.daily_salary.between(1, 60000)],
+                                          ['missing', 'provided'], default='malformed')
     stat_columns = ['daily_points', 'daily_rebounds', 'daily_assists']
     for column in stat_columns:
         values = number(field(daily, column.removeprefix('daily_'), required=False))
@@ -182,7 +189,7 @@ def reconcile_exports(contest_raw, daily_raw):
     duplicate_keys = set(daily.loc[daily.duplicate_daily, 'daily_key'])
     matched = pool.merge(
         daily.loc[~daily.duplicate_daily, ['daily_key', 'daily_name', 'projected_minutes',
-                                          'projected_fd_points', 'daily_salary', *stat_columns]],
+                                          'projected_fd_points', 'daily_salary', 'daily_salary_state', *stat_columns]],
         on='daily_key', how='left', validate='many_to_one',
     )
     unmatched = matched.daily_name.isna()
@@ -191,11 +198,13 @@ def reconcile_exports(contest_raw, daily_raw):
          matched.fanduel_name.map(norm).ne(matched.daily_name.map(norm))],
         ['ambiguous', 'unmatched', 'known_alias'], default='exact',
     )
+    other_scope = unmatched & matched.daily_key.map(lambda key: key[0]).isin(set(daily.daily_name.map(player_key)))
     matched['import_issue'] = np.select([
-        matched.daily_key.isin(duplicate_keys), unmatched,
+        matched.daily_key.isin(duplicate_keys), other_scope, unmatched,
+        matched.daily_salary_state.eq('malformed'),
         matched.projected_minutes.isna() | matched.projected_fd_points.isna(),
         matched.daily_salary.notna() & matched.daily_salary.ne(matched.salary),
-    ], ['Ambiguous identity', 'No verified DAILY name/team/game match', 'Missing or invalid DAILY minutes/points',
+    ], ['Ambiguous identity', 'DAILY name found under a different team or game', 'No verified DAILY name/team/game match', 'Malformed DAILY salary', 'Missing or invalid DAILY minutes/points',
         'DAILY salary differs. FanDuel salary used.'], default='')
     extra_rows = int((~daily.daily_key.isin(set(pool.daily_key))).sum())
     return matched.drop(columns='daily_key'), str(contest_ids[0]), extra_rows
