@@ -1,0 +1,103 @@
+"""Exact scoring-input receipts for offline reproduction, never fresh evidence.
+
+Capture the already matched inputs to score_slate, including the historical
+summary and manual inputs. Replay at the original cutoff using the same engine;
+do not inject old records into current research or bypass ordinary freshness.
+A receipt records the operator's observed inputs, not proof of source truth or
+pre-tip collection. The outer execution archive binds artifact hashes.
+"""
+from datetime import date, datetime
+from hashlib import sha256
+import json
+import math
+import numpy as np
+import pandas as pd
+
+from slate_execution import CONFIG_BYTES
+from slate_import import reconcile_exports
+from slate_research import score_slate
+from nba_frozen_research import mark_conditional_pool
+
+ARTIFACT = 'nba_scoring_inputs.json'
+MAX_BYTES = 8 * 1024 * 1024
+
+
+def _scalar(value):
+    if value is None or value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, (datetime, date, pd.Timestamp)):
+        return value.isoformat()
+    if isinstance(value, np.generic):
+        return _scalar(value.item())
+    if isinstance(value, float) and not math.isfinite(value):
+        # Do not silently convert invalid infinity into a different input.
+        if math.isnan(value):
+            return None
+        raise ValueError('Infinite values cannot be captured in a scoring receipt.')
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _scalar(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scalar(v) for v in value]
+    raise ValueError('Unsupported scoring receipt value: ' + type(value).__name__)
+
+
+def _frame(frame):
+    if frame is None:
+        return None
+    if not frame.columns.is_unique:
+        raise ValueError('Scoring receipt requires unique input columns.')
+    return dict(columns=list(frame.columns),
+                rows=[[_scalar(v) for v in row] for row in frame.itertuples(index=False, name=None)])
+
+
+def _restore_frame(data):
+    if data is None:
+        return None
+    return pd.DataFrame(data['rows'], columns=data['columns'])
+
+
+def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points, *,
+                           manual_minutes=None, manual_history=None,
+                           include_questionable=False, model_revision=None):
+    stamp = pd.Timestamp(as_of)
+    if pd.isna(stamp) or stamp.tzinfo is None:
+        raise ValueError('Scoring receipt needs an aware original review cutoff.')
+    if type(slate) is not date or type(include_questionable) is not bool:
+        raise ValueError('Scoring receipt needs an exact slate and conditional scenario.')
+    payload = dict(version=1, slate_date=slate.isoformat(), as_of=stamp.isoformat(),
+                   contest_sha256=sha256(contest).hexdigest(),
+                   daily_sha256=sha256(daily).hexdigest(),
+                   policy_sha256=sha256(CONFIG_BYTES).hexdigest(),
+                   model_revision=model_revision, include_questionable=include_questionable,
+                   history=_frame(history), notes=_scalar(notes), points=_scalar(points),
+                   manual_minutes=_frame(manual_minutes), manual_history=_frame(manual_history),
+                   scope='offline score reproduction only; source truth and pre-tip timing not certified')
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
+    if len(raw) > MAX_BYTES:
+        raise ValueError('Scoring input receipt exceeds 8 MiB.')
+    return raw
+
+
+def replay_scoring_inputs(raw, contest, daily, slate, *, expected_model_revision=None):
+    """Run the established scoring engine at the receipt's original review cutoff."""
+    if len(raw) > MAX_BYTES:
+        raise ValueError('Scoring input receipt exceeds 8 MiB.')
+    data = json.loads(raw)
+    if (data.get('version'), data.get('contest_sha256'), data.get('daily_sha256'),
+            data.get('slate_date'), data.get('policy_sha256')) != (
+            1, sha256(contest).hexdigest(), sha256(daily).hexdigest(),
+            slate.isoformat(), sha256(CONFIG_BYTES).hexdigest()):
+        raise ValueError('Scoring receipt does not match original inputs, slate or policy.')
+    if expected_model_revision is not None and data.get('model_revision') != expected_model_revision:
+        raise ValueError('Scoring receipt model revision mismatch.')
+    stamp = pd.Timestamp(data['as_of'])
+    if pd.isna(stamp) or stamp.tzinfo is None or type(data.get('include_questionable')) is not bool:
+        raise ValueError('Invalid scoring receipt cutoff or scenario.')
+    pool, _, _ = reconcile_exports(contest, daily)
+    scored, audit = score_slate(pool, _restore_frame(data['history']), data['notes'],
+                               data['points'], stamp,
+                               manual_minutes=_restore_frame(data['manual_minutes']),
+                               manual_history=_restore_frame(data['manual_history']))
+    return mark_conditional_pool(scored, data['include_questionable']), audit
