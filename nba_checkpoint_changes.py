@@ -75,8 +75,11 @@ def candidate_fingerprint(pool, scope, overlap, exclude, objective):
     if objective not in ('adjusted_fd_points', 'gpp_objective'):
         raise ValueError('Unknown candidate objective.')
     fields = list(dict.fromkeys((*CANDIDATE_FIELDS, objective)))
-    if 'ceiling_fd_points' in pool:
-        fields.append('ceiling_fd_points')
+    # Optional solver gates must also invalidate saved candidates. Preserve
+    # the distinction between an absent field and a present, false/blank one.
+    for field in ('ceiling_fd_points', 'questionable_hold', 'daily_salary_state', 'daily_salary'):
+        if field in pool and field not in fields:
+            fields.append(field)
     if not set(fields) <= set(pool):
         raise ValueError('Complete candidate inputs required.')
     if pool.fanduel_id.isna().any() or not pool.fanduel_id.is_unique:
