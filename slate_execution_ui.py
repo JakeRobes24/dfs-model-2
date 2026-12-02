@@ -66,20 +66,10 @@ def restore_controls(sport, *, on_continue=None):
                     prior = load_execution(root, key, candidate_fallback=True)
                 if execution[0]['sport'] != sport:
                     raise ValueError('This checkpoint belongs to a different sport.')
-                st.session_state.pop(f'{name}_revision', None)
-                st.session_state.pop(f'{name}_fallback', None)
-                st.session_state.pop(f'{name}_recovered_candidate_execution', None)
-                if prior and prior[0] != revision and same_execution_inputs(prior[1], execution):
-                    st.session_state[f'{name}_fallback'] = prior[1]
+                fallback = (prior[1] if prior and prior[0] != revision
+                            and same_execution_inputs(prior[1], execution) else None)
                 st.session_state[f'{name}_resume'] = execution
-                st.session_state[f'{name}_execution'] = execution
-                if revision is not None:
-                    st.session_state[f'{name}_revision'] = (checkpoint_key(execution), revision)
-                    st.session_state[f'{name}_save_receipt'] = {
-                        'scope':checkpoint_key(execution),'revision':revision,
-                        'status':'verified','checked_at':_now()}
-                else:
-                    st.session_state.pop(f'{name}_save_receipt', None)
+                st.session_state[f'{name}_resume_record'] = (revision, fallback)
         except (ValueError, OSError, sqlite3.Error) as exc:
             st.warning(f'Slate recovery unavailable. {exc}')
         saved = st.session_state.get(f'{name}_resume')
@@ -88,11 +78,11 @@ def restore_controls(sport, *, on_continue=None):
             st.caption(f"Recovered {manifest['contest_id']} · {manifest['slate_date']} · "
                        'A fresh review is required before modifying a saved lineup.')
             for field in ('nba_candidates.csv','nfl_alternatives.json','nba_simulation.json',
-                          'nba_scoring_inputs.json'):
+                          'nba_scoring_inputs.json', 'nba_position_component_shadow.json'):
                 if field in files:
                     st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,
                                        key=f'{name}_restore_{field}', on_click='ignore')
-            fallback = st.session_state.get(f'{name}_fallback')
+            revision, fallback = st.session_state.get(f'{name}_resume_record', (None, None))
             if same_execution_inputs(fallback, saved):
                 st.download_button('Download the earlier candidate checkpoint for review', pack(fallback),
                                    'earlier-candidates.zip','application/zip',key=f'{name}_fallback_download',
@@ -100,10 +90,31 @@ def restore_controls(sport, *, on_continue=None):
             st.dataframe(stage_report(saved), hide_index=True)
             if st.button('Continue from verified original files', key=f'{name}_checkpoint_continue',
                          on_click=on_continue):
+                settings = {}
+                if sport == 'NBA':
+                    try:
+                        for field in ('nba_review_settings.json', 'nba_solver_settings.json'):
+                            values = json.loads(files.get(field, b'{}'))
+                            if not isinstance(values, dict):
+                                raise ValueError('Checkpoint settings require a JSON object.')
+                            settings.update(values)
+                    except ValueError as exc:
+                        st.warning(f'Slate settings could not be recovered. {exc}')
+                        return None
                 st.session_state.pop(f'{name}_resume', None)
-                settings = json.loads(files.get('nba_review_settings.json', b'{}')) if sport=='NBA' else {}
-                if sport=='NBA':
-                    settings.update(json.loads(files.get('nba_solver_settings.json', b'{}')))
+                st.session_state.pop(f'{name}_resume_record', None)
+                st.session_state.pop(f'{name}_revision', None)
+                st.session_state.pop(f'{name}_save_receipt', None)
+                st.session_state.pop(f'{name}_fallback', None)
+                st.session_state.pop(f'{name}_recovered_candidate_execution', None)
+                st.session_state[f'{name}_execution'] = saved
+                if fallback is not None:
+                    st.session_state[f'{name}_fallback'] = fallback
+                if revision is not None:
+                    scope = checkpoint_key(saved)
+                    st.session_state[f'{name}_revision'] = (scope, revision)
+                    st.session_state[f'{name}_save_receipt'] = {
+                        'scope':scope,'revision':revision,'status':'verified','checked_at':_now()}
                 if sport=='NBA':
                     st.session_state.pop('nba_saved_research', None)
                     binding = tuple(sha256(files[n]).hexdigest() for n in ('contest.csv', 'daily.csv'))

@@ -308,11 +308,18 @@ def render_slate(history_slot):
     if st.button('Clear slate files and results', key='slate_clear_uploads'):
         for key in ('slate_contest','slate_daily','slate_retained_uploads','slate_results',
                     'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
+                    'nba_resume_record','nba_revision','nba_save_receipt',
                     'nba_recovered_candidate_execution','nba_fallback','nba_saved_research'):
             st.session_state.pop(key, None)
-    contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
-    daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
+    uploads = st.container()
     restored = restore_controls('NBA')
+    if restored:
+        # Widgets from a different open slate must not override the restored pair on rerun.
+        st.session_state.pop('slate_contest', None)
+        st.session_state.pop('slate_daily', None)
+    with uploads:
+        contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest')
+        daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily')
     now = datetime.now(ET)
     def snapshot(upload):
         if upload is None:
@@ -357,8 +364,15 @@ def render_slate(history_slot):
         except ValueError:
             pass
     latest = now.date() + timedelta(days=1)
-    slate = st.date_input('Slate date (ET)', min(suggested_date, latest), max_value=latest,
-                          key=f'slate_date_{contest_id}')
+    date_key = f'slate_date_{contest_id}'
+    if restored:
+        manifest = st.session_state['nba_execution'][0]
+        saved_date = date.fromisoformat(manifest['slate_date'])
+        if manifest['contest_id'] != contest_id or saved_date > latest:
+            st.error('Saved slate ID or date does not match the supported original contest.')
+            return
+        st.session_state[date_key] = saved_date
+    slate = st.date_input('Slate date (ET)', min(suggested_date, latest), max_value=latest, key=date_key)
     st.write(f'**FanDuel contest {contest_id}** · {slate:%b %d} · {pool.game.nunique()} games · {len(pool)} players')
     start('NBA', slate, contest_id, pair)
     save_stage('NBA', 'reconciliation', 'passed', {'nba_reconciliation.csv':pool.to_csv(index=False).encode()},
@@ -1693,6 +1707,16 @@ def render_slate(history_slot):
                 st.warning(f'Ownership comparison unavailable: {exc}')
     hashes = (sha256(contest_bytes).hexdigest(), sha256(daily_bytes).hexdigest())
     archive_pool = archive_ownership(reviewed_export, *archived_ownership) if archived_ownership else reviewed_export
+    from nba_position_component_ui import ARTIFACT as COMPONENT_SHADOW, render_position_component_shadow
+    component_receipt, component_summary = render_position_component_shadow(
+        scored, rotation_rows, solver_pool, slate=slate, schedule=schedule, complete=complete,
+        started=started, clock=lambda: datetime.now(ET), scoring_as_of=scoring_as_of,
+        scoring_receipt=scoring_receipt, execution=st.session_state['nba_execution'],
+        settings=dict(max_overlap=overlap, exclude_low_confidence=exclude, objective=objective,
+                      include_questionable_scenario=include_questionable),
+    )
+    if component_summary is not None:
+        archive_pool = archive_pool.join(component_summary, on='fanduel_id', validate='one_to_one')
     execution = st.session_state.get('slate_optimizer_execution')
     if lineups is not None and execution is not None and execution[0] == candidate_key:
         archive_pool = archive_pool.assign(replay_optimizer_execution_json=json.dumps(
@@ -1722,7 +1746,8 @@ def render_slate(history_slot):
                    'No matched market evidence captured. Missing quotes do not affect the baseline.')
     save_stage('NBA','preservation','passed',
                {'nba_reviewed_evidence.csv':archive_pool.to_csv(index=False).encode(),
-                **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {})},
+                **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {}),
+                **({COMPONENT_SHADOW:component_receipt} if component_receipt is not None else {})},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
                retain=(STARTER_ARCHIVE,))
     with st.expander('Archived reference-board coverage'):

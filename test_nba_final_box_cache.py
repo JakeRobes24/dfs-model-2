@@ -69,3 +69,28 @@ def test_ranked_history_refuses_to_bridge_unknown_calendar_date():
          patch('slate_research.read_box',side_effect=rows):
         result,_ = recent_boxscores(slate,{'BOS@NYK'},days_back=3,include_schedule_ranks=True)
     assert {r['game_date']:r['prior_team_game_rank'] for r in result} == {first:1,last:None}
+
+
+def test_regular_schedule_rank_requires_matching_box_and_preserves_other_rank():
+    slate = date(2026, 12, 4)
+    schedule = {
+        slate - timedelta(days=rank): [dict(
+            awayTeam={'teamTricode': 'BOS'}, homeTeam={'teamTricode': 'NYK'},
+            gameId=f'{prefix}260000{rank}', gameStatus=3,
+        )] for rank, prefix in enumerate(('002', '006', '002'), 1)
+    }
+
+    def rows(game, _url):
+        game_id = game['gameId']
+        day = slate - timedelta(days=int(game_id[-1]))
+        return [dict(team='BOS', game_id=game_id, game_date=day, game='BOS@NYK'),
+                dict(team='NYK', game_id=game_id, game_date=day, game='NYK@CHI')]
+
+    with patch('slate_research.games_for_date', side_effect=schedule.__getitem__), \
+         patch('slate_research.nba_page', side_effect=lambda url: {'game': {'gameId': url.split('/')[-2][-10:]}}), \
+         patch('slate_research.read_box', side_effect=rows):
+        result, _ = recent_boxscores(slate, {'BOS@NYK'}, days_back=3, include_schedule_ranks=True)
+    ranks = {r['game_id']: (r['prior_team_game_rank'], r['prior_team_regular_game_rank'])
+             for r in result if r['team'] == 'BOS'}
+    assert ranks == {'0022600001': (1, 1), '0062600002': (2, None), '0022600003': (3, 2)}
+    assert all(r['prior_team_regular_game_rank'] is None for r in result if r['team'] == 'NYK')

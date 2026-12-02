@@ -184,6 +184,7 @@ def read_box(game, url):
     game_day = pd.to_datetime(game.get('gameTimeUTC'), utc=True, errors='coerce')
     if pd.isna(game_day) or game.get('gameStatus') != 3:
         return rows
+    observed_final = datetime.now(ET).isoformat()
     from nba_matchup_context import team_box_context
     context = team_box_context(game)
     for club in (away, home):
@@ -197,6 +198,9 @@ def read_box(game, url):
             if name and minutes:
                 rows.append(dict(player=name, team=team, game=game_code, minutes=minutes,
                                  game_date=game_day.tz_convert(ET).date(),
+                                 game_id=str(game.get('gameId') or ''), position=player.get('position'),
+                                 effective_at=observed_final, effective_basis='verified_final_observation',
+                                 retrieved_at=observed_final, published_at=None,
                                  started=str(player['starter']) == '1' if 'starter' in player else None,
                                  nba_id=str(player.get('personId') or ''), source=url,
                                  teammates_played=tuple(sorted(played)), teammates_absent=tuple(sorted(absent)),
@@ -210,8 +214,10 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
                      include_schedule_ranks=False):
     teams = {team for game in games for team in game.split('@')}
     previous = {team: [] for team in teams}
+    regular_count = Counter()
     schedule_loaded = 0
     prior_ranks = {}
+    prior_regular_ranks = {}
     uninterrupted = True
 
     def dates(day):
@@ -253,6 +259,9 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
                         previous[team].append((day, game_id, away, home))
                         if include_schedule_ranks and uninterrupted:
                             prior_ranks[game_id,team] = len(previous[team])
+                            if game_id.startswith('002'):
+                                regular_count[team] += 1
+                                prior_regular_ranks[game_id,team] = regular_count[team]
         scheduled = sorted({game for rows in previous.values() for game in rows})
         responses = list(workers.map(load, scheduled))
     cached_count = sum(hit for _, hit in responses)
@@ -263,10 +272,12 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
     if not include_schedule_ranks:
         return [row for rows, _ in responses for row in rows], status
     annotated = []
-    for (_, game_id, _, _), (rows, _) in zip(scheduled,responses):
+    for (_, game_id, away, home), (rows, _) in zip(scheduled,responses):
         for row in rows:
             rank = prior_ranks.get((game_id,row['team']))
-            annotated.append(dict(row, prior_team_game_rank=rank))
+            regular_rank = (prior_regular_ranks.get((game_id, row['team']))
+                            if row.get('game_id') == game_id and row.get('game') == f'{away}@{home}' else None)
+            annotated.append(dict(row, prior_team_game_rank=rank, prior_team_regular_game_rank=regular_rank))
     return annotated, status
 
 
