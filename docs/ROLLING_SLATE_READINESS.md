@@ -612,3 +612,7 @@ Verified solver predecessor 36f3aee: 1,367 tests and 12 subtests, all 12 workflo
 ### December 2 NBA scoring input capture and replay
 
 Verified predecessor cc275d7: 1,368 tests, 12 subtests, all 12 workflows green. Draft 19f9bc6 captures matched scoring evidence and manual/history inputs with original hashes, revision, policy and cutoff; saves the receipt in the ordinary checkpoint and exposes offline reproduction at the original cutoff, not live evidence. Aligns ordinary officially-questionable holds with explicit recovered-scenario opt-in. This is a draft selection safeguard; no scoring weight changes. Regression 46822060808 pending at initial inspection. Still need real-slate reproduction, complete source collection and hosted persistence/recovery. See [handoff](RC1_CODEX_HANDOFF.md). Preserve original NBA/NFL roadmap, no production deployment, MLB deferred.
+
+### December 2 numerical evidence chronology and basis guards
+
+Verified 19f9bc6: 1,370 tests, 12 subtests, all 12 workflows passed. Draft d583b10 extends conditional minutes and supplied retrieval chronology validation to shared pre-lock, independent points and manual minutes scoring; eleven new regression cases, full gate 46823169097 pending. Legacy absent retrieval metadata is not certified. No scoring weight change. Preserve all earlier predictive research, P0/P1 persistence and comprehensive timed acquisition, NFL backlog, no production deployment. [Handoff](RC1_CODEX_HANDOFF.md).
