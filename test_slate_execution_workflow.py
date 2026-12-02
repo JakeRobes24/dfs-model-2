@@ -120,7 +120,17 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     first.file_uploader(key='slate_daily').upload('daily.csv',daily,'text/csv').run()
     first.button(key='slate_optimize').click().run()
     assert not first.exception
+    before_breadth = first.session_state['nba_execution'][1]['nba_candidates.csv']
+    breadth_button = next(b for b in first.button if b.label == 'Compare alternative constructions')
+    breadth_button.click().run(timeout=45)
+    assert not first.exception
     original = first.session_state['nba_execution']
+    assert original[1]['nba_candidates.csv'] == before_breadth
+    breadth_files = ('nba_breadth_candidates.csv','nba_breadth_audit.csv','nba_breadth_receipt.json')
+    assert set(breadth_files) <= original[1].keys()
+    breadth_receipt = json.loads(original[1]['nba_breadth_receipt.json'])
+    assert breadth_receipt['historical_replay'] is True
+    assert breadth_receipt['objective'] == 'adjusted_fd_points'
     assert {'nba_daily_player_review.csv','nba_daily_review_summary.json','nba_rate_review.csv',
             'nba_history_readiness.csv','nba_reference_forecasts.csv','nba_research_checklist.csv'} <= original[1].keys()
     settings = json.loads(original[1]['nba_solver_settings.json'])
@@ -132,6 +142,7 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     restored = fresh.session_state['nba_resume']
     assert restored[1]['contest.csv']==contest and restored[1]['daily.csv']==daily
     assert restored[1]['nba_candidates.csv']==original[1]['nba_candidates.csv']
+    assert all(restored[1][name] == original[1][name] for name in breadth_files)
     assert restored[1]['nba_solver_settings.json']==original[1]['nba_solver_settings.json']
     assert restored[1]['nba_daily_player_review.csv']==original[1]['nba_daily_player_review.csv']
     # Restart uses the saved pair even though neither new widget received input bytes.
