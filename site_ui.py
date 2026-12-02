@@ -299,6 +299,38 @@ def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes
         return False
 
 
+def _archived_candidates(execution):
+    if execution is None:
+        return None
+    manifest, files = execution
+    raw = files.get('nba_candidates.csv')
+    if not raw:
+        return None
+    scope = (manifest['contest_id'], manifest['slate_date'],
+             sha256(files['contest.csv']).hexdigest(), sha256(files['daily.csv']).hexdigest())
+    saved_at = manifest['stages'].get('optimization', {}).get('observed_at')
+    return scope, raw, saved_at
+
+
+def _show_archived_candidates(raw, saved_at, *, expanded):
+    fields = {'lineup': 'Lineup', 'slot': 'Slot', 'fanduel_id': 'FanDuel ID',
+              'player': 'Player', 'salary': 'Salary', 'adjusted_fd_points': 'Saved FD points'}
+    with st.expander('Recovered candidates · read-only', expanded=expanded):
+        st.caption('Saved projections from the recovered checkpoint. Review current availability, projections and locks before entry.')
+        if saved_at:
+            st.caption(f'Candidate checkpoint recorded {saved_at}.')
+        try:
+            rows = pd.read_csv(BytesIO(raw), usecols=list(fields), dtype={'fanduel_id': str})
+            if rows.empty:
+                raise ValueError('The saved candidate CSV contains no rows.')
+        except (ValueError, TypeError) as exc:
+            st.warning(f'Saved candidate preview unavailable. {exc}')
+        else:
+            st.dataframe(rows[list(fields)].rename(columns=fields), hide_index=True)
+        st.download_button('Download recovered candidate CSV', raw, 'recovered_candidates.csv',
+                           mime='text/csv', key='nba_archived_candidate_download', on_click='ignore')
+
+
 def render_slate(history_slot):
     st.header('1. Upload your slate')
     st.caption('FanDuel NBA classic · nine unique players · $60,000 cap')
@@ -310,10 +342,16 @@ def render_slate(history_slot):
         for key in ('slate_retained_uploads','slate_results',
                     'last_complete_portfolio','late_swap_result','nba_execution','nba_resume',
                     'nba_resume_record','nba_revision','nba_save_receipt',
-                    'nba_recovered_candidate_execution','nba_fallback','nba_saved_research'):
+                    'nba_recovered_candidate_execution','nba_archived_candidate_reference',
+                    'nba_fallback','nba_saved_research'):
             st.session_state.pop(key, None)
     uploads = st.container()
     restored = restore_controls('NBA')
+    if restored:
+        # A saved result remains readable across model revisions. The existing
+        # late-refresh safeguard keeps its own stricter compatibility check.
+        st.session_state['nba_archived_candidate_reference'] = _archived_candidates(
+            st.session_state.get('nba_recovered_candidate_execution'))
     generation = st.session_state.get('nba_upload_generation', 0)
     if clear_uploads or restored:
         # Remount the browser uploaders so stale file chips cannot survive recovery or clear.
@@ -1230,6 +1268,12 @@ def render_slate(history_slot):
         except ValueError as exc:
             st.error(str(exc))
     st.header('4. Review results')
+    archived = st.session_state.get('nba_archived_candidate_reference')
+    if archived is not None:
+        if archived[0] == prepared_key:
+            _show_archived_candidates(archived[1], archived[2], expanded=key not in st.session_state)
+        else:
+            st.session_state.pop('nba_archived_candidate_reference', None)
     prior = st.session_state.get('last_complete_portfolio')
     if prior is not None and prior[0] == prepared_key:
         active = st.session_state.get(key)

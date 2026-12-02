@@ -126,13 +126,14 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     assert not first.exception
     original = first.session_state['nba_execution']
     assert original[1]['nba_candidates.csv'] == before_breadth
+    import pandas as pd
+    from io import BytesIO
+    saved_candidates = pd.read_csv(BytesIO(before_breadth))
     breadth_files = ('nba_breadth_candidates.csv','nba_breadth_audit.csv','nba_breadth_receipt.json')
     assert set(breadth_files) <= original[1].keys()
     from nba_scoring_inputs import ARTIFACT, replay_scoring_inputs
     assert ARTIFACT in original[1]
     replay, _ = replay_scoring_inputs(original[1][ARTIFACT],contest,daily,date(2026,11,29))
-    import pandas as pd
-    from io import BytesIO
     reviewed = pd.read_csv(BytesIO(original[1]['nba_reviewed_scores.csv']))
     assert replay.fanduel_id.tolist() == reviewed.fanduel_id.tolist()
     assert replay.adjusted_fd_points.tolist() == pytest.approx(reviewed.adjusted_fd_points.tolist())
@@ -153,13 +154,38 @@ def test_nba_site_recovers_candidates_via_fresh_session(tmp_path,monkeypatch):
     assert all(restored[1][name] == original[1][name] for name in (*breadth_files, ARTIFACT))
     assert restored[1]['nba_solver_settings.json']==original[1]['nba_solver_settings.json']
     assert restored[1]['nba_daily_player_review.csv']==original[1]['nba_daily_player_review.csv']
+    # A different current review must not relabel projections in the saved results.
+    from slate_research import DFF, PROPSIMS
+
+    def changed_research(day, as_of):
+        return [], [dict(player='Fixture Player 0', team='ATL', game='ATL@BOS',
+                         source=source, points=53, observed_at=as_of.isoformat())
+                    for source in (DFF, PROPSIMS)], []
+
+    monkeypatch.setattr('site_ui.public_research', changed_research)
     # Restart uses the saved pair even though neither new widget received input bytes.
     fresh.button(key='nba_checkpoint_continue').click().run()
     assert not fresh.exception and fresh.session_state['slate_retained_uploads'][0].data==contest
+    assert any(exp.label == 'Recovered candidates · read-only' for exp in fresh.expander)
+    archived = next(table.value for table in fresh.dataframe if 'Saved FD points' in table.value)
+    assert archived['FanDuel ID'].tolist() == saved_candidates.fanduel_id.tolist()
+    assert archived['Saved FD points'].tolist() == saved_candidates.adjusted_fd_points.tolist()
+    assert fresh.session_state['nba_archived_candidate_reference'][1] == before_breadth
+    assert 'slate_results' not in fresh.session_state
+    assert 'nba_candidates.csv' not in fresh.session_state['nba_execution'][1]
+    current = pd.read_csv(BytesIO(fresh.session_state['nba_execution'][1]['nba_reviewed_scores.csv']))
+    assert current.adjusted_fd_points.iloc[0] != reviewed.adjusted_fd_points.iloc[0]
     from site_ui import _recovered_portfolio_for_refresh
     earlier = fresh.session_state['nba_recovered_candidate_execution']
     assert _recovered_portfolio_for_refresh(earlier,date(2026,11,29),original[0]['contest_id'],contest,daily)
     assert not _recovered_portfolio_for_refresh(earlier,date(2026,11,29),original[0]['contest_id'],contest,daily+b'\n')
+    # A read-only old-model display cannot qualify as a current late-news refresh.
+    monkeypatch.setattr('slate_execution_ui._model_revision', lambda: 'b'*40)
+    fresh.run()
+    assert not fresh.exception
+    assert any(exp.label == 'Recovered candidates · read-only' for exp in fresh.expander)
+    assert 'nba_recovered_candidate_execution' not in fresh.session_state
+    assert not _recovered_portfolio_for_refresh(earlier,date(2026,11,29),original[0]['contest_id'],contest,daily)
 
 
 def test_portfolio_comparison_uses_joint_draws_and_same_entry_count():
