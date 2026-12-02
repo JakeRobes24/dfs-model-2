@@ -51,19 +51,27 @@ def _stamp(value):
     return stamp.astimezone(timezone.utc)
 
 
-def new_execution(sport, slate_date, contest_id, contest, daily, *, names, observed_at, model_version):
+def new_execution(sport, slate_date, contest_id, contest, daily, *, names, observed_at, model_version,
+                  daily_omitted=False):
     if sport not in {'NBA', 'NFL'} or type(slate_date) is not date or not re.fullmatch(r'\d{1,12}', str(contest_id)):
         raise ValueError('Exact sport, slate date and contest ID required.')
-    if len(names) != 2 or any(not isinstance(n, str) or Path(n).name != n or not n for n in names):
+    if (type(daily_omitted) is not bool or (daily_omitted and sport != 'NBA') or len(names) != 2
+            or (daily_omitted and names[1] is not None)
+            or any(not isinstance(n, str) or Path(n).name != n or not n
+                   for n in (names[:1] if daily_omitted else names))):
         raise ValueError('Exact original filenames required.')
-    if not all(isinstance(x, bytes) and 0 < len(x) <= 8*1024*1024 for x in (contest, daily)):
+    if (not isinstance(contest, bytes) or not 0 < len(contest) <= 8*1024*1024
+            or not isinstance(daily, bytes) or (daily != b'' if daily_omitted else not 0 < len(daily) <= 8*1024*1024)):
         raise ValueError('Two original CSVs of up to 8 MiB each are required.')
     model_version = model_version if re.fullmatch(r'[0-9a-f]{40}', model_version or '') else None
     manifest = dict(version=1, sport=sport, slate_date=slate_date.isoformat(), contest_id=str(contest_id),
                     model_version=model_version, original_names=list(names), stages={})
+    if daily_omitted:
+        manifest['daily_omitted'] = True
     files = {'contest.csv': contest, 'daily.csv': daily, 'execution_policy.json': CONFIG_BYTES}
     return record((manifest, files), 'import', 'passed', observed_at=observed_at,
-                  evidence=files, detail='Original upload bytes and the execution policy captured.')
+                  evidence=files, detail=('Original contest bytes, explicit DAILY omission and the execution policy captured.'
+                                          if daily_omitted else 'Original upload bytes and the execution policy captured.'))
 
 
 def record(execution, stage, status, *, observed_at, evidence=None, detail):
@@ -71,7 +79,9 @@ def record(execution, stage, status, *, observed_at, evidence=None, detail):
     if stage not in STAGES or status not in STATUSES or not isinstance(detail, str) or not detail.strip():
         raise ValueError('Known stage, status, and evidence explanation required.')
     evidence = evidence or {}
-    if any(n == 'manifest.json' or not ARTIFACT.fullmatch(n) or not isinstance(data, bytes) or not data
+    permitted_empty = {'daily.csv'} if stage == 'import' and manifest.get('daily_omitted') is True else set()
+    if any(n == 'manifest.json' or not ARTIFACT.fullmatch(n) or not isinstance(data, bytes)
+           or (not data and n not in permitted_empty)
            for n,data in evidence.items()):
         raise ValueError('Invalid checkpoint evidence.')
     if status == 'passed' and (not evidence or any(manifest['stages'].get(p, {}).get('status') != 'passed'
@@ -152,7 +162,11 @@ def unpack(raw):
             raise ValueError('Invalid checkpoint scope.')
         date.fromisoformat(manifest['slate_date'])
         names = manifest['original_names']
-        if len(names) != 2 or any(Path(n).name != n or not n for n in names):
+        daily_omitted = manifest.get('daily_omitted', False)
+        if (type(daily_omitted) is not bool or len(names) != 2
+                or (daily_omitted and (manifest['sport'] != 'NBA' or names[1] is not None))
+                or daily_omitted != (files['daily.csv'] == b'')
+                or any(Path(n).name != n or not n for n in (names[:1] if daily_omitted else names))):
             raise ValueError('Invalid original filenames.')
         stages = manifest['stages']
         if (stages['import']['status'] != 'passed' or not

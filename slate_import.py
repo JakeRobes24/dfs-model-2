@@ -116,7 +116,9 @@ def matchup_key(game):
 
 def reconcile_exports(contest_raw, daily_raw):
     contest = read_export(contest_raw, {'id', 'salary', 'game'})
-    daily = read_export(daily_raw, {'player', 'minutes', 'fantasy'})
+    daily_omitted = daily_raw == b''
+    daily = (pd.DataFrame(columns=['Player', 'Team', 'GameInfo', 'Minutes', 'Fantasy'], dtype='str')
+             if daily_omitted else read_export(daily_raw, {'player', 'minutes', 'fantasy'}))
     # Some FanDuel templates carry entry fields to the left of the player list.
     id_columns = [col for col in contest if re.fullmatch(r'id(?:\.\d+)?', col.strip(), re.I)]
     player_id_columns = [col for col in id_columns if contest[col].str.fullmatch(r'\d+-\d+').any()]
@@ -204,7 +206,9 @@ def reconcile_exports(contest_raw, daily_raw):
         matched.daily_salary_state.eq('malformed'),
         matched.projected_minutes.isna() | matched.projected_fd_points.isna(),
         matched.daily_salary.notna() & matched.daily_salary.ne(matched.salary),
-    ], ['Ambiguous identity', 'DAILY name found under a different team or game', 'No verified DAILY name/team/game match', 'Malformed DAILY salary', 'Missing or invalid DAILY minutes/points',
+    ], ['Ambiguous identity', 'DAILY name found under a different team or game',
+        'DAILY export not provided' if daily_omitted else 'No verified DAILY name/team/game match',
+        'Malformed DAILY salary', 'Missing or invalid DAILY minutes/points',
         'DAILY salary differs. FanDuel salary used.'], default='')
     extra_rows = int((~daily.daily_key.isin(set(pool.daily_key))).sum())
     return matched.drop(columns='daily_key'), str(contest_ids[0]), extra_rows

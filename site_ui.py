@@ -334,7 +334,7 @@ def _show_archived_candidates(raw, saved_at, *, expanded):
 def render_slate(history_slot):
     st.header('1. Upload your slate')
     st.caption('FanDuel NBA classic · nine unique players · $60,000 cap')
-    from slate_upload_session import SlateUpload, select_upload_pair
+    from slate_upload_session import NO_DAILY, SlateUpload, select_upload_pair
     # Widget metadata can outlive its uploaded bytes on a rerun. Keep the exact
     # reconciled pair in this user's session, never in a shared Streamlit cache.
     clear_uploads = st.button('Clear slate files and results', key='slate_clear_uploads')
@@ -361,6 +361,10 @@ def render_slate(history_slot):
     with uploads:
         contest = st.file_uploader('FanDuel contest CSV', type='csv', key='slate_contest' + suffix)
         daily = st.file_uploader('DAILY projection CSV', type='csv', key='slate_daily' + suffix)
+        no_daily_key = 'slate_without_daily' + suffix
+        if restored and restored[1] == NO_DAILY:
+            st.session_state[no_daily_key] = True
+        without_daily = daily is None and st.checkbox('Use independent research without a DAILY export', key=no_daily_key)
     now = datetime.now(ET)
     def snapshot(upload):
         if upload is None:
@@ -372,16 +376,16 @@ def render_slate(history_slot):
     try:
         incoming = restored or (snapshot(contest), snapshot(daily))
         retained = st.session_state.get('slate_retained_uploads')
-        pair, recovered = select_upload_pair(*incoming, retained)
+        pair, recovered = select_upload_pair(*incoming, retained, without_daily=without_daily)
         if pair is None:
             # A changed or invalid partial upload invalidates the old pair;
             # subsequent widget loss must not resurrect the previous slate.
             if retained is not None:
                 st.session_state.pop('slate_retained_uploads', None)
             if any(item is not None for item in incoming):
-                st.info('Both matching CSV files must be available. A changed or incomplete pair cannot be mixed with earlier inputs.')
+                st.info('Upload the matching contest and DAILY files, or explicitly continue without DAILY. A changed upload cannot be mixed with earlier inputs.')
             elif retained is None:
-                st.caption('Upload both CSVs to begin. If filenames remain visible but research disappears, reload the two files.')
+                st.caption('Upload the contest CSV and matching DAILY export, or explicitly continue without DAILY.')
             with history_slot:
                 render_history_panel()
             return
@@ -395,6 +399,8 @@ def render_slate(history_slot):
             st.warning('Recovered the last reconciled CSV pair from this session. Check the filenames and contest below; use Clear slate files and results to replace them.')
         if restored or recovered:
             st.caption(f'{contest_copy.name} · {daily_copy.name}')
+        if daily_copy == NO_DAILY:
+            st.info('DAILY export omitted. Players need supported independent evidence before they can enter the optimizer.')
     except (ValueError, OSError, KeyError) as exc:
         st.error(str(exc))
         return

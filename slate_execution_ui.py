@@ -14,7 +14,7 @@ import streamlit as st
 from slate_execution import (CONFIG_BYTES, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
                              new_execution, pack, record, same_execution_inputs, save_execution, stage_report, unpack)
 from slate_execution_github import BRANCH, GitHubSlateStore
-from slate_upload_session import SlateUpload
+from slate_upload_session import NO_DAILY, SlateUpload
 
 
 def _root():
@@ -174,7 +174,7 @@ def restore_controls(sport, *, on_continue=None):
                     if type(settings.get('exclude_low_confidence')) is bool:
                         st.session_state['slate_exclude'] = settings['exclude_low_confidence']
                     st.session_state['slate_gpp'] = settings.get('objective')=='gpp_objective'
-                return tuple(SlateUpload(n, files[key]) for n,key in
+                return tuple(NO_DAILY if n is None else SlateUpload(n, files[key]) for n,key in
                              zip(manifest['original_names'], ('contest.csv','daily.csv')))
     return None
 
@@ -187,7 +187,8 @@ def start(sport, slate, contest_id, pair):
                            current[1]['execution_policy.json'], current[0]['model_version']) != (
             f'{sport}/{slate.isoformat()}/{contest_id}', pair[0].data, pair[1].data, CONFIG_BYTES, model_version):
         current = new_execution(sport, slate, contest_id, pair[0].data, pair[1].data,
-                                names=[p.name for p in pair], observed_at=_now(), model_version=model_version)
+                                names=[None if p.omitted else p.name for p in pair], observed_at=_now(),
+                                model_version=model_version, daily_omitted=pair[1].omitted)
         st.session_state[key] = current
         _save_change(sport)
     name = sport.lower()
