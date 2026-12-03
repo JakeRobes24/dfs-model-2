@@ -92,7 +92,12 @@ def test_rolling_metadata_freezes_current_assets_and_requires_completed_year_pin
     import json
     import nba_hoopr_history as capture
 
+    monkeypatch.setenv('DFS_RELEASE_METADATA_TOKEN', 'fixture-token')
+
     def response(request, timeout):
+        assert request.full_url.startswith(capture.RELEASE_API)
+        assert request.get_header('Authorization') == 'Bearer fixture-token'
+        assert 'Authorization' not in request.headers
         tag=request.full_url.rsplit('/',1)[-1]
         matches=[]
         for i,(name,(kind,size,digest)) in enumerate(ASSETS.items(),start=1):
@@ -126,8 +131,10 @@ def test_rolling_metadata_freezes_current_assets_and_requires_completed_year_pin
 
 def test_rolling_download_retries_stale_bytes_but_stays_on_frozen_digest(monkeypatch,tmp_path):
     import nba_hoopr_history as capture
+    monkeypatch.setenv('DFS_RELEASE_METADATA_TOKEN', 'fixture-token')
     calls=[]
     def fetch(request,timeout):
+        assert request.get_header('Authorization') is None
         calls.append(request.full_url)
         return io.BytesIO(b'older' if len(calls)==1 else b'exact')
     monkeypatch.setattr(capture,'urlopen',fetch)

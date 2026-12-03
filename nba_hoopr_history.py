@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 from math import isfinite
+import os
 from pathlib import Path
 import re
 from statistics import mean
@@ -56,10 +57,14 @@ def profile_assets(profile):
 def release_manifest(assets=ASSETS, *, current_season=CURRENT_SEASON):
     """Resolve the published digests before download; freeze both same-run versions."""
     resolved = {}
+    token = os.environ.get('DFS_RELEASE_METADATA_TOKEN', '').strip()
     for tag in sorted({v[0] for v in assets.values()}):
         url = RELEASE_API + tag
         headers = {**HEADERS, 'Accept': 'application/vnd.github+json'}
-        with urlopen(Request(url, headers=headers), timeout=20) as response:
+        request = Request(url, headers=headers)
+        if token:
+            request.add_unredirected_header('Authorization', f'Bearer {token}')
+        with urlopen(request, timeout=20) as response:
             raw = response.read(2_000_001)
         if len(raw) > 2_000_000:
             raise ValueError('Oversized GitHub release metadata')

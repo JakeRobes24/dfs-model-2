@@ -22,6 +22,8 @@ jobs:
         with:
           python-version: '3.11'
       - name: Capture the published asset versions and run the fixed-cutoff replay
+        env:
+          DFS_RELEASE_METADATA_TOKEN: ${{ github.token }}
         run: python nba_hoopr_history.py --profile release --output research-output
       - name: Preserve acquisition and evaluation evidence
         if: always()
