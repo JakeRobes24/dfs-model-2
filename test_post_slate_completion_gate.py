@@ -169,5 +169,86 @@ class GateTests(unittest.TestCase):
                                + w['all_played']['mae_reduction']['rate'])
 
 
+    def test_nba_value_common_support_and_negative_points(self):
+        raw = b'id,daily,blend,eligible,status,salary\n1-a,10,40,true,A,5000\n1-b,30,20,false,Q,4000\n1-c,1,2,true,A,9000\n'
+        a = [dict(x) for x in self.actual]
+        a[0]['actual_fd'] = 42
+        a[1]['actual_fd'] = -2
+        base = self.run_gate(frozen_csv=raw, expected_sha256=None, outcomes=a)
+        result = self.run_gate(frozen_csv=raw, expected_sha256=None, outcomes=a,
+                               nba_salary_field='salary')
+        v = result.pop('nba_value_diagnostics')
+        self.assertEqual(base, result)
+        cheap = v['all_played']['salary_le_5000']
+        self.assertEqual(cheap['outcomes']['n'], 2)
+        self.assertEqual(cheap['outcomes']['hit8_n'], 1)
+        self.assertEqual(cheap['outcomes']['below3_n'], 1)
+        self.assertEqual(cheap['forecasts']['daily']['auc8'], 0)
+        self.assertEqual(cheap['forecasts']['blend']['auc8'], 1)
+        self.assertEqual(cheap['forecasts']['blend']['top_slice']['mean_value'], 8.4)
+        self.assertEqual(v['eligible_played']['all']['outcomes']['n'], 1)
+        self.assertIsNone(v['eligible_played']['all']['forecasts']['blend']['auc8'])
+
+    def test_nba_value_missing_salary_and_forecast(self):
+        raw = b'id,daily,blend,eligible,status,salary\n1-a,10,12,true,A,\n1-b,5,,false,Q,4500\n1-c,1,2,true,A,9000\n'
+        result = self.run_gate(frozen_csv=raw, expected_sha256=None, nba_salary_field='salary')
+        v = result['nba_value_diagnostics']
+        self.assertEqual(v['excluded'], {'1-a': 'missing_or_invalid_salary',
+                                         '1-b': 'missing_or_invalid_paired_forecast'})
+        self.assertEqual(v['all_played']['all']['top_n'], 0)
+        self.assertIsNone(v['all_played']['all']['forecasts']['daily']['value_mae'])
+        with self.assertRaises(ValueError):
+            self.run_gate(nba_salary_field='daily')
+
+    def nba_entry_fixture(self):
+        ids = [f'1-{i}' for i in range(11)]
+        raw = ('id,daily,blend,eligible,status,salary\n' +
+               ''.join(f'{p},10,12,true,A,5000\n' for p in ids)).encode()
+        actual = [dict(id=p, participation='played', actual_fd=20, source='final box',
+                       verified=True) for p in ids[:-1]]
+        actual[0].update(participation='confirmed_dnp', actual_fd=0)
+        entries = [
+            dict(entry_id='A', group='model', player_ids=ids[:9], source='receipt A', verified=True),
+            dict(entry_id='B', group='model', player_ids=ids[2:], source='receipt B', verified=True),
+            dict(entry_id='C', group='personal', player_ids=ids[:9], source='receipt C', verified=True),
+        ]
+        return dict(expected_ids=ids, frozen_csv=raw, expected_sha256=None,
+                    outcomes=actual, nba_salary_field='salary', nba_verified_entries=entries)
+
+    def test_nba_entry_overlap_and_partial_outcome(self):
+        result = self.run_gate(**self.nba_entry_fixture())
+        groups = result['nba_entry_diagnostics']['groups']
+        m = groups['model']
+        self.assertEqual(m['unique_players'], 11)
+        self.assertEqual(m['mean_pair_overlap'], 7)
+        self.assertEqual(len(m['all_entry_core']), 7)
+        self.assertEqual(m['core_actual_total'], 140)
+        self.assertEqual(m['complete_actual_entries_n'], 1)
+        self.assertEqual(m['entries'][0]['actual_total'], 160)
+        self.assertEqual(m['entries'][0]['salary_total'], 45000)
+        self.assertEqual(m['entries'][0]['frozen_forecast_totals']['blend'], 108)
+        self.assertIsNone(m['entries'][1]['actual_total'])
+        self.assertEqual(m['entries'][1]['unresolved_ids'], ['1-10'])
+        self.assertIsNone(groups['personal']['mean_pair_overlap'])
+        self.assertFalse(result['reconciliation_complete'])
+
+    def test_nba_entry_rejects_unreconciled_duplicate_or_unverified(self):
+        args = self.nba_entry_fixture()
+        with self.assertRaises(ValueError):
+            self.run_gate(**args, entries_reconciled=False)
+        rows = args['nba_verified_entries']
+        rows[1]['entry_id'] = rows[0]['entry_id']
+        with self.assertRaises(ValueError):
+            self.run_gate(**args)
+        args = self.nba_entry_fixture()
+        args['nba_verified_entries'][0]['verified'] = False
+        with self.assertRaises(ValueError):
+            self.run_gate(**args)
+        args = self.nba_entry_fixture()
+        args['nba_verified_entries'][0]['player_ids'][0] = '2-0'
+        with self.assertRaises(ValueError):
+            self.run_gate(**args)
+
+
 if __name__ == '__main__':
     unittest.main()
