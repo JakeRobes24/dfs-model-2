@@ -2,6 +2,7 @@
 import ast
 from contextlib import nullcontext
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 import unittest
 
@@ -29,7 +30,7 @@ class ManualMinutesTimestampTests(unittest.TestCase):
             def expander(self, *args, **kwargs):
                 return nullcontext()
             def file_uploader(self, *args, **kwargs):
-                return frame if kwargs.get('key') == 'slate_manual_minutes' else None
+                return BytesIO(frame.to_csv(index=False).encode()) if kwargs.get('key') == 'slate_manual_minutes' else None
             def caption(self, *args, **kwargs):
                 pass
             def checkbox(self, *args, **kwargs):
@@ -44,7 +45,7 @@ class ManualMinutesTimestampTests(unittest.TestCase):
         tree = ast.parse(Path(__file__).with_name('site_ui.py').read_text(encoding='utf-8'))
         node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'manual_inputs')
         namespace = dict(st=UI(), pd=pd, timedelta=timedelta, validate_sources=validate_sources,
-                         read_optional=lambda upload, *args, **kwargs: upload,
+                         read_optional=lambda upload, *args, **kwargs: pd.read_csv(upload) if upload else None,
                          REQUIRED=set(), POLICY={'NBA': {'exclude_low_confidence': False, 'max_overlap': 7}})
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'site_ui.py', 'exec'), namespace)
         result = namespace['manual_inputs'](pd.Timestamp('2026-12-01T16:00:00-05:00'))

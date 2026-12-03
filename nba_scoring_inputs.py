@@ -19,6 +19,9 @@ from slate_research import score_slate
 from nba_frozen_research import mark_conditional_pool
 
 ARTIFACT = 'nba_scoring_inputs.json'
+MINUTES_UPLOAD = 'nba_independent_minutes_upload.csv'
+POINTS_UPLOAD = 'nba_lineupexperts_upload.csv'
+NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD)
 MAX_BYTES = 8 * 1024 * 1024
 
 

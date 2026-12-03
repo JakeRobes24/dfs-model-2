@@ -196,23 +196,35 @@ def render_reference_board(scored, rows, stamp, source, context, *, key_prefix='
 def read_optional(upload, required, *, id_column=None):
     if upload is None:
         return None
-    if upload.size > 8 * 1024 * 1024:
+    raw = upload.getvalue()
+    if len(raw) > 8 * 1024 * 1024:
         raise ValueError('Each slate CSV must be smaller than 8 MiB.')
-    frame = pd.read_csv(upload, dtype={id_column: str} if id_column else None)
+    frame = pd.read_csv(BytesIO(raw), dtype={id_column: str} if id_column else None)
     missing = set(required) - set(frame)
     if missing:
         raise ValueError(f'{upload.name} is missing: {", ".join(sorted(missing))}.')
     return frame
 
 
-def manual_inputs(as_of):
+def manual_inputs(as_of, *, suffix='', saved_uploads=None):
+    from nba_scoring_inputs import MINUTES_UPLOAD, POINTS_UPLOAD
+    from slate_upload_session import SlateUpload
+
     with st.expander('Optional research uploads and optimizer settings'):
-        minutes = st.file_uploader('Independent minutes CSV', type='csv', key='slate_manual_minutes')
-        history = st.file_uploader('Historical minutes CSV', type='csv', key='slate_manual_history')
-        prelock = st.file_uploader('Reviewed pre-lock CSV', type='csv', key='slate_manual_prelock')
-        reviewed_points = st.file_uploader('Verified LineupExperts points and optional paired minutes CSV', type='csv', key='slate_reviewed_points')
+        minutes_file = st.file_uploader('Independent minutes CSV', type='csv', key='slate_manual_minutes' + suffix)
+        history = st.file_uploader('Historical minutes CSV', type='csv', key='slate_manual_history' + suffix)
+        prelock = st.file_uploader('Reviewed pre-lock CSV', type='csv', key='slate_manual_prelock' + suffix)
+        points_file = st.file_uploader('Verified LineupExperts points and optional paired minutes CSV', type='csv',
+                                        key='slate_reviewed_points' + suffix)
+        if saved_uploads and st.checkbox('Use saved numerical uploads for empty slots', value=True,
+                                         key='slate_saved_numerical' + suffix):
+            if minutes_file is None and MINUTES_UPLOAD in saved_uploads:
+                minutes_file = SlateUpload(MINUTES_UPLOAD, saved_uploads[MINUTES_UPLOAD])
+            if points_file is None and POINTS_UPLOAD in saved_uploads:
+                points_file = SlateUpload(POINTS_UPLOAD, saved_uploads[POINTS_UPLOAD])
+            st.caption('Saved estimates are reviewed at the current cutoff. Upload a replacement or uncheck to start without them.')
         st.caption('Optional LineupExperts data requires fanduel_id, points, and observed_at with a timezone. Use a verified source update time. For missing-DAILY fallback, also supply the original retrieved_at and an explicit unconditional projection_basis. Paired minutes must come from the same published projection.')
-        ceiling = st.file_uploader('Researched GPP ceilings CSV', type='csv', key='slate_manual_ceiling')
+        ceiling = st.file_uploader('Researched GPP ceilings CSV', type='csv', key='slate_manual_ceiling' + suffix)
         st.caption('For GPP upside, supply fanduel_id and ceiling_fd_points for each optimizable player.')
         st.caption('Minutes: player, source, minutes, observed_at, independent_group (optional). Fallback minutes also require published_at, retrieved_at and unconditional projection_basis. History: player, season_mpg, last5_mpg, last10_mpg.')
         st.caption('Reviewed pre-lock: fanduel_id, source, independent_group, observed_at, official, status, starter, role, minutes.')
@@ -221,10 +233,10 @@ def manual_inputs(as_of):
         overlap = st.slider('Maximum shared players between lineups', 4, 8, POLICY['NBA']['max_overlap'],
                             key='slate_overlap')
         try:
-            minutes = read_optional(minutes, {'player', 'source', 'minutes', 'observed_at'})
+            minutes = read_optional(minutes_file, {'player', 'source', 'minutes', 'observed_at'})
             history = read_optional(history, {'player', 'season_mpg', 'last5_mpg', 'last10_mpg'})
             prelock = read_optional(prelock, REQUIRED, id_column='fanduel_id')
-            reviewed_points = read_optional(reviewed_points, {'fanduel_id', 'points', 'observed_at'}, id_column='fanduel_id')
+            reviewed_points = read_optional(points_file, {'fanduel_id', 'points', 'observed_at'}, id_column='fanduel_id')
             if reviewed_points is not None:
                 if reviewed_points.fanduel_id.duplicated().any() or not reviewed_points.observed_at.astype(str).str.contains(
                     r'(?:Z|[+-][0-9]{2}:[0-9]{2})$', regex=True
@@ -243,7 +255,9 @@ def manual_inputs(as_of):
             if not good.all():
                 st.warning(f'{int((~good).sum())} minutes estimates were stale, undated, missing a timezone, conditional or invalid.')
             minutes = audited.loc[good].assign(observed_at=published[good])
-        return minutes, history, prelock, ceiling, exclude, overlap, reviewed_points
+        uploads = {name: upload.getvalue() for name, upload in
+                   ((MINUTES_UPLOAD, minutes_file), (POINTS_UPLOAD, points_file)) if upload is not None}
+        return minutes, history, prelock, ceiling, exclude, overlap, reviewed_points, uploads
 
 
 def generate_and_challenge(pool, overlap, exclude, objective='adjusted_fd_points', *, time_budget_seconds=None):
@@ -404,7 +418,7 @@ def render_slate(history_slot):
                     'last_complete_portfolio','late_swap_result','nba_direct_swap_result','nba_execution','nba_resume',
                     'nba_resume_record','nba_revision','nba_save_receipt',
                     'nba_recovered_candidate_execution','nba_archived_candidate_reference','nba_original_checkpoint',
-                    'nba_fallback','nba_saved_research'):
+                    'nba_fallback','nba_saved_research','nba_recovered_numerical_uploads'):
             st.session_state.pop(key, None)
     uploads = st.container()
     restored = restore_controls('NBA')
@@ -483,6 +497,19 @@ def render_slate(history_slot):
         st.session_state[date_key] = saved_date
     slate = st.date_input('Slate date (ET)', min(suggested_date, latest), max_value=latest, key=date_key)
     st.write(f'**FanDuel contest {contest_id}** · {slate:%b %d} · {pool.game.nunique()} games · {len(pool)} players')
+    research_scope = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest())
+    checkpoint_key = (*research_scope, sha256(daily_bytes).hexdigest())
+    numerical_state_key = 'nba_recovered_numerical_uploads'
+    if restored:
+        from nba_scoring_inputs import NUMERICAL_UPLOADS
+
+        saved = st.session_state['nba_execution'][1]
+        saved_numerical = {name: saved[name] for name in NUMERICAL_UPLOADS if name in saved}
+        st.session_state[numerical_state_key] = (checkpoint_key, saved_numerical)
+    recovered_numerical = st.session_state.get(numerical_state_key)
+    saved_uploads = None
+    if recovered_numerical and recovered_numerical[0] == checkpoint_key:
+        saved_uploads = recovered_numerical[1]
     start('NBA', slate, contest_id, pair)
     save_stage('NBA', 'reconciliation', 'passed', {'nba_reconciliation.csv':pool.to_csv(index=False).encode()},
                f'All {len(pool)} FanDuel records accounted for, with import issues retained.')
@@ -494,7 +521,6 @@ def render_slate(history_slot):
     refresh = st.button('Refresh all research', key='slate_refresh')
     # Reuse the same freshness window on reruns. A manual refresh is scoped to this session.
     window = now.replace(second=0, microsecond=0, minute=(now.minute // 5) * 5)
-    research_scope = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest())
     refresh_key = 'slate_refreshed_at'
     saved_refresh = st.session_state.get(refresh_key)
     if refresh:
@@ -540,10 +566,11 @@ def render_slate(history_slot):
         st.dataframe(pd.DataFrame([{'Research batch': name, 'Seconds': round(seconds, 3)}
                                   for name, seconds in timing['tasks'].items()]), hide_index=True)
     source_status = [*source_status, ('NBA recent box scores', rotation_status)]
-    manual = manual_inputs(now)
+    manual_suffix = '_' + sha256('|'.join((*checkpoint_key, str(generation))).encode()).hexdigest()
+    manual = manual_inputs(now, suffix=manual_suffix, saved_uploads=saved_uploads)
     if manual is None:
         return
-    minutes, minutes_history, prelock, ceiling, exclude, overlap, reviewed_points = manual
+    minutes, minutes_history, prelock, ceiling, exclude, overlap, reviewed_points, numerical_uploads = manual
     # The live boards may provide useful reference numbers without publishing
     # whether they include availability. Keep those rows out of scoring.
     matched_notes = match_public(pool, (row for row in notes if row.get('fallback_basis_attested') is not False))
@@ -620,7 +647,6 @@ def render_slate(history_slot):
         else:
             scored['ceiling_fd_points'] = scored.fanduel_id.map(dict(zip(ceiling.fanduel_id, numeric)))
     from nba_checkpoint_changes import compare_checkpoints
-    checkpoint_key = (*research_scope, sha256(daily_bytes).hexdigest())
     previous_checkpoint = st.session_state.get('slate_reviewed_checkpoint')
     if previous_checkpoint is not None and previous_checkpoint[0] == checkpoint_key:
         try:
@@ -644,7 +670,7 @@ def render_slate(history_slot):
                 'nba_reviewed_news.csv':audit.to_csv(index=False).encode(),
                 'nba_review_settings.json':json.dumps({'max_overlap':overlap, 'exclude_low_confidence':exclude,
                         'include_questionable_scenario':include_questionable}).encode(),
-                **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {})},
+                **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {}), **numerical_uploads},
                f'{missing} eligible players have no positive usable forecast. DAILY and source decisions retained.')
     st.caption(f'{selectable}/{len(solver_pool)} contest rows selectable under the current settings.')
     needs_baseline = scored.loc[~scored.daily_baseline_usable]
