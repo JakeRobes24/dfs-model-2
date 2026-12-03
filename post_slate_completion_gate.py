@@ -101,10 +101,121 @@ def _workload_diagnostics(frozen, observed, actuals, played, fields, eligible_fi
             'by_adjustment': {k: summarize(v) for k, v in bins.items()}, 'rows': rows}
 
 
+
+def _nba_value_diagnostics(frozen, actuals, played, fields, salary_field, eligible_field):
+    """Rank observed common support only; no optimizer or ceiling probability."""
+    groups = {'all_played': [], 'eligible_played': []}
+    excluded = {}
+    for pid in sorted(played):
+        row = frozen.get(pid, {})
+        salary = _number(row.get(salary_field))
+        points = {f: _number(row.get(f)) for f in fields}
+        if salary is None or not 0 < salary <= 60000:
+            excluded[pid] = 'missing_or_invalid_salary'
+            continue
+        if not all(v is not None and 0 < v <= 150 for v in points.values()):
+            excluded[pid] = 'missing_or_invalid_paired_forecast'
+            continue
+        if not -150 <= actuals[pid] <= 300:
+            excluded[pid] = 'out_of_range_actual'
+            continue
+        item = {'id': pid, 'salary': salary, 'actual_value': actuals[pid] * 1000 / salary,
+                'forecast_value': {f: v * 1000 / salary for f, v in points.items()}}
+        groups['all_played'].append(item)
+        if eligible_field and str(row.get(eligible_field)).strip().lower() in {'true', '1'}:
+            groups['eligible_played'].append(item)
+
+    def summarize(rows):
+        n = len(rows)
+        def outcomes(group):
+            return {'n': len(group),
+                    'mean_value': mean(r['actual_value'] for r in group) if group else None,
+                    'hit6_n': sum(r['actual_value'] >= 6 for r in group),
+                    'hit8_n': sum(r['actual_value'] >= 8 for r in group),
+                    'below3_n': sum(r['actual_value'] < 3 for r in group)}
+        def auc(field, threshold):
+            hits = [r['forecast_value'][field] for r in rows if r['actual_value'] >= threshold]
+            misses = [r['forecast_value'][field] for r in rows if r['actual_value'] < threshold]
+            if not hits or not misses:
+                return None
+            return sum(1 if a > b else .5 if a == b else 0
+                       for a in hits for b in misses) / (len(hits) * len(misses))
+        k = math.ceil(n / 5)
+        return {'outcomes': outcomes(rows), 'top_n': k, 'forecasts': {
+            f: {'value_mae': mean(abs(r['forecast_value'][f] - r['actual_value'])
+                                 for r in rows) if n else None,
+                'auc6': auc(f, 6), 'auc8': auc(f, 8),
+                'top_slice': outcomes(sorted(rows, key=lambda r: (-r['forecast_value'][f],
+                                                                   r['id']))[:k])}
+            for f in fields}}
+
+    def by_band(rows):
+        return {'all': summarize(rows),
+                'salary_le_5000': summarize([r for r in rows if r['salary'] <= 5000]),
+                'salary_5001_to_8999': summarize([r for r in rows if 5000 < r['salary'] < 9000]),
+                'salary_ge_9000': summarize([r for r in rows if r['salary'] >= 9000])}
+    return {'scope': 'Observed played common support; descriptive NBA salary bands and thresholds, not selection rules.',
+            'salary_field': salary_field, 'played_n': len(played), 'excluded': excluded,
+            'all_played': by_band(groups['all_played']),
+            'eligible_played': by_band(groups['eligible_played']) if eligible_field else None,
+            'rows': groups['all_played']}
+
+
+def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_field):
+    """Describe authenticated-by-caller entered roster IDs, not candidate legality."""
+    from collections import Counter
+    seen, groups = set(), {}
+    for row in entries:
+        label, group = row.get('entry_id'), row.get('group')
+        ids = row.get('player_ids')
+        if (not isinstance(label, str) or not label.strip() or label in seen
+                or group not in {'model', 'personal', 'leader'}
+                or row.get('verified') is not True or not str(row.get('source') or '').strip()
+                or not isinstance(ids, (list, tuple)) or len(ids) != 9
+                or not all(isinstance(p, str) and p in expected for p in ids)
+                or len(set(ids)) != 9):
+            raise ValueError('Require unique, verified, exact nine-player entered roster records')
+        seen.add(label)
+        groups.setdefault(group, []).append((label, ids))
+    if not seen:
+        raise ValueError('No verified entered roster records supplied')
+    out = {}
+    for group, rosters in sorted(groups.items()):
+        counts = Counter(p for _, ids in rosters for p in ids)
+        n = len(rosters)
+        core = sorted(p for p, count in counts.items() if count == n) if n > 1 else []
+        entries_out = []
+        for label, ids in rosters:
+            missing = sorted(p for p in ids if p not in actuals)
+            salaries = [_number(frozen.get(p, {}).get(salary_field)) for p in ids]
+            salary = sum(salaries) if all(s is not None and 0 < s <= 60000 for s in salaries) else None
+            totals = {}
+            for f in fields:
+                values = [_number(frozen.get(p, {}).get(f)) for p in ids]
+                totals[f] = sum(values) if all(v is not None for v in values) else None
+            entries_out.append({'entry_id': label, 'player_ids': list(ids),
+                                'unresolved_ids': missing,
+                                'actual_total': sum(actuals[p] for p in ids) if not missing else None,
+                                'salary_total': salary, 'frozen_forecast_totals': totals})
+        complete = [r['actual_total'] for r in entries_out if r['actual_total'] is not None]
+        out[group] = {'entries_n': n, 'complete_actual_entries_n': len(complete),
+                      'mean_complete_actual': mean(complete) if complete else None,
+                      'unique_players': len(counts), 'exposure_counts': dict(sorted(counts.items())),
+                      'all_entry_core': core,
+                      'mean_pair_overlap': (sum(k * (k - 1) / 2 for k in counts.values())
+                                            / math.comb(n, 2)) if n > 1 else None,
+                      'core_actual_total': (sum(actuals[p] for p in core)
+                                            if core and all(p in actuals for p in core) else None),
+                      'entries': entries_out}
+    return {'scope': 'Caller-verified final NBA entries; descriptive overlap, not field ownership or legality certification.',
+            'groups': out}
+
+
 def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
                    outcomes, expected_sha256=None, capture_verified=False,
                    entries_reconciled=False, eligible_field=None, status_field=None,
-                   workload_fields=None, workload_basis=None):
+                   workload_fields=None, workload_basis=None,
+                   nba_salary_field=None, nba_verified_entries=None):
     """Grade every forecast field on the same verified outcome cohort.
 
     frozen_csv: bytes, with exact contest-scoped `id` and forecast columns.
@@ -123,6 +234,10 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
     compatible_conditional_on_playing basis; outcomes additionally need
     actual_minutes and minutes_verified=True. Missing minutes never become zero.
     This NBA diagnostic is separate from the existing point-accuracy support.
+    Optional nba_salary_field names the original, caller-reconciled salary
+    column. nba_verified_entries additionally requires entries_reconciled=True
+    and verified exact final NBA nine-player ID rosters, source and group.
+    Neither diagnostic verifies roster legality or changes selection.
     """
     ids = list(expected_ids)
     expected = set(ids)
@@ -152,6 +267,14 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
         required.update(workload_fields.values())
     elif workload_basis is not None:
         raise ValueError('Workload basis requires workload fields')
+    if nba_salary_field is not None:
+        if (not isinstance(nba_salary_field, str) or not nba_salary_field
+                or nba_salary_field in {'id', *fields}
+                or (workload_fields is not None and nba_salary_field in workload_fields.values())):
+            raise ValueError('Require distinct original salary column')
+        required.add(nba_salary_field)
+    if nba_verified_entries is not None and (nba_salary_field is None or entries_reconciled is not True):
+        raise ValueError('Entry diagnostics require original salaries and reconciled entries')
     if not required.issubset(reader.fieldnames or ()):
         raise ValueError('Missing frozen forecast columns')
     frozen = _index(reader, expected, 'forecast')
@@ -234,4 +357,10 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
     if workload_fields is not None:
         result['workload_diagnostics'] = _workload_diagnostics(
             frozen, observed, actuals, played, workload_fields, eligible_field)
+    if nba_salary_field is not None:
+        result['nba_value_diagnostics'] = _nba_value_diagnostics(
+            frozen, actuals, played, fields, nba_salary_field, eligible_field)
+    if nba_verified_entries is not None:
+        result['nba_entry_diagnostics'] = _nba_entry_diagnostics(
+            nba_verified_entries, expected, frozen, actuals, fields, nba_salary_field)
     return result
