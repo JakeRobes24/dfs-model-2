@@ -74,13 +74,13 @@ def test_replay_export_rechecks_saved_timing_and_preserves_unresolved_results():
     results = pd.DataFrame({'fanduel_id': ['123-1', '123-2'], 'outcome': ['Played', 'Did not play'],
                             'nba_actual_minutes': [24, None], 'nba_fd_points': [31, None],
                             'nba_source': ['NBA box', 'NBA final game roster'],
-                            'recorded_fd_points': [29, None]})
+                            'recorded_fd_points': [31, None]})
     export = build_replay_rows(saved, results, day)
     pd.testing.assert_frame_equal(export, build_replay_rows(
         saved.astype({'replay_before_full_slate_tip': str, 'eligible': str}), results, day))
     assert export.verified_outcome.tolist() == ['played', 'did_not_play', 'needs_review']
     assert export.eligible.all()
-    assert export.loc[0, 'actual_points'] == 31 and export.loc[0, 'recorded_fd_points'] == 29
+    assert export.loc[0, 'actual_points'] == 31 and export.loc[0, 'recorded_fd_points'] == 31
     assert export.loc[[1, 2], 'actual_points'].isna().all()
     props = json.loads(export.loc[0, 'replay_player_props_json'])
     assert len(props) == 1 and props[0]['bookmaker'] == 'fresh'

@@ -7,7 +7,7 @@ import pandas as pd
 from market_evidence import player_market_evidence
 from nba_ownership import OWNERSHIP_FIELDS
 from nba_combined_scoring_shadow import FIELDS as COMBINED_FIELDS
-from nba_projection_review import METHOD_COLUMNS
+from nba_projection_review import METHOD_COLUMNS, reviewed_outcome_support
 from nba_shadow_research import FEATURES, OPPORTUNITY_FEATURES, COMPONENT_FIELDS, COMPONENT_STATS
 from slate_import import matchup_key, team_code
 
@@ -160,9 +160,7 @@ def build_replay_rows(pool, results, slate):
     actual_components = ['nba_'+k for k in SCORE_WEIGHTS if 'nba_'+k in results]
     official = results[['fanduel_id', 'outcome', 'nba_actual_minutes', 'nba_fd_points', 'nba_source',
                         'recorded_fd_points', *actual_components]].copy()
-    official['verified_outcome'] = official.outcome.map({'Played': 'played', 'Did not play': 'did_not_play'})
-    official['verified_outcome'] = official.verified_outcome.where(official.nba_source.fillna('').ne(''),
-                                                                   'needs_review').fillna('needs_review')
+    official['verified_outcome'], _ = reviewed_outcome_support(results)
     official.loc[official.verified_outcome.eq('needs_review'), ['nba_actual_minutes', 'nba_fd_points']] = None
     # Only explicitly verified played box counts are usable. A DNP or unknown
     # never creates an apparent zero counting-stat observation.

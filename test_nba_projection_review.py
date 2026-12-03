@@ -129,3 +129,32 @@ def test_archive_diagnostic_adapter_rejects_bad_timing_identity_and_detects_unla
         grade_archive_diagnostics(pool, actual.assign(team='LAL'), day, '123')
     actual.loc[2, 'actual_comparison'] = ''
     assert grade_archive_diagnostics(pool, actual, day, '123')['conflicting_outcome_ids'] == ['123-2']
+
+
+def test_archive_and_replay_grade_the_same_verified_box_support():
+    from nba_projection_diagnostics import decompose_played_errors
+    from nba_projection_review import grade_archive_diagnostics
+    from slate_replay_capture import build_replay_rows
+
+    pool, actual, day = archive_diagnostic_fixture()
+    actual.loc[2, 'actual_comparison'] = ''  # The recorded points still disagree.
+    actual.loc[3, 'nba_source'] = '   '
+    actual.loc[5, 'nba_actual_minutes'] = 0  # A played outcome needs positive minutes.
+    actual.loc[6, ['outcome', 'nba_fd_points', 'recorded_fd_points']] = ['Did not play', 0., 0.]
+    actual.loc[7, ['outcome', 'nba_actual_minutes']] = ['Did not play', None]  # Nonzero DNP scores.
+    actual.loc[8, 'actual_comparison'] = ' differs '
+    before = actual.copy(deep=True)
+
+    replay = build_replay_rows(pool, actual, day).set_index('fanduel_id', drop=False)
+    report = grade_archive_diagnostics(pool, actual, day, '123')
+    assert report['unresolved_ids'] == replay.index[replay.verified_outcome.eq('needs_review')].tolist()
+    assert report['unresolved_ids'] == ['123-2', '123-3', '123-5', '123-6', '123-7', '123-8']
+    assert report['conflicting_outcome_ids'] == ['123-2', '123-7', '123-8']
+    assert report['verified_played_n'] == 3 and report['verified_nonparticipant_n'] == 1
+    assert replay.loc[report['unresolved_ids'], ['actual_minutes', 'actual_points']].isna().all().all()
+    assert replay.loc['123-2', 'recorded_fd_points'] == 25
+    assert replay.loc['123-0', 'actual_points'] == -1
+    attribution = decompose_played_errors(replay)
+    assert set(attribution.fanduel_id) == {'123-0', '123-9'}  # 123-4 has unusable DAILY.
+    assert attribution.loc[attribution.fanduel_id.eq('123-0'), 'point_error'].tolist() == [21, 25]
+    pd.testing.assert_frame_equal(actual, before)

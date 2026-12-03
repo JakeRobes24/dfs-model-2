@@ -17,13 +17,15 @@ def decompose_played_errors(replay):
     if replay.fanduel_id.isna().any() or not replay.fanduel_id.is_unique:
         raise ValueError('Replay must contain unique, nonmissing FanDuel IDs')
     played = replay.loc[replay.eligible.eq(True) & replay.verified_outcome.eq('played')].copy()
+    if 'daily_baseline_usable' in played:
+        played = played.loc[played.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False)]
     numeric = list(REQUIRED[3:])
     for column in numeric:
         played[column] = pd.to_numeric(played[column], errors='coerce')
     played[numeric] = played[numeric].replace([np.inf, -np.inf], np.nan)
     played = played.dropna(subset=numeric)
     played = played.loc[(played[['daily_minutes', 'adjusted_minutes', 'actual_minutes']] > 0).all(axis=1)]
-    played = played.loc[(played[['daily_points', 'adjusted_fd_points', 'actual_points']] >= 0).all(axis=1)]
+    played = played.loc[(played[['daily_points', 'adjusted_fd_points']] >= 0).all(axis=1)]
     rows = []
     for label, minutes_col, points_col in (
         ('DAILY', 'daily_minutes', 'daily_points'),

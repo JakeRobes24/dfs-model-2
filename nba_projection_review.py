@@ -11,6 +11,29 @@ REQUIRED_COLUMNS = {
 METHOD_COLUMNS = ('minutes_method', 'projection_method')
 
 
+def reviewed_outcome_support(results):
+    """Classify the final NBA evidence accepted by both replay and archive grades."""
+    source = results.nba_source.map(lambda value: isinstance(value, str) and bool(value.strip()))
+    minutes = pd.to_numeric(results.nba_actual_minutes, errors='coerce')
+    points = pd.to_numeric(results.nba_fd_points, errors='coerce')
+    recorded = pd.to_numeric(results.recorded_fd_points, errors='coerce')
+    played = results.outcome.eq('Played')
+    dnp = results.outcome.eq('Did not play')
+    conflict = ((played & np.isfinite(points) & np.isfinite(recorded) & (points - recorded).abs().gt(.05))
+                | (dnp & (points.fillna(0).ne(0) | recorded.fillna(0).ne(0))))
+    if 'actual_comparison' in results:
+        conflict |= results.actual_comparison.astype('string').str.strip().str.casefold().eq('differs')
+    conflict = conflict.fillna(False)
+    sourced = source & ~conflict
+    did_play = played & minutes.gt(0) & minutes.le(60) & np.isfinite(points)
+    did_not_play = (dnp & (results.nba_actual_minutes.isna() | minutes.eq(0))
+                    & (results.nba_fd_points.isna() | points.eq(0)))
+    status = pd.Series('needs_review', index=results.index, dtype='string')
+    status.loc[(sourced & did_play).fillna(False)] = 'played'
+    status.loc[(sourced & did_not_play).fillna(False)] = 'did_not_play'
+    return status, conflict
+
+
 def _paired_samples(replay):
     if not REQUIRED_COLUMNS <= set(replay) or not replay.fanduel_id.is_unique:
         raise ValueError('Use one frozen replay with unique FanDuel player IDs.')
@@ -131,26 +154,15 @@ def grade_archive_diagnostics(pool, results, slate, contest, *, compatible_workl
         frozen[['daily_points', 'daily_minutes']] = frozen[['daily_points', 'daily_minutes']].where(usable)
     frozen['salary'] = frozen.fanduel_id.map(original.salary)
     frozen = frozen.rename(columns={'fanduel_id': 'id'})
+    support, conflicts = reviewed_outcome_support(results)
     outcomes = []
-    for row in results.to_dict('records'):
-        status = {'Played': 'played', 'Did not play': 'confirmed_dnp'}.get(row['outcome'], 'unknown')
-        source = row['nba_source']
-        source = source if isinstance(source, str) else ''
-        points = pd.to_numeric(row['nba_fd_points'], errors='coerce')
-        minutes = pd.to_numeric(row['nba_actual_minutes'], errors='coerce')
-        recorded = pd.to_numeric(row['recorded_fd_points'], errors='coerce')
-        conflict = (row['actual_comparison'] == 'Differs'
-                    or (status == 'played' and np.isfinite(points) and np.isfinite(recorded)
-                        and abs(points - recorded) > .05)
-                    or (status == 'confirmed_dnp' and
-                        ((np.isfinite(points) and points != 0) or
-                         (np.isfinite(recorded) and recorded != 0))))
-        outcomes.append(dict(id=row['fanduel_id'], participation=status,
-                             actual_fd=0 if status == 'confirmed_dnp' else points,
-                             source=source, verified=bool(source.strip() and status != 'unknown'),
-                             evidence_conflict=bool(conflict), actual_minutes=minutes,
-                             minutes_verified=bool(source.strip() and status == 'played'
-                                                   and not conflict and np.isfinite(minutes) and minutes > 0)))
+    for row, status, conflict in zip(results.itertuples(index=False), support, conflicts):
+        participation = {'played': 'played', 'did_not_play': 'confirmed_dnp'}.get(status, 'unknown')
+        outcomes.append(dict(id=row.fanduel_id, participation=participation,
+                             actual_fd=0 if status == 'did_not_play' else row.nba_fd_points,
+                             source=row.nba_source if isinstance(row.nba_source, str) else '',
+                             verified=status != 'needs_review', evidence_conflict=bool(conflict),
+                             actual_minutes=row.nba_actual_minutes, minutes_verified=status == 'played'))
     entries = None
     if submitted_entries is not None:
         columns = {'entry_id', 'group', 'source', 'slot', 'fanduel_id'}
