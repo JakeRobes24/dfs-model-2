@@ -64,6 +64,10 @@ Preserve the current policy (4,000 simulation draws, seed 42; existing score and
 
 Route this to regular ChatGPT numerical research and Codex master batch 6 only after open P0 work; Work collects prospective evidence under existing OP13. Existing master prompts remain valid because they reference this canonical roadmap. No code, fit, settings, source weights, live selection, or deployment changed by this review.
 
+### December 3 operational verification
+
+OP06 and OP10 now have official final-box evidence across all nine December 2 games. The exact 316-ID replay retained 183 played, 131 explicit DNPs and two unresolved, with all frozen scores and solver decisions reproduced. The actual FanDuel entries, reported swap receipt and hosted archive remain separate open records. OP01 and OP11 passed isolated durable readback, backup publication and safe retry. OP02 and OP03 passed local mobile checkpoint recovery and legal pre-tip and late-swap review. Hosted acceptance stays with Work. OP04 and OP05 retain qualified fallback processing and both actual December 2 missing-game coverage gaps. The 3–5 slate evaluation, value-play upside and shared exposure research remain open. [Verification and next actions](RC1_CODEX_HANDOFF.md#december-3-codex-reliability-checkpoint)
+
 ### Today's slate transition — exact inputs and time-relative gates
 
 | Phase | Required retained evidence and action |
