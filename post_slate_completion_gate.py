@@ -180,6 +180,36 @@ def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_fi
         groups.setdefault(group, []).append((label, ids))
     if not seen:
         raise ValueError('No verified entered roster records supplied')
+    bands = ('salary_le_5000', 'salary_5001_to_8999', 'salary_ge_9000', 'salary_unknown')
+
+    def salary_for(pid):
+        value = _number(frozen.get(pid, {}).get(salary_field))
+        return value if value is not None and 0 < value <= 60000 else None
+
+    def band_for(pid):
+        salary = salary_for(pid)
+        return ('salary_unknown' if salary is None else 'salary_le_5000' if salary <= 5000
+                else 'salary_5001_to_8999' if salary < 9000 else 'salary_ge_9000')
+
+    def segment(ids):
+        ids = list(ids)
+        salaries = [salary_for(p) for p in ids]
+        missing = sorted(p for p in ids if p not in actuals)
+        # Empty structural segments are zero; missing evidence is never zero.
+        actual = sum(actuals[p] for p in ids) if not missing else None
+        forecasts, residuals, support = {}, {}, {}
+        for f in fields:
+            values = {p: _number(frozen.get(p, {}).get(f)) for p in ids}
+            paired = [p for p in ids if p in actuals and values[p] is not None]
+            forecasts[f] = sum(values.values()) if all(v is not None for v in values.values()) else None
+            residuals[f] = actual - forecasts[f] if actual is not None and forecasts[f] is not None else None
+            support[f] = {'paired_slots': len(paired),
+                          'paired_actual_minus_forecast': sum(actuals[p] - values[p] for p in paired)
+                          if paired else None}
+        return {'slots': len(ids), 'salary': sum(salaries) if all(s is not None for s in salaries) else None,
+                'actual': actual, 'forecast': forecasts, 'actual_minus_forecast': residuals,
+                'paired_support': support, 'unresolved_ids': missing}
+
     out = {}
     for group, rosters in sorted(groups.items()):
         counts = Counter(p for _, ids in rosters for p in ids)
@@ -197,7 +227,10 @@ def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_fi
             entries_out.append({'entry_id': label, 'source': sources[label], 'player_ids': list(ids),
                                 'unresolved_ids': missing,
                                 'actual_total': sum(actuals[p] for p in ids) if not missing else None,
-                                'salary_total': salary, 'frozen_forecast_totals': totals})
+                                'salary_total': salary, 'frozen_forecast_totals': totals,
+                                'salary_bands': {b: segment(p for p in ids if band_for(p) == b) for b in bands},
+                                'core': segment(p for p in ids if p in core) if n > 1 else None,
+                                'noncore': segment(p for p in ids if p not in core) if n > 1 else None})
         complete = [r['actual_total'] for r in entries_out if r['actual_total'] is not None]
         out[group] = {'entries_n': n, 'complete_actual_entries_n': len(complete),
                       'mean_complete_actual': mean(complete) if complete else None,
@@ -208,8 +241,49 @@ def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_fi
                       'core_actual_total': (sum(actuals[p] for p in core)
                                             if core and all(p in actuals for p in core) else None),
                       'entries': entries_out}
+        # Use the same complete-entry cohort for each band's mean so the
+        # contributions reconstruct the group's actual total exactly.
+        comparable = [r for r in entries_out if r['actual_total'] is not None
+                      and r['salary_total'] is not None]
+        out[group]['salary_contributions'] = {
+            'complete_entries_n': len(comparable),
+            'mean_actual_total': mean(r['actual_total'] for r in comparable) if comparable else None,
+            'bands': {b: {'mean_slots': mean(r['salary_bands'][b]['slots'] for r in comparable)
+                          if comparable else None,
+                          'mean_salary': mean(r['salary_bands'][b]['salary'] for r in comparable)
+                          if comparable else None,
+                          'mean_actual': mean(r['salary_bands'][b]['actual'] for r in comparable)
+                          if comparable else None} for b in bands}}
+        if n > 1:
+            # Each forecast uses identical full-roster support for core and
+            # noncore residuals; do not silently compare differently missing slots.
+            residual_summary = {}
+            for f in fields:
+                paired = [r for r in entries_out if r['core']['actual_minus_forecast'][f] is not None
+                          and r['noncore']['actual_minus_forecast'][f] is not None]
+                residual_summary[f] = {
+                    'complete_paired_entries_n': len(paired),
+                    'mean_core_residual': mean(r['core']['actual_minus_forecast'][f] for r in paired)
+                    if paired else None,
+                    'mean_noncore_residual': mean(r['noncore']['actual_minus_forecast'][f] for r in paired)
+                    if paired else None}
+            out[group]['core_noncore_residuals'] = residual_summary
+        else:
+            out[group]['core_noncore_residuals'] = None
+    gap = None
+    if 'model' in out and 'leader' in out:
+        model = out['model']['salary_contributions']
+        leader = out['leader']['salary_contributions']
+        if model['complete_entries_n'] and leader['complete_entries_n']:
+            gap = {'model_complete_entries_n': model['complete_entries_n'],
+                   'leader_complete_entries_n': leader['complete_entries_n'],
+                   'actual_gap': leader['mean_actual_total'] - model['mean_actual_total'],
+                   'band_gaps': {b: leader['bands'][b]['mean_actual'] - model['bands'][b]['mean_actual']
+                                 for b in bands},
+                   'warning': 'Observed leader sample is outcome-selected; differences reflect salary allocation '
+                              'and outcomes, not causal player quality or field ownership.'}
     return {'scope': 'Caller-verified final NBA entries; descriptive overlap, not field ownership or legality certification.',
-            'groups': out}
+            'groups': out, 'leader_minus_model_salary_gap': gap}
 
 
 def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
