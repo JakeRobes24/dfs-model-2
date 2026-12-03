@@ -32,9 +32,79 @@ def _index(rows, expected, label):
     return result
 
 
+
+def _workload_diagnostics(frozen, observed, actuals, played, fields, eligible_field):
+    """Post-outcome arithmetic only, with independently verified positive minutes."""
+    rows, excluded = [], {}
+    for pid in sorted(played):
+        forecast, outcome = frozen.get(pid, {}), observed[pid]
+        d, r, dm, rm = (_number(forecast.get(fields[key])) for key in
+                        ('daily_points', 'reviewed_points', 'daily_minutes', 'reviewed_minutes'))
+        am = _number(outcome.get('actual_minutes'))
+        actual = actuals[pid]
+        if (outcome.get('minutes_verified') is not True
+                or outcome.get('minutes_approximate') is True):
+            excluded[pid] = 'unverified_actual_minutes'
+            continue
+        if (any(v is None for v in (d, r, dm, rm, am))
+                or not (0 < dm <= 98 and 0 < rm <= 98 and 0 < am <= 98)
+                or not (0 < d <= 150 and 0 < r <= 150 and -150 <= actual <= 300)):
+            excluded[pid] = 'missing_or_out_of_range_component'
+            continue
+        dr, rr, ar = d / dm, r / rm, actual / am
+        rows.append({'id': pid, 'daily_minutes': dm, 'reviewed_minutes': rm,
+                     'actual_minutes': am, 'daily_points': d, 'reviewed_points': r,
+                     'actual_points': actual, 'daily_rate': dr, 'reviewed_rate': rr,
+                     'actual_rate': ar, 'rate_changed': abs(dr - rr) > 1e-8,
+                     'eligible': str(forecast.get(eligible_field)).strip().lower() in {'true', '1'}
+                     if eligible_field else None,
+                     'injury': outcome.get('in_game_injury') is True,
+                     'minutes_only_points': rm * dr, 'rate_only_points': dm * rr})
+
+    def summarize(group):
+        if not group:
+            return {'n': 0, 'minutes_mae': None, 'minutes_bias': None,
+                    'rate_mae': None, 'fd_mae': None, 'mae_reduction': None,
+                    'rate_changed_n': 0, 'improved_minutes_n': 0}
+        def errors(forecasts, actual):
+            return {f: mean(abs(row[f] - row[actual]) for row in group) for f in forecasts}
+        minutes = errors(('daily_minutes', 'reviewed_minutes'), 'actual_minutes')
+        rate = errors(('daily_rate', 'reviewed_rate'), 'actual_rate')
+        points = errors(('daily_points', 'minutes_only_points', 'rate_only_points',
+                         'reviewed_points'), 'actual_points')
+        d, m, r, b = (points[k] for k in ('daily_points', 'minutes_only_points',
+                                          'rate_only_points', 'reviewed_points'))
+        return {'n': len(group), 'minutes_mae': minutes,
+                'minutes_bias': {k: mean(row[k] - row['actual_minutes'] for row in group)
+                                 for k in minutes},
+                'rate_mae': rate, 'fd_mae': points,
+                'mae_reduction': {'total': d - b, 'minutes': ((d - m) + (r - b)) / 2,
+                                  'rate': ((d - r) + (m - b)) / 2},
+                'rate_changed_n': sum(row['rate_changed'] for row in group),
+                'improved_minutes_n': sum(abs(row['reviewed_minutes'] - row['actual_minutes']) + 1e-8
+                                          < abs(row['daily_minutes'] - row['actual_minutes'])
+                                          for row in group)}
+
+    bins = {'decrease_5_plus': [], 'decrease_1_to_5': [], 'within_1': [],
+            'increase_1_to_5': [], 'increase_5_plus': []}
+    for row in rows:
+        delta = row['reviewed_minutes'] - row['daily_minutes']
+        key = ('decrease_5_plus' if delta <= -5 else 'decrease_1_to_5' if delta < -1
+               else 'within_1' if delta <= 1 else 'increase_1_to_5' if delta < 5
+               else 'increase_5_plus')
+        bins[key].append(row)
+    return {'scope': 'Compatible conditional played forecasts; descriptive factor arithmetic, not causal or calibrated.',
+            'fields': dict(fields), 'played_n': len(played), 'excluded': excluded,
+            'all_played': summarize(rows),
+            'eligible_played': summarize([r for r in rows if r['eligible']]) if eligible_field else None,
+            'played_excluding_injuries': summarize([r for r in rows if not r['injury']]),
+            'by_adjustment': {k: summarize(v) for k, v in bins.items()}, 'rows': rows}
+
+
 def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
                    outcomes, expected_sha256=None, capture_verified=False,
-                   entries_reconciled=False, eligible_field=None, status_field=None):
+                   entries_reconciled=False, eligible_field=None, status_field=None,
+                   workload_fields=None, workload_basis=None):
     """Grade every forecast field on the same verified outcome cohort.
 
     frozen_csv: bytes, with exact contest-scoped `id` and forecast columns.
@@ -48,6 +118,11 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
     eligible_field: optional explicit true/false frozen eligibility column;
         status_field: optional archived status column. Neither changes scoring.
     capture_verified and entries_reconciled are caller-supplied evidence gates.
+    Optional workload_fields maps daily_points/reviewed_points/daily_minutes/
+    reviewed_minutes to distinct frozen columns. Caller must attest the
+    compatible_conditional_on_playing basis; outcomes additionally need
+    actual_minutes and minutes_verified=True. Missing minutes never become zero.
+    This NBA diagnostic is separate from the existing point-accuracy support.
     """
     ids = list(expected_ids)
     expected = set(ids)
@@ -66,6 +141,17 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
         required.add(eligible_field)
     if status_field:
         required.add(status_field)
+    if workload_fields is not None:
+        keys = {'daily_points', 'reviewed_points', 'daily_minutes', 'reviewed_minutes'}
+        if (not isinstance(workload_fields, dict) or set(workload_fields) != keys
+                or not all(isinstance(v, str) and v for v in workload_fields.values())
+                or len(set(workload_fields.values())) != 4
+                or not {workload_fields['daily_points'], workload_fields['reviewed_points']} <= set(fields)
+                or workload_basis != 'compatible_conditional_on_playing'):
+            raise ValueError('Require explicit compatible workload and point fields/basis')
+        required.update(workload_fields.values())
+    elif workload_basis is not None:
+        raise ValueError('Workload basis requires workload fields')
     if not required.issubset(reader.fieldnames or ()):
         raise ValueError('Missing frozen forecast columns')
     frozen = _index(reader, expected, 'forecast')
@@ -128,7 +214,7 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
         blockers.append('no_common_forecast_outcome_support')
     # Missing values can be legitimate (e.g. unsupported kicker/DST fields).
     # Expose them, never turn them into zeros or claim full model coverage.
-    return {'contest_id': str(contest_id), 'pool_n': len(expected), 'frozen_n': len(frozen),
+    result = {'contest_id': str(contest_id), 'pool_n': len(expected), 'frozen_n': len(frozen),
             'verified_outcome_n': len(actuals), 'unresolved_ids': unresolved,
             'missing_forecast_ids': missing_forecast,
             'common_support': metrics(common),
@@ -145,3 +231,7 @@ def review_contest(*, contest_id, expected_ids, frozen_csv, forecast_fields,
             'reconciliation_complete': not blockers,
             'full_forecast_coverage': not any(missing_forecast.values()),
             'warning': 'Excluded-but-played is retrospective, not proof of pre-lock news. No scoring promotion.'}
+    if workload_fields is not None:
+        result['workload_diagnostics'] = _workload_diagnostics(
+            frozen, observed, actuals, played, workload_fields, eligible_field)
+    return result
