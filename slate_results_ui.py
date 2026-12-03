@@ -264,11 +264,13 @@ def render_post_slate():
                                       key=f'actual_entry_diagnostics_{diag_key}')
         attested = False
         if entry_file is not None:
+            from hashlib import sha256
+            entry_digest = sha256(entry_file.getvalue()).hexdigest()
             st.caption('Use entry_id, group (model/personal/leader), source, slot and fanduel_id. '
                        'Supply actual final receipts only, never generated candidates.')
             attested = st.checkbox('I confirm these are actual final entries from the stated sources',
-                                   value=False, key=f'actual_entry_attest_{diag_key}')
-        if st.button('Review value and workload evidence', key=f'run_diagnostics_{diag_key}'):
+                                   value=False, key=f'actual_entry_attest_{diag_key}_{entry_digest}')
+        if st.checkbox('Show value and workload evidence', value=False, key=f'run_diagnostics_{diag_key}'):
             try:
                 import json
                 from nba_projection_review import grade_archive_diagnostics
