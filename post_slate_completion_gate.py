@@ -164,7 +164,7 @@ def _nba_value_diagnostics(frozen, actuals, played, fields, salary_field, eligib
 def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_field):
     """Describe authenticated-by-caller entered roster IDs, not candidate legality."""
     from collections import Counter
-    seen, groups = set(), {}
+    seen, groups, sources = set(), {}, {}
     for row in entries:
         label, group = row.get('entry_id'), row.get('group')
         ids = row.get('player_ids')
@@ -176,6 +176,7 @@ def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_fi
                 or len(set(ids)) != 9):
             raise ValueError('Require unique, verified, exact nine-player entered roster records')
         seen.add(label)
+        sources[label] = str(row['source'])
         groups.setdefault(group, []).append((label, ids))
     if not seen:
         raise ValueError('No verified entered roster records supplied')
@@ -193,7 +194,7 @@ def _nba_entry_diagnostics(entries, expected, frozen, actuals, fields, salary_fi
             for f in fields:
                 values = [_number(frozen.get(p, {}).get(f)) for p in ids]
                 totals[f] = sum(values) if all(v is not None for v in values) else None
-            entries_out.append({'entry_id': label, 'player_ids': list(ids),
+            entries_out.append({'entry_id': label, 'source': sources[label], 'player_ids': list(ids),
                                 'unresolved_ids': missing,
                                 'actual_total': sum(actuals[p] for p in ids) if not missing else None,
                                 'salary_total': salary, 'frozen_forecast_totals': totals})
