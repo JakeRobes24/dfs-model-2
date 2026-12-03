@@ -27,6 +27,24 @@ This is the standing consolidated Work/Codex queue, part of the authoritative ro
 
 **Release/evaluation guard:** compare frozen model revision, policy/settings and original input hashes. Score-neutral UI/storage/report changes should reproduce exact point scores and incumbent roster bytes on identical valid evidence. When a genuine defect correction necessarily changes those outputs, label affected runs separately, report the reason and size of the difference and do not pool them as an unchanged scoring-version trial. Require relevant targeted tests, coherent full regression and actual hosted acceptance where applicable. Keep the planned stable 3–5 slate evaluation and original five RC1 gates intact; do not claim acceptance or deploy before approval. Continue adding evidence-backed process improvements here without interrupting the current numerical research.
 
+## December 3 coordinated execution and slate readiness
+
+The owner has requested separate prioritized assignments, continuous saving, and coordinated resumption after usage limits. Use [Codex master assignment](RC1_CODEX_MASTER_ASSIGNMENT.md) for implementation and [Work master assignment](RC1_WORK_MASTER_ASSIGNMENT.md) for authorized hosted acceptance/evidence recovery. These are execution views of OP01–OP14, not replacement roadmaps. Codex owns shared code changes and commits; Work saves distinct private evidence and reproducible defects without overlapping writes; regular ChatGPT reconciles results and updates this canonical queue. Verify current remote/local state at startup and save each coherent batch with exact resume instructions. The last runtime repair/test revision 6fcdb6c passed all 12 workflows (full gate 47044386181); formal RC1/hosted acceptance is not complete.
+
+### Today's slate transition — exact inputs and time-relative gates
+
+| Phase | Required retained evidence and action |
+| --- | --- |
+| Development before slate | Finish highest-value coherent P0 batches; commit, verify and preserve unfinished work. Do not wait for today's files. Do not make speculative scoring changes. |
+| Slate handoff | When the owner supplies the exact contest and DAILY exports, establish official contest scope, lock and game times; choose the latest suitable verified execution revision, with explicit owner approval for any production change. Freeze scoring policy, settings, original input hashes, revision and known limitations. Do not introduce experimental changes during live slate execution. |
+| Initial review | Reconcile every contest ID, salary, position, game and baseline projection. Report missing games/projections and held/unresolved IDs, use approved existing fallback rules only. Capture numerical research, timestamps, roles/minutes and actual score-to-solver trace. |
+| Candidate review | Run the owner-requested number of legal lineups, same-policy full-pool and whole-lineup alternatives, salary/position/team checks, repeated exposure justification, and personal challenger if requested. Preserve incumbent and candidate receipts; do not assume generated means entered. |
+| Pre-lock | Set checkpoints using the exact contest lock and game schedule, not yesterday's times. Verify fresh official availability, complete starter information ~15 minutes before each relevant tip, changed roles and dependent projections; rerun affected unlocked decisions, preserve locked slots. Flag stale/unreachable sources. Keep a usable portable checkpoint before time-critical review. |
+| Entry and late swap | Owner confirms actual entries and any swaps; retain exact roster IDs, slots, lock state, salary and actual receipt/time when available. Never imply entry submission or continuous monitoring without evidence. |
+| Post-slate | Save frozen original/review/final forecasts, actual entries, verified final boxes, unresolved/conflicts and personal/leader samples separately. Reuse existing common-support reporting and preserve all provenance. Resume development at saved checkpoint after slate. |
+
+If the new draft is not accepted in time, do not hold up the slate for speculative fixes: use the established verified workflow with explicit evidence limitations and recoverable snapshots, or disclose an unresolved blocker if no reliable route exists. The exact December 3 contest, start times and requested roster count are not yet established in this preparation record; do not invent them. Keep the original five RC1 acceptance workstreams and all NBA/NFL research open. No automatic model promotion, production deployment, or mid-slate change of scoring policy.
+
 ## December 1 independent NBA tracking acquisition paths
 
 - The official capture uses final NBA liveData or public league box pages for counting identities and verifies shots and final team scores. Passing and hustle observations can join to these boxes when the optical endpoint is unavailable. Keep counting-only coverage distinct from actual tracking.
