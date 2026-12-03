@@ -279,9 +279,17 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     return pd.DataFrame(out)
 
 
-def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None):
-    """Rebuild one entered lineup with started players fixed in their original slots."""
-    if not {'slot', 'fanduel_id'} <= set(lineup) or Counter(lineup.slot) != Counter(SLOTS):
+def reconcile_entered_lineup(pool, lineup):
+    """Reconcile an entered roster or exported swap against the authoritative pool."""
+    from nba_swap_execution import LABELS
+
+    if not {'slot', 'fanduel_id'} <= set(lineup):
+        raise ValueError('Provide one lineup with all nine FanDuel slots in entry order.')
+    if Counter(lineup.slot) == Counter(LABELS):
+        order = LABELS
+    elif Counter(lineup.slot) == Counter(SLOTS):
+        order = SLOTS
+    else:
         raise ValueError('Provide one lineup with all nine FanDuel slots in entry order.')
     if not lineup.fanduel_id.is_unique or not lineup.fanduel_id.isin(pool.fanduel_id).all():
         raise ValueError('The lineup must have nine unique players from this contest.')
@@ -289,12 +297,21 @@ def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False,
         pool[['fanduel_id', 'fanduel_name', 'salary', 'roster_eligibility', 'adjusted_fd_points']],
         on='fanduel_id', validate='one_to_one',
     )
-    if (entries.salary.sum() > 60000
+    # Stable ordering preserves two unnumbered UTIL rows from original uploads.
+    entries = entries.sort_values('slot', key=lambda slots: slots.map(list(order).index),
+                                  kind='stable', ignore_index=True).assign(slot=SLOTS)
+    salaries = pd.to_numeric(entries.salary, errors='coerce')
+    if (not np.isfinite(salaries).all() or salaries.le(0).any() or salaries.mod(1).ne(0).any()
+            or salaries.sum() > 60000
             or any(row.slot not in allowed_slots(row.roster_eligibility) for row in entries.itertuples())):
         raise ValueError('The entered lineup exceeds the salary cap or has an invalid slot.')
     validate_team_roster(pool, lineup.fanduel_id)
-    # Stable ordering keeps the first and second UTIL rows distinct.
-    entries = entries.sort_values('slot', key=lambda slots: slots.map(SLOTS.index), kind='stable').reset_index(drop=True)
+    return entries.assign(salary=salaries.astype(int))
+
+
+def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None):
+    """Rebuild one entered lineup with started players fixed in their original slots."""
+    entries = reconcile_entered_lineup(pool, lineup)
     closed_players = set(closed_players)
     if not closed_players:
         raise ValueError('Late swap requires at least one closed contest game.')

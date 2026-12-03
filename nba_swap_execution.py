@@ -1,10 +1,48 @@
 """Exact-ID, lock-aware direct swap planning. Does not place contest entries."""
 from functools import lru_cache
 from math import isfinite
-from model import SLOTS, allowed_slots
+from model import SLOTS, allowed_slots, optimizer_pool_report, reconcile_entered_lineup
 from nba_classic_rules import canonical_teams, legal_team_counts
 
 LABELS = tuple(SLOTS[:7]) + ("UTIL 1", "UTIL 2")
+
+
+def direct_replacement_options(pool, lineup, slot, closed_players=(), *, exclude_uncertain=False):
+    """Rank legal single-slot alternatives using current reviewed points and original salaries."""
+    entries = reconcile_entered_lineup(pool, lineup)
+    if slot not in LABELS:
+        raise ValueError('Choose an exact entered slot to replace.')
+    index = LABELS.index(slot)
+    outgoing = entries.iloc[index]
+    closed = set(closed_players)
+    if outgoing.fanduel_id in closed:
+        raise ValueError('The selected slot is locked.')
+    if not closed.issubset(pool.fanduel_id):
+        raise ValueError('Unknown closed player ID.')
+    retained = entries.drop(index=index)
+    available = optimizer_pool_report(pool, exclude_uncertain=exclude_uncertain)
+    available = available.loc[available.solver_decision.eq('selectable')]
+    if not retained.loc[~retained.fanduel_id.isin(closed), 'fanduel_id'].isin(available.fanduel_id).all():
+        raise ValueError('Another open slot also needs review. Check a whole-lineup late swap once games have started.')
+    teams = canonical_teams(pool)
+    if teams is None:
+        raise ValueError('Exact contest teams are required for direct replacement review.')
+    team_lookup = dict(zip(pool.fanduel_id, teams, strict=True))
+    retained_teams = [team_lookup[pid] for pid in retained.fanduel_id]
+    budget = 60000 - int(retained.salary.sum())
+    slots = available.roster_eligibility.map(allowed_slots)
+    allowed = (available.salary.le(budget) & ~available.fanduel_id.isin(closed | set(entries.fanduel_id))
+               & slots.map(lambda choices: outgoing.slot in choices))
+    options = available.loc[allowed, ['fanduel_id', 'fanduel_name', 'team', 'salary', 'adjusted_fd_points']]
+    legal_teams = options.fanduel_id.map(lambda pid: legal_team_counts([*retained_teams, team_lookup[pid]]))
+    options = options.loc[legal_teams.astype(bool)]
+    options = options.rename(columns={'fanduel_id': 'in_id', 'fanduel_name': 'in_player', 'team': 'in_team',
+                                      'salary': 'in_salary'})
+    return options.assign(slot=slot, out_id=outgoing.fanduel_id, out_player=outgoing.fanduel_name,
+                          out_salary=outgoing.salary, remaining_salary=budget - options.in_salary,
+                          fd_points_delta=options.adjusted_fd_points - outgoing.adjusted_fd_points).sort_values(
+                              ['adjusted_fd_points', 'in_id'], ascending=[False, True], kind='stable')
+
 
 def plan_direct_swaps(pool, before, after, closed_players=(), cap=60000):
     """Return ordered single-slot replacements, or None if no direct path exists.

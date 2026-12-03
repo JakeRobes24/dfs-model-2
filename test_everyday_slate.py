@@ -141,7 +141,8 @@ def test_contest_tip_checks_scope_date_and_early_start():
     assert started_contest_games([early], ['LAL@LAC'], AS_OF) == (set(), False)
 
 
-def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
+@pytest.mark.parametrize('numbered', [False, True])
+def test_late_swap_preserves_second_util_and_ignores_other_closed_players(numbered):
     ids = [f'123-{i}' for i in range(11)]
     pool = pd.DataFrame({
         'fanduel_id': ids, 'fanduel_name': ids, 'eligible': True, 'salary': 6500,
@@ -152,6 +153,9 @@ def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
     })
     pool.loc[8, 'eligible'] = False
     original = pd.DataFrame({'slot': SLOTS, 'fanduel_id': ids[:9]})
+    if numbered:
+        from nba_swap_execution import LABELS
+        original = original.assign(slot=LABELS).iloc[::-1]
     result = optimize_late_swap(pool, original, [ids[8], ids[10]])
     assert result.slot.tolist() == SLOTS
     assert result.iloc[8].fanduel_id == ids[8] and result.iloc[8].locked
@@ -183,7 +187,7 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
               dict(awayTeam={'teamTricode': away}, homeTeam={'teamTricode': home},
                    gameTimeUtc=(_SlateClock.now(ET) + timedelta(minutes=45)).isoformat(), gameStatus=1)
               for away,home in [('BOS','NYK'),('CHI','TOR')]
-          ]),
+          ]) as schedule,
           patch('site_ui.started_contest_games', return_value=(set(), True)) as game_state):
         app = AppTest.from_file(str(ROOT / 'app_staging.py'), default_timeout=45).run()
         app.file_uploader(key='slate_contest').upload('contest.csv', contest.to_csv(index=False).encode(), 'text/csv')
@@ -191,6 +195,21 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         app.button(key='slate_optimize').click().run()
         lineups = app.session_state['slate_results'][1][0]
         entered = lineups.loc[lineups.lineup.eq(1), ['slot', 'fanduel_id']]
+        # During the final pre-tip window an exact personal roster can be
+        # reviewed without opening a new whole-lineup solve.
+        schedule.return_value = [dict(game, gameTimeUtc=(
+            _SlateClock.now(ET) + timedelta(minutes=4 + 40 * index)).isoformat())
+                                 for index, game in enumerate(schedule.return_value)]
+        app.run()
+        app.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
+        app.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
+                                                      'text/csv').run()
+        app.selectbox(key='nba_direct_swap_slot').select('C').run()
+        app.button(key='nba_direct_swap_run').click().run()
+        assert not app.exception and not app.error
+        assert not any(button.key == 'slate_late_swap_run' for button in app.button)
+        assert app.session_state['nba_execution'][1]['nba_direct_swap_receipt.json']
+        app.radio(key='slate_swap_entry_method').set_value('Select players').run()
         game_state.return_value = ({'BOS/NYK'}, True)
         app.run()
         assert app.radio(key='slate_swap_entry_method').value == 'Select players'
