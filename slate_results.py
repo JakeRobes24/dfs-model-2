@@ -6,7 +6,8 @@ import pandas as pd
 
 from model import norm
 from slate_import import contest_player_keys, game_code, matchup_key, player_key, team_code
-from slate_research import ET, GAME_ID, NBA_WEB, games_for_date, nba_page, played_minutes
+from nba_official_box import confirmed_dnp, played_minutes
+from slate_research import final_schedule_entries, games_for_date, load_final_box
 
 SCORE_WEIGHTS = {'points': 10, 'reboundsTotal': 12, 'assists': 15, 'steals': 30,
                  'blocks': 30, 'turnovers': -10}
@@ -40,33 +41,21 @@ def game_matchup(game):
     return '@'.join(team_code(game[side]['teamTricode']) for side in ('awayTeam', 'homeTeam'))
 
 
-def collect_final_boxes(day, matchups):
+def collect_final_boxes(day, matchups, *, load_page=None):
     """Use the dated league schedule and verify identity again on each final box."""
-    candidates = defaultdict(list)
-    for entry in games_for_date(day):
-        matchup = matchup_key(game_code(game_matchup(entry)))
-        if matchup in matchups:
-            candidates[matchup].append(entry)
+    entries = games_for_date(day) if load_page is None else games_for_date(day, load_page=load_page)
+    candidates = [row for row in final_schedule_entries(entries)
+                  if matchup_key(f'{row[1]}@{row[2]}') in matchups]
 
-    def fetch_box(entry):
-        game_id = str(entry['gameId'])
-        if entry.get('gameStatus') != 3 or not GAME_ID.fullmatch(game_id):
-            return None
-        away, home = game_matchup(entry).lower().split('@')
-        source = f'{NBA_WEB}/game/{away}-vs-{home}-{game_id}/box-score'
+    def fetch_box(item):
+        game_id, away, home, entry = item
         try:
-            game = nba_page(source)['game']
-            stamp = pd.to_datetime(game['gameTimeUTC'], utc=True)
-            if (game['gameId'] == game_id and game['gameStatus'] == 3
-                    and stamp.tz_convert(ET).date() == day and game_matchup(game) == game_matchup(entry)):
-                return game, source
+            return load_final_box(day, game_id, away, home, schedule=entry, load_page=load_page)
         except SOURCE_ERRORS:
             return None
-        return None
 
-    unique = [entries[0] for entries in candidates.values() if len(entries) == 1]
     with ThreadPoolExecutor(max_workers=8) as workers:
-        return [box for box in workers.map(fetch_box, unique) if box is not None]
+        return [box for box in workers.map(fetch_box, candidates) if box is not None]
 
 
 def nba_outcomes(boxes):
@@ -82,16 +71,18 @@ def nba_outcomes(boxes):
             players += [(row, True) for row in club.get('inactives', [])]
             for row, inactive in players:
                 name = ' '.join(filter(None, (row.get('firstName'), row.get('familyName'))))
-                person = row.get('personId')
+                person = str(row.get('personId') or '')
                 if not name or not person:
                     continue
                 stats = row.get('statistics') or {}
                 minutes = played_minutes(stats.get('minutes'))
                 values = [stats.get(field) for field in SCORE_WEIGHTS]
-                if minutes is not None and all(type(value) is int and value >= 0 for value in values):
+                if (minutes is not None and (not inactive and row.get('played') not in ('0', 0)
+                        and row.get('status') != 'INACTIVE')
+                        and all(type(value) is int and value >= 0 for value in values)):
                     points = sum(value * weight for value, weight in zip(values, SCORE_WEIGHTS.values())) / 10
                     outcome = ('Played', minutes, points, source, *(stats[key] for key in SCORE_WEIGHTS))
-                elif minutes is None and (inactive or 'DNP' in str(row.get('comment', '')).upper()):
+                elif confirmed_dnp(row, inactive=inactive):
                     outcome = ('Did not play', None, None, source, *([None]*len(SCORE_WEIGHTS)))
                 else:
                     outcome = ('Needs review', None, None, source, *([None]*len(SCORE_WEIGHTS)))

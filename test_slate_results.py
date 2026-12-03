@@ -37,6 +37,25 @@ def box():
                 ]), homeTeam=dict(teamTricode='NOP', players=[]))
 
 
+def complete_box(*, period=4, day=DAY, game_id='0022600258', away='DET', home='NOP'):
+    from datetime import datetime, time, timezone
+
+    game_time = datetime.combine(day, time(23), timezone.utc).isoformat()
+    game = dict(gameId=game_id, gameStatus=3, gameStatusText='Final', gameClock='PT00M00.00S', period=period,
+                gameTimeUTC=game_time)
+    # Six player-minute totals independently sum to each team's complete playing time.
+    minutes = 5 * (48 + 5 * (period - 4))
+    clocks = [minutes // 6 + (index < minutes % 6) for index in range(6)]
+    for index, (side, team) in enumerate((('awayTeam', away), ('homeTeam', home)), 1):
+        players = [player(index * 100 + i, f'{team} Player {i}', played='1',
+                          statistics=dict(minutes=f'PT{clock}M00.00S', points=15 + index,
+                                          reboundsTotal=4, assists=3, steals=0, blocks=0, turnovers=2))
+                   for i, clock in enumerate(clocks)]
+        game[side] = dict(teamId=index, teamTricode=team, score=sum(r['statistics']['points'] for r in players),
+                          players=players)
+    return game
+
+
 def test_results_separate_conflict_and_unknown():
     result, finals = compare_results(pool(), DAY, [(box(), 'NBA box')], {'123-1': 21.1})
     assert finals == {'DET/NOP'}
@@ -49,17 +68,17 @@ def test_results_separate_conflict_and_unknown():
 
 
 def test_collection_requires_final_correct_game_and_date():
-    correct = box()
+    correct = complete_box()
     with patch('slate_results.games_for_date', return_value=[correct]), patch(
-        'slate_results.nba_page', return_value={'game': dict(correct, gameStatus=2)}
+        'slate_research.nba_page', return_value={'game': dict(correct, gameStatus=2)}
     ):
         assert collect_final_boxes(DAY, ('DET/NOP',)) == []
     with patch('slate_results.games_for_date', return_value=[correct]), patch(
-        'slate_results.nba_page', return_value={'game': dict(correct, gameTimeUTC='2026-11-20T00:00:00Z')}
+        'slate_research.nba_page', return_value={'game': dict(correct, gameTimeUTC='2026-11-20T00:00:00Z')}
     ):
         assert collect_final_boxes(DAY, ('DET/NOP',)) == []
     with patch('slate_results.games_for_date', return_value=[correct]), patch(
-        'slate_results.nba_page', return_value={'game': correct}
+        'slate_research.nba_page', return_value={'game': correct}
     ):
         assert collect_final_boxes(DAY, ('DET/NOP',))[0][0] == correct
 

@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from nba_final_box_cache import FinalBoxCache
 from slate_research import recent_boxscores
+from test_slate_results import complete_box
 
 
 def test_cache_is_bounded_expiring_and_isolates_mutation():
@@ -33,17 +34,17 @@ def test_recent_rotation_windows_reuse_only_successful_matching_final_boxes():
     day = slate-timedelta(days=1)
     item = dict(awayTeam={'teamTricode':'BOS'}, homeTeam={'teamTricode':'NYK'},
                 gameId='0022600001', gameStatus=3)
-    rows = [dict(team=t, game='BOS@NYK', game_date=day, minutes=30) for t in ('BOS','NYK')]
+    full = complete_box(day=day, game_id=item['gameId'], away='BOS', home='NYK')
+    partial = dict(full, awayTeam=dict(full['awayTeam'], players=full['awayTeam']['players'][:-1]))
     cache = FinalBoxCache()
     with patch('slate_research.games_for_date', return_value=[item]) as schedule, \
-         patch('slate_research.nba_page', return_value={'game': {'gameId':item['gameId']}}) as box, \
-         patch('slate_research.read_box', side_effect=[[], rows]):
+         patch('slate_research.nba_page', side_effect=[{'game': partial}, {'game': full}]) as box:
         first, status = recent_boxscores(slate, {'BOS@NYK'},days_back=1,box_cache=cache)
         assert not first and '0/1 final' in status
         second, status = recent_boxscores(slate, {'BOS@NYK'},days_back=1,box_cache=cache)
-        assert second == rows and '0 recently' in status
+        assert len(second) == 12 and '0 recently' in status
         third, status = recent_boxscores(slate, {'BOS@NYK'},days_back=1,box_cache=cache)
-        assert third == rows and '1 recently' in status
+        assert third == second and '1 recently' in status
         assert schedule.call_count == 3 and box.call_count == 2
 
 
@@ -59,7 +60,9 @@ def test_ranked_history_refuses_to_bridge_unknown_calendar_date():
                      gameId=f'00226000{day.day:02}',gameStatus=3)]
 
     def box(url):
-        return {'game': {'gameId': url.split('/')[-2].rsplit('-',1)[-1]}}
+        gid = url.split('/')[-2].rsplit('-', 1)[-1]
+        day = first if gid.endswith('01') else last
+        return {'game': complete_box(day=day, game_id=gid, away='BOS', home='NYK')}
 
     def rows(game,url):
         return [dict(team='BOS',game_date=first if game['gameId'].endswith('01') else last)]
@@ -86,8 +89,13 @@ def test_regular_schedule_rank_requires_matching_box_and_preserves_other_rank():
         return [dict(team='BOS', game_id=game_id, game_date=day, game='BOS@NYK'),
                 dict(team='NYK', game_id=game_id, game_date=day, game='NYK@CHI')]
 
+    def box(url):
+        gid = url.split('/')[-2][-10:]
+        day = slate - timedelta(days=int(gid[-1]))
+        return {'game': complete_box(day=day, game_id=gid, away='BOS', home='NYK')}
+
     with patch('slate_research.games_for_date', side_effect=schedule.__getitem__), \
-         patch('slate_research.nba_page', side_effect=lambda url: {'game': {'gameId': url.split('/')[-2][-10:]}}), \
+         patch('slate_research.nba_page', side_effect=box), \
          patch('slate_research.read_box', side_effect=rows):
         result, _ = recent_boxscores(slate, {'BOS@NYK'}, days_back=3, include_schedule_ranks=True)
     ranks = {r['game_id']: (r['prior_team_game_rank'], r['prior_team_regular_game_rank'])

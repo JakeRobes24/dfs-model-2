@@ -19,6 +19,7 @@ from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
+from nba_official_box import confirmed_dnp, played_minutes, validate_final_box
 from nba_missing_baseline import apply_missing_baseline, dated_unconditional, official_rate_samples, usable_daily
 
 
@@ -51,8 +52,12 @@ def fetch_paired_provider(url):
     Never retry access denial, rate limits, malformed data or stale forecasts.
     The provider's original timestamp must still pass its normal validation.
     """
+    return _retry_transient(fetch, url)
+
+
+def _retry_transient(load, url):
     try:
-        return fetch(url)
+        return load(url)
     except HTTPError as exc:
         if exc.code not in {500, 502, 503, 504}:
             raise
@@ -61,7 +66,7 @@ def fetch_paired_provider(url):
             raise
     except (TimeoutError, ConnectionError):
         pass
-    return fetch(url)
+    return load(url)
 
 
 def report_links(html, slate, as_of):
@@ -153,42 +158,46 @@ def league_injuries(slate, as_of):
     return rows, detail
 
 
-def nba_page(url):
-    data = BeautifulSoup(fetch(url), 'html.parser').select_one('#__NEXT_DATA__')
+def decode_nba_page(raw):
+    data = BeautifulSoup(raw, 'html.parser').select_one('#__NEXT_DATA__')
     if data is None or not data.string:
         raise ValueError('NBA page has no structured data')
     return json.loads(data.string)['props']['pageProps']
 
 
-def games_for_date(day):
-    data = nba_page(f'{NBA_WEB}/games?date={day}')
+def nba_page(url):
+    return decode_nba_page(fetch(url))
+
+
+def games_for_date(day, *, load_page=None):
+    data = (load_page or nba_page)(f'{NBA_WEB}/games?date={day}')
     if data['selectedDate'] != day.isoformat():
         raise ValueError('NBA schedule returned a different date')
     return [card['cardData'] for module in data['gameCardFeed']['modules']
             for card in module.get('cards', []) if card.get('cardData', {}).get('gameId')]
 
 
-def played_minutes(value):
-    """Read explicit NBA clock minutes or ISO game-duration strings.
+def final_schedule_entries(entries):
+    """Keep dated, final schedule entries with a unique game and matchup."""
+    candidates = []
+    for entry in entries:
+        game_id = str(entry.get('gameId', ''))
+        away, home = [team_code((entry.get(side) or {}).get('teamTricode', ''))
+                      for side in ('awayTeam', 'homeTeam')]
+        if away and home and away != home and GAME_ID.fullmatch(game_id):
+            candidates.append((game_id, away, home, entry))
+    ids = Counter(row[0] for row in candidates)
+    matchups = Counter(matchup_key(f'{away}@{home}') for _, away, home, _ in candidates)
+    return [(game_id, away, home, entry) for game_id, away, home, entry in candidates
+            if entry.get('gameStatus') == 3 and ids[game_id] == matchups[matchup_key(f'{away}@{home}')] == 1]
 
-    NBA web boxes may expose MM:SS while live-data boxes use PT..M..S.
-    Preserve the existing positive-minute/60-minute acceptance boundary.
-    Missing, malformed and zero durations are not proof of participation.
-    """
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(r'(\d{1,2}):(\d{2})', value)
-    if match:
-        whole, seconds = int(match[1]), int(match[2])
-    else:
-        match = re.fullmatch(r'PT(?:(\d{1,2})M)?(?:(\d{1,2}(?:\.\d{1,6})?)S)?', value)
-        if not match or not any(match.groups()):
-            return None
-        whole, seconds = int(match[1] or 0), float(match[2] or 0)
-    if seconds >= 60:
-        return None
-    minutes = whole + seconds / 60
-    return minutes if 0 < minutes <= 60 else None
+
+def load_final_box(day, game_id, away, home, *, schedule=None, load_page=None):
+    """Acquire one exact league web box and admit only a complete official final."""
+    url = f'{NBA_WEB}/game/{away.lower()}-vs-{home.lower()}-{game_id}/box-score'
+    game = _retry_transient(load_page or nba_page, url)['game']
+    validate_final_box(game, day, game_id, away, home, schedule=schedule)
+    return game, url
 
 
 def rotation_box_details(players, inactives):
@@ -202,7 +211,7 @@ def rotation_box_details(players, inactives):
                 continue
             key = player_key(name)
             identities.setdefault(key, set()).add(str(player['personId']))
-            if inactive or re.match(r'^DNP\b', str(player.get('comment', '')), re.I):
+            if confirmed_dnp(player, inactive=inactive):
                 absent.add(key)
             if not inactive and played_minutes((player.get('statistics') or {}).get('minutes')):
                 played.add(key)
@@ -244,18 +253,19 @@ def read_box(game, url):
 
 
 def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
-                     include_schedule_ranks=False):
+                     include_schedule_ranks=False, load_page=None):
     teams = {team for game in games for team in game.split('@')}
     previous = {team: [] for team in teams}
     regular_count = Counter()
     schedule_loaded = 0
     prior_ranks = {}
     prior_regular_ranks = {}
+    schedules = {}
     uninterrupted = True
 
     def dates(day):
         try:
-            return games_for_date(day), True
+            return (games_for_date(day) if load_page is None else games_for_date(day, load_page=load_page)), True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return [], False
 
@@ -265,12 +275,9 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
             cached = box_cache.get(item)
             if cached is not None:
                 return cached, True
-        url = f'{NBA_WEB}/game/{away.lower()}-vs-{home.lower()}-{game_id}/box-score'
         try:
-            game = nba_page(url)['game']
-            if game.get('gameId') != game_id:
-                return [], False
-            rows = [row for row in read_box(game, url) if row['game_date'] == day]
+            game, url = load_final_box(day, game_id, away, home, schedule=schedules[item], load_page=load_page)
+            rows = read_box(game, url)
             if box_cache is not None:
                 box_cache.put(item, rows)
             return rows, False
@@ -282,14 +289,12 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
         for day, (entries, ok) in zip(days, workers.map(dates, days)):
             schedule_loaded += int(ok)
             uninterrupted = uninterrupted and ok
-            for game in entries:
-                away, home = [team_code(game[key]['teamTricode']) for key in ('awayTeam', 'homeTeam')]
-                game_id = str(game['gameId'])
-                if not away or not home or game.get('gameStatus') != 3 or not GAME_ID.fullmatch(game_id):
-                    continue
+            for game_id, away, home, game in final_schedule_entries(entries):
                 for team in {away, home} & teams:
                     if len(previous[team]) < game_limit:
-                        previous[team].append((day, game_id, away, home))
+                        item = (day, game_id, away, home)
+                        schedules[item] = game
+                        previous[team].append(item)
                         if include_schedule_ranks and uninterrupted:
                             prior_ranks[game_id,team] = len(previous[team])
                             if game_id.startswith('002'):
