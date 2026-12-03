@@ -8,6 +8,10 @@ Use the current remote head of `dev/nov26-consolidated-validation`, draft PR #12
 
 Read [RC1 acceptance](RC1_ACCEPTANCE.md), [execution map](RC1_EXECUTION_MAP.md) and [rolling roadmap](ROLLING_SLATE_READINESS.md). This handoff is an additive priority list, not a replacement. Goal: a usable, recoverable mobile workflow, with a functioning numerical research path, not a new round of exploratory feature accumulation.
 
+## Standing scoring-neutral Work/Codex queue
+
+Owner explicitly requested ongoing consolidation of improvements that benefit the process without changing scoring. Use the [canonical operational queue OP01–OP14](ROLLING_SLATE_READINESS.md#scoring-neutral-operational-and-workflow-improvement-queue--owner-approved-december-2) in the existing rolling roadmap. It separates hosted reliability, rapid late news, legal swaps, full-pool coverage, exact research capture, outcome recovery, mobile UX, same-score alternatives, reporting, source access, testing, coordinated handoff, shadow capture and NFL format continuity. Prioritize open P0 items; batch related work and update item IDs with actual evidence rather than duplicating assignments. Codex handles code/regression; Work handles authorized hosted/external acceptance and evidence recovery when available. Verify current remote and do not overwrite concurrent work. No predictive promotion, score-weight or selection-policy changes. Restoring intended behavior after a verified operational defect is permitted in draft, with explicit before/after receipts and separate version accounting; score-neutral changes otherwise must preserve exact point scores and incumbent roster bytes. No production deployment without owner approval. The planned stable-version 3–5 slate review remains active.
+
 ## P0 — Hosted persistence and archive submission
 
 Open issue [#9](https://github.com/JakeRobes24/dfs-model-2/issues/9) records the Nov25 save/reset failure. Its original cause remains unconfirmed. Distinguish two persistence systems:
