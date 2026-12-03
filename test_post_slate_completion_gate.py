@@ -250,5 +250,57 @@ class GateTests(unittest.TestCase):
             self.run_gate(**args)
 
 
+    def test_salary_contributions_and_core_residuals_reconstruct_complete_entries(self):
+        args = self.nba_entry_fixture()
+        ids = args['expected_ids']
+        salaries = [4000, 5000, 6000, 8000, 9000, 10000, 4000, 5000, 6000, 7000, 8000]
+        args['frozen_csv'] = ('id,daily,blend,eligible,status,salary\n' +
+            ''.join(f'{p},10,12,true,A,{s}\n' for p,s in zip(ids,salaries))).encode()
+        args['outcomes'].append(dict(id=ids[-1], participation='played', actual_fd=-2,
+                                     source='final box', verified=True))
+        args['nba_verified_entries'].append(dict(entry_id='D', group='leader',
+            player_ids=ids[2:], source='leader receipt', verified=True))
+        result = self.run_gate(**args)['nba_entry_diagnostics']
+        model = result['groups']['model']
+        contributions = model['salary_contributions']
+        self.assertEqual(contributions['complete_entries_n'], 2)
+        self.assertAlmostEqual(sum(b['mean_actual'] for b in contributions['bands'].values()),
+                               model['mean_complete_actual'])
+        self.assertAlmostEqual(sum(b['mean_slots'] for b in contributions['bands'].values()), 9)
+        self.assertEqual(model['entries'][0]['core']['slots'], 7)
+        self.assertEqual(model['entries'][0]['noncore']['slots'], 2)
+        for row in model['entries']:
+            self.assertAlmostEqual(sum(b['actual'] for b in row['salary_bands'].values()), row['actual_total'])
+            self.assertAlmostEqual(sum(b['salary'] for b in row['salary_bands'].values()), row['salary_total'])
+            self.assertAlmostEqual(row['core']['actual_minus_forecast']['blend'] +
+                                   row['noncore']['actual_minus_forecast']['blend'],
+                                   row['actual_total'] - row['frozen_forecast_totals']['blend'])
+        residual = model['core_noncore_residuals']['blend']
+        self.assertEqual(residual['complete_paired_entries_n'], 2)
+        self.assertAlmostEqual(residual['mean_core_residual'] + residual['mean_noncore_residual'],
+                               model['mean_complete_actual'] - 108)
+        gap = result['leader_minus_model_salary_gap']
+        self.assertAlmostEqual(sum(gap['band_gaps'].values()), gap['actual_gap'])
+        self.assertIsNone(result['groups']['personal']['core_noncore_residuals'])
+
+    def test_salary_and_core_missing_support_is_explicit(self):
+        args = self.nba_entry_fixture()
+        args['frozen_csv'] = args['frozen_csv'].replace(b'1-0,10,12,true,A,5000',
+                                                      b'1-0,10,,true,A,')
+        result = self.run_gate(**args)['nba_entry_diagnostics']
+        model = result['groups']['model']
+        first, second = model['entries']
+        self.assertEqual(first['salary_bands']['salary_unknown']['slots'], 1)
+        self.assertIsNone(first['salary_total'])
+        self.assertIsNone(first['noncore']['actual_minus_forecast']['blend'])
+        self.assertEqual(first['noncore']['paired_support']['blend']['paired_slots'], 1)
+        self.assertIsNone(second['noncore']['actual'])
+        self.assertEqual(second['noncore']['unresolved_ids'], ['1-10'])
+        self.assertEqual(model['salary_contributions']['complete_entries_n'], 0)
+        self.assertIsNone(model['salary_contributions']['bands']['salary_le_5000']['mean_actual'])
+        self.assertEqual(model['core_noncore_residuals']['blend']['complete_paired_entries_n'], 0)
+        self.assertIsNone(result['leader_minus_model_salary_gap'])
+
+
 if __name__ == '__main__':
     unittest.main()
