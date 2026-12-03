@@ -8,8 +8,8 @@ import pytest
 
 from evidence import validate_sources
 from model import optimize, optimizer_pool_report
-from nba_frozen_research import mark_conditional_pool, restore_research
-from slate_research import DFF, PROPSIMS, RW_MINUTES, score_slate
+from nba_frozen_research import combine_history, mark_conditional_pool, restore_research
+from slate_research import DFF, LINEUPEXPERTS_TODAY, PROPSIMS, ROTOGRINDERS, RW_MINUTES, score_slate
 from test_nba_csv_pipeline_integration import synthetic_exports
 from test_provisional_minutes_order import inputs
 from test_everyday_slate import uploads
@@ -88,6 +88,40 @@ def test_frozen_conditional_minutes_cannot_corroborate_unconditional_minutes():
                     observed_at=NOW.isoformat(), official=False, status='', starter='', role='', minutes=35)
     reviewed, _ = score_slate(pool, history, [rotowire, *notes], estimates, NOW)
     assert reviewed.set_index('fanduel_id').loc[target.fanduel_id, 'adjusted_minutes'] == 30
+
+
+def test_frozen_missing_daily_admits_dated_families_and_preserves_identity_and_originals():
+    contest, daily = synthetic_exports(missing_daily=True)
+    pool, _, _ = reconcile_exports(contest, daily)
+    target = pool.loc[pool.fanduel_id.eq('99999-1000')].iloc[0]
+    packet = frozen_packet(pool, contest, daily, NOW, target)
+    first, second = packet['providers']
+    reference = dict(first, source=ROTOGRINDERS, points=90, fallback_basis_attested=False)
+    undated = dict(second, points=90)
+    del undated['retrieved_at']
+    mismatched = dict(first, fanduel_id='99999-1001', points=90)
+    packet['providers'] = [reference, undated, mismatched,
+                           dict(first, source=ROTOGRINDERS, points=60, paired_minutes=32),
+                           dict(second, source=LINEUPEXPERTS_TODAY, points=62, paired_minutes=31)]
+    history, notes, estimates, _ = restore_research(json.dumps(packet).encode(), pool, contest, daily, NOW.date(), NOW)
+    assert [row['source'] for row in estimates] == [ROTOGRINDERS, LINEUPEXPERTS_TODAY]
+    reviewed, _ = score_slate(pool, history, notes, estimates, NOW)
+    pd.testing.assert_series_equal(reviewed.projected_fd_points, pool.projected_fd_points)
+    player = optimizer_pool_report(reviewed).set_index('fanduel_id').loc[target.fanduel_id]
+    assert player.fallback_projection_applied and player.solver_decision == 'selectable'
+    assert player.adjusted_fd_points == pytest.approx(61)
+    assert target.fanduel_id in set(optimize(reviewed, number=1).fanduel_id)
+
+
+def test_frozen_workload_history_does_not_replace_official_production_samples():
+    live = pd.DataFrame({'player': ['Fixture Player'], 'history_latest': ['2026-11-22'],
+                         'history_games': [3], 'recent_mpg': [30],
+                         'fallback_rate_history_json': ['[{"game_id": "0022600001"}]']})
+    frozen = live.assign(history_latest='2026-11-23', history_games=4, recent_mpg=31,
+                         fallback_rate_history_json='[]')
+    merged = combine_history(live, frozen)
+    assert merged.recent_mpg.item() == 31
+    assert merged.fallback_rate_history_json.item() == live.fallback_rate_history_json.item()
 
 
 def test_timestamp_and_conditional_minutes_gate():

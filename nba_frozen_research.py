@@ -8,7 +8,7 @@ import pandas as pd
 from evidence import publication_times, unconditional_mask
 from slate_import import game_code, matchup_key, team_code
 from model import norm
-from slate_research import DFF, PROPSIMS, historical_context, match_public
+from slate_research import POINT_SOURCE_GROUPS, PROPSIMS, ROTOGRINDERS, historical_context, match_public
 
 
 def restore_research(raw, pool, contest, daily, slate, as_of):
@@ -39,18 +39,21 @@ def restore_research(raw, pool, contest, daily, slate, as_of):
         logs = logs.loc[logs.played.eq(True)]
     history = historical_context(pool, logs, [], slate)
     points, notes = [], []
-    providers = [row for row in match_public(pool, data['providers'])
-                 if row['source'] in (PROPSIMS, DFF) and row.get('projection_basis') == 'unconditional']
+    candidates = [dict(row, submitted_id=row.get('fanduel_id')) for row in data['providers']
+                  if (row.get('source') in POINT_SOURCE_GROUPS and row.get('projection_basis') == 'unconditional'
+                      and row.get('fallback_basis_attested') is not False)]
+    providers = match_public(pool, candidates)
     for row, unconditional in zip(providers, unconditional_mask(pd.DataFrame(providers)), strict=True):
-        if not unconditional:
+        if not unconditional or row.pop('submitted_id') not in (None, row['fanduel_id']):
             continue
-        stamps = publication_times(pd.Series([row['published_at'], row['retrieved_at']]))
+        stamps = publication_times(pd.Series([row.get('published_at'), row.get('retrieved_at')]))
         if stamps.isna().any() or not stamps[0] <= stamps[1] <= as_of:
             continue
         points.append(dict(row, observed_at=row['published_at']))
-        if row['source'] == PROPSIMS and row.get('paired_minutes') is not None:
+        if row['source'] in (PROPSIMS, ROTOGRINDERS) and row.get('paired_minutes') is not None:
             notes.append(dict(row, observed_at=row['published_at'], minutes=row['paired_minutes'],
-                              official=False, status='', starter='', role='', independent_group='propsims'))
+                              official=False, status='', starter='', role='',
+                              independent_group=POINT_SOURCE_GROUPS[row['source']]))
     for row in data['official']:
         if row['fanduel_id'] not in identities.index:
             raise ValueError('Official report includes an unknown contest ID.')
@@ -72,9 +75,15 @@ def combine_history(live, frozen):
         return live
     if live.empty:
         return frozen
-    return (pd.concat([frozen, live], ignore_index=True)
-            .sort_values(['history_latest', 'history_games'], kind='stable')
-            .drop_duplicates('player', keep='last'))
+    combined = (pd.concat([frozen, live], ignore_index=True)
+                .sort_values(['history_latest', 'history_games'], kind='stable')
+                .drop_duplicates('player', keep='last').copy())
+    rate_column = 'fallback_rate_history_json'
+    if rate_column in live:
+        rate_samples = combined.player.map(live.set_index('player')[rate_column])
+        missing = combined[rate_column].fillna('[]').eq('[]')
+        combined.loc[missing & rate_samples.notna(), rate_column] = rate_samples
+    return combined
 
 
 def mark_conditional_pool(scored, include_questionable=False):
