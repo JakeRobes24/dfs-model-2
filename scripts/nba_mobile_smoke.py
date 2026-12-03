@@ -8,6 +8,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timedelta
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import runpy
@@ -154,11 +155,11 @@ def smoke(browser, url, clock):
     expect(page.get_by_role('button', name='Remove other-daily.csv')).to_have_count(0)
     assert download('Download recovered candidate CSV', accordion='Recovered candidates · read-only') == candidates
 
-    clock.write_text(POSTTIP.isoformat())
+    clock.write_text((TIP - timedelta(minutes=8)).isoformat())
     button('Refresh all research').click()
-    expect(button('Generate four lineups')).to_be_disabled()
     entered = next(group for group in rosters if SCRATCH in set(group.fanduel_id))
     entered = entered.sort_values('slot', key=lambda slots: slots.map(SLOTS.index), kind='stable').reset_index(drop=True)
+    entered['slot'] = LABELS
     late_swap = 'Find a late swap'
     expand(late_swap)
     page.get_by_text('Upload CSV', exact=True).click()
@@ -166,6 +167,30 @@ def smoke(browser, url, clock):
     expect(page.get_by_role('radio', name='Upload CSV', exact=True)).to_be_checked()
     upload('Entered lineup CSV', 'entered.csv', 'text/csv', entered[['slot', 'fanduel_id']].to_csv(index=False).encode(),
            accordion=late_swap)
+    target = entered.loc[entered.fanduel_id.eq(SCRATCH), 'slot'].item()
+    page.get_by_test_id('stSelectbox').filter(has_text='Entered slot to replace').get_by_role('combobox').click()
+    page.get_by_role('option', name=target, exact=True).click()
+    button('Compare direct replacements').click()
+    expand(late_swap)
+    expect(page.get_by_text('Salary and reviewed points as of', exact=False)).to_be_visible()
+    expect(button('Find strongest legal lineup')).to_have_count(0)
+    direct_packet = download('Download active slate checkpoint', accordion='Execution status and recoverable checkpoint')
+    _, reviewed = unpack(direct_packet)
+    receipt = json.loads(reviewed['nba_direct_swap_receipt.json'])
+    options = csv(reviewed['nba_direct_swap_options.csv'])
+    assert receipt['entered_lineup'] == entered[['slot', 'fanduel_id']].to_dict('records')
+    assert receipt['started_games'] == [] and receipt['slot'] == target
+    assert len(options) == receipt['options'] > 0 and options.out_id.eq(SCRATCH).all()
+    for option in options.itertuples():
+        replacement = entered.copy()
+        replacement.loc[replacement.slot.eq(target), ['fanduel_id', 'salary']] = [option.in_id, option.in_salary]
+        assert 60000 - replacement.salary.sum() == option.remaining_salary
+        check_roster(replacement, pool, LABELS)
+
+    clock.write_text(POSTTIP.isoformat())
+    button('Refresh all research').click()
+    expect(button('Generate four lineups')).to_be_disabled()
+    expand(late_swap)
     button('Find strongest legal lineup').click()
     swapped = csv(download('Download late-swap candidate', accordion=late_swap))
     steps = csv(download('Download ordered swap instructions', accordion=late_swap))
@@ -184,7 +209,7 @@ def smoke(browser, url, clock):
     assert rebuilt.fanduel_id.tolist() == swapped.fanduel_id.tolist()
     expect(page.get_by_test_id('stException')).to_have_count(0)
     context.close()
-    print('PASS: mobile CSV upload, exact checkpoint recovery and legal ordered late swap')
+    print('PASS: mobile CSV upload, exact checkpoint recovery, pre-tip direct replacements and legal ordered late swap')
 
 
 def main():

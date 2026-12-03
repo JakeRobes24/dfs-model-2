@@ -10,6 +10,8 @@ SOURCES = (
     ('Official NBA reports / NBA Stats','Automatic','Not applicable','Availability, official box scores and rotations. Historical Stats player tracking and NBA Inside the Game/AWS/Hawk-Eye share related league provenance. Exact-date passing and hustle capture audited separately.'),
     ('Official NFL reports / statistics','Not applicable','Manual required','Availability, active/inactive, workload and verified results'),
     ('RotoWire','Automatic','Manual research','Minutes, lineups, roles and news. Public NFL recaps provide dated historical snaps and route counts. Verify against final schedules and box counts'),
+    ('Bleacher Report','Manual alerts','Manual alerts','Opt-in team and league push alerts. Public recaps do not record when a push was delivered. Verify the original report and official status before changing projections.'),
+    ('Sleeper','Manual alerts','Manual alerts','Opt-in mobile notifications. The public player map is documented for at most daily lookups and is not a dated stream of injury alerts.'),
     ('NBA House','Automatic minutes adapter under access review','Not applicable','Public player pages show dated tracking, including potential assists, rebound chances, touches and deflections. Current terms prohibit bulk copying and automated scraping. Tracking is a manual reference pending permission or an authorized feed; reconcile individual observations to exact boxes.'),
     ('RotoGrinders','Automatic','Manual required','Platform-specific projections and opportunity; public sample only, full board subscription required'),
     ('Courtside','Manual research','Not applicable','Morning historical minutes/stat reference only; no injury, rest, starter or late trade updates; do not count as live consensus without verification'),
@@ -86,6 +88,8 @@ HISTORICAL_RESEARCH_LINKS = {
     'KeelStats': 'https://keelstats.com/nba/usage',
 }
 RESEARCH_LINKS = {
+    'Bleacher Report': 'https://apps.apple.com/us/app/bleacher-report-sports-news/id418075935',
+    'Sleeper': 'https://docs.sleeper.com/',
     'Fantasy Points': 'https://newsletter.fantasypoints.com/',
     'Huffalytics': 'https://huffalytics.com/nfl/w/12/',
     'TipoffLab': 'https://dfs.tipofflab.com/nba-dfs-projections/2026-11-27',

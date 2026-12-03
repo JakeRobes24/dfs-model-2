@@ -38,6 +38,7 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
     available_at = FIRST - timedelta(minutes=12)
     scratch_at = FIRST - timedelta(minutes=3, seconds=45)
     repeated_at = FIRST - timedelta(minutes=2, seconds=45)
+    unavailable_at = FIRST - timedelta(minutes=1, seconds=30)
     requests = []
 
     class Clock(datetime):
@@ -52,6 +53,8 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
 
     def read_official(slate, cutoff):
         requests.append(cutoff)
+        if cutoff == unavailable_at:
+            raise TimeoutError('Fixture report request timed out')
         last = note('out', scratch_at) if cutoff >= scratch_at else note('available', available_at)
         return ([last, note('out', repeated_at)] if cutoff >= repeated_at else [last]), 'League fixture'
 
@@ -106,8 +109,20 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
     assert not app.exception and len(requests) == 3
     assert json.loads(app.session_state['nba_execution'][1][artifact])['latest_change'] == change
 
+    now[0] = unavailable_at
+    app.run()
+    assert not app.exception and len(requests) == 4
+    assert 'Unavailable' in json.loads(app.session_state['nba_execution'][1][artifact])['status']
+    assert reviewed().at['99999-1000', 'prelock_status'] == 'out'
+    assert reviewed().at['99999-1004', 'adjusted_fd_points'] == pytest.approx(46.0)
+    now[0] = FIRST - timedelta(seconds=30)
+    app.run()
+    retry = json.loads(app.session_state['nba_execution'][1][artifact])
+    assert not app.exception and len(requests) == 5
+    assert retry['status'] == 'League fixture' and retry['latest_change'] == change
+
     now[0] = FIRST + timedelta(hours=1, minutes=1)
     app.run()
-    assert not app.exception and len(requests) == 3
+    assert not app.exception and len(requests) == 5
     assert any('watch ended' in item.value for item in app.caption)
     public_injury_watch.clear()
