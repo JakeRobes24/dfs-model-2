@@ -105,5 +105,69 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(r['common_support']['mae']['daily'])
 
 
+    def workload_gate(self, **changes):
+        raw = b'id,daily,blend,eligible,status,dm,rm\n1-a,10,15,true,A,10,15\n1-b,6,8,false,Q,6,8\n1-c,1,2,true,A,1,2\n'
+        outcomes = [dict(x) for x in self.actual]
+        outcomes[0].update(actual_fd=20, actual_minutes=20, minutes_verified=True)
+        outcomes[1].update(actual_fd=-2, actual_minutes=4, minutes_verified=True)
+        outcomes[2].update(actual_minutes=0, minutes_verified=True)
+        args = dict(frozen_csv=raw, expected_sha256=hashlib.sha256(raw).hexdigest(),
+                    outcomes=outcomes, workload_basis='compatible_conditional_on_playing',
+                    workload_fields=dict(daily_points='daily', reviewed_points='blend',
+                                         daily_minutes='dm', reviewed_minutes='rm'))
+        args.update(changes)
+        return self.run_gate(**args)
+
+    def test_workload_opt_in_and_signed_actuals(self):
+        self.assertNotIn('workload_diagnostics', self.run_gate())
+        report = self.workload_gate()
+        w = report['workload_diagnostics']
+        self.assertEqual(w['all_played']['n'], 2)
+        self.assertEqual(w['eligible_played']['n'], 1)
+        self.assertEqual(w['all_played']['rate_changed_n'], 0)
+        self.assertEqual(w['rows'][1]['actual_points'], -2)
+        self.assertEqual(w['all_played']['fd_mae']['daily_points'], 9)
+        self.assertEqual(w['all_played']['fd_mae']['reviewed_points'], 7.5)
+        self.assertAlmostEqual(w['all_played']['mae_reduction']['minutes'], 1.5)
+        self.assertAlmostEqual(w['all_played']['mae_reduction']['rate'], 0)
+        self.assertEqual(w['by_adjustment']['increase_5_plus']['n'], 1)
+        self.assertEqual(w['by_adjustment']['increase_1_to_5']['n'], 1)
+        self.assertEqual(report['common_support']['n'], 3)
+
+    def test_workload_unverified_minutes_and_injury(self):
+        a = [dict(x) for x in self.actual]
+        a[0].update(actual_minutes=20, minutes_verified=True, minutes_approximate=True)
+        a[1].update(actual_minutes=4, minutes_verified=True, in_game_injury=True)
+        w = self.workload_gate(outcomes=a)['workload_diagnostics']
+        self.assertEqual(w['excluded'], {'1-a': 'unverified_actual_minutes'})
+        self.assertEqual(w['all_played']['n'], 1)
+        self.assertEqual(w['played_excluding_injuries']['n'], 0)
+        self.assertIsNone(w['played_excluding_injuries']['fd_mae'])
+
+    def test_workload_basis_and_missing_minutes(self):
+        with self.assertRaises(ValueError):
+            self.workload_gate(workload_basis='unknown')
+        with self.assertRaises(ValueError):
+            self.workload_gate(workload_fields=dict(daily_points='daily', reviewed_points='blend',
+                                                   daily_minutes='daily', reviewed_minutes='rm'))
+        w = self.workload_gate(outcomes=self.actual)['workload_diagnostics']
+        self.assertEqual(w['all_played']['n'], 0)
+        self.assertEqual(len(w['excluded']), 2)
+
+    def test_workload_rate_changes_and_existing_support_unchanged(self):
+        raw = b'id,daily,blend,eligible,status,dm,rm\n1-a,10,18,true,A,10,15\n1-b,6,8,false,Q,6,8\n1-c,1,2,true,A,1,2\n'
+        a = [dict(x) for x in self.actual]
+        a[0].update(actual_fd=20, actual_minutes=20, minutes_verified=True)
+        a[1].update(actual_fd=-2, actual_minutes=4, minutes_verified=True)
+        base = self.run_gate(frozen_csv=raw, expected_sha256=None, outcomes=a)
+        report = self.workload_gate(frozen_csv=raw, expected_sha256=None, outcomes=a)
+        w = report.pop('workload_diagnostics')
+        self.assertEqual(base, report)
+        self.assertEqual(w['all_played']['rate_changed_n'], 1)
+        self.assertAlmostEqual(w['all_played']['mae_reduction']['total'],
+                               w['all_played']['mae_reduction']['minutes']
+                               + w['all_played']['mae_reduction']['rate'])
+
+
 if __name__ == '__main__':
     unittest.main()
