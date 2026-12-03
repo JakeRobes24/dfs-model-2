@@ -1154,6 +1154,7 @@ def render_slate(history_slot):
         elif not complete:
             st.info('NBA tip times could not be verified for every contest game. Confirm the contest lock in FanDuel.')
     direct_artifacts = ('nba_direct_swap_options.csv', 'nba_direct_swap_receipt.json')
+    swap_archives = ('nba_saved_direct_swap_review.json', 'nba_saved_late_swap_review.json')
     save_stage('NBA','lock_and_swaps','partial',
                {'nba_game_locks.json':json.dumps(dict(schedule=schedule, started=sorted(started),
                                                      verified_league_schedule=complete)).encode()},
@@ -1188,7 +1189,7 @@ def render_slate(history_slot):
         save_stage('NBA', 'preservation', previous_stage.get('status','partial'),
                    {STARTER_ARCHIVE:json.dumps(saved_starters, sort_keys=True).encode()},
                    previous_stage.get('detail', 'Dated pre-tip starter evidence saved. Full checkpoint assembly is pending.'),
-                   retain=('nba_reviewed_evidence.csv',))
+                   retain=('nba_reviewed_evidence.csv', *swap_archives))
     if slate == now.date():
         with st.expander('Current confirmed-starter coverage'):
             st.caption(f'{confirmed}/{len(teams)} contest teams with five confirmed starters matched to the pool. Review unresolved status before entry.')
@@ -1218,6 +1219,23 @@ def render_slate(history_slot):
         candidate_key = signature
     near_first_tip = bool(tips) and min(map(pd.Timestamp, tips)) - now <= timedelta(
         minutes=POLICY['minutes_before_first_lock']['late_news_only'])
+
+    def archive_swap_review(name, checked_at, evidence):
+        ledger = st.session_state['nba_execution'][0]
+        preservation = ledger['stages'].get('preservation', {})
+        receipt = {
+            'version': 1, 'status': 'reviewed_alternative', 'reviewed_at': checked_at.isoformat(),
+            'contest_id': ledger['contest_id'], 'slate_date': ledger['slate_date'],
+            'model_version': ledger['model_version'], 'review_signature': signature,
+            'started_games': sorted(started),
+            'input_sha256': ledger['stages']['import']['evidence'],
+            'files': {filename: raw.decode('utf-8') for filename, raw in evidence.items()},
+        }
+        save_stage('NBA', 'preservation', preservation.get('status', 'partial'),
+                   {name: json.dumps(receipt, sort_keys=True).encode()},
+                   preservation.get('detail', 'Earlier lineup review saved for audit.'),
+                   retain=tuple(preservation.get('evidence', ())))
+
     if complete and (started or near_first_tip) and len(started) < pool.game.map(matchup_key).nunique():
         with st.expander('Find a late swap'):
             locked_ids = set(scored.loc[scored.game.map(matchup_key).isin(started), 'fanduel_id'])
@@ -1247,7 +1265,7 @@ def render_slate(history_slot):
                     roster = pd.DataFrame({'slot': SLOTS, 'fanduel_id': choices})
             if roster is not None:
                 roster_hash = sha256(roster[['slot', 'fanduel_id']].to_csv(index=False).encode()).hexdigest()
-                swap_key = (signature, roster_hash, tuple(sorted(started)))
+                swap_key = (prepared_key, signature, roster_hash, tuple(sorted(started)))
                 from nba_swap_execution import LABELS, direct_replacement_options
                 target_slot = st.selectbox('Entered slot to replace', LABELS, index=None, key='nba_direct_swap_slot')
                 if st.button('Compare direct replacements', key='nba_direct_swap_run', disabled=target_slot is None):
@@ -1255,16 +1273,17 @@ def render_slate(history_slot):
                     try:
                         options = direct_replacement_options(scored, roster, target_slot, locked_ids,
                                                              exclude_uncertain=exclude)
+                        checked_schedule = public_slate_schedule(slate)
                         checked = datetime.now(ET)
                         checked_started, checked_complete = started_contest_games(
-                            public_slate_schedule(slate), pool.game, checked)
+                            checked_schedule, pool.game, checked)
                         if not checked_complete or checked_started != started:
                             raise ValueError('Game locks changed; refresh before comparing replacements.')
                     except ValueError as exc:
                         st.error(str(exc))
                     else:
                         st.session_state['nba_direct_swap_result'] = (swap_key, target_slot, options, checked)
-                        save_stage('NBA', 'lock_and_swaps', 'partial', {
+                        direct_evidence = {
                             direct_artifacts[0]: options.to_csv(index=False).encode(),
                             direct_artifacts[1]: json.dumps({
                                 'reviewed_at': checked.isoformat(), 'slot': target_slot,
@@ -1272,9 +1291,12 @@ def render_slate(history_slot):
                                 'review_signature': signature, 'started_games': sorted(started),
                                 'options': len(options),
                             }).encode(),
-                        }, 'Direct replacements reviewed with exact entered slots, current lock checks and contest salaries.',
+                        }
+                        save_stage('NBA', 'lock_and_swaps', 'partial', direct_evidence,
+                                   'Direct replacements reviewed with exact entered slots, current lock checks and contest salaries.',
                                    retain=('nba_game_locks.json','nba_contingencies.json',
                                            'nba_entered_swap.csv','nba_swap_actions.json'))
+                        archive_swap_review(swap_archives[0], checked, direct_evidence)
                 direct = st.session_state.get('nba_direct_swap_result')
                 if direct is not None and direct[:2] == (swap_key, target_slot):
                     if direct[2].empty:
@@ -1327,8 +1349,10 @@ def render_slate(history_slot):
                     except ValueError as exc:
                         st.error(f'Candidate is not executable: {exc}. Keep your current entry.')
                         layout, steps = None, None
+                    checked_schedule = public_slate_schedule(slate)
+                    checked = datetime.now(ET)
                     checked_started, checked_complete = started_contest_games(
-                        public_slate_schedule(slate), pool.game, datetime.now(ET))
+                        checked_schedule, pool.game, checked)
                     if not checked_complete or checked_started != started:
                         st.session_state.pop('late_swap_result', None)
                         steps = None
@@ -1336,9 +1360,9 @@ def render_slate(history_slot):
                     if steps is None:
                         st.warning('No verified direct replacement sequence found within the search limit. Keep your current entry.')
                     else:
-                        save_stage('NBA','lock_and_swaps','partial',
-                                   {'nba_entered_swap.csv':swap.to_csv(index=False).encode(),
-                                    'nba_swap_actions.json':json.dumps(steps,default=str).encode()},
+                        swap_evidence = {'nba_entered_swap.csv': swap.to_csv(index=False).encode(),
+                                         'nba_swap_actions.json': json.dumps(steps, default=str).encode()}
+                        save_stage('NBA','lock_and_swaps','partial', swap_evidence,
                                    'Entered roster, locked slots and an executable late-swap sequence were checked.',
                                    retain=('nba_game_locks.json','nba_contingencies.json', *direct_artifacts))
                         if not steps:
@@ -1348,6 +1372,12 @@ def render_slate(history_slot):
                         final.insert(0, 'slot', list(LABELS))
                         final['entered_player'] = swap.entered_player.tolist()
                         final['locked'] = final.fanduel_id.isin(locked_ids)
+                        if len(saved_swap) == 2:
+                            archive_swap_review(swap_archives[1], checked, {
+                                **swap_evidence,
+                                'late_swap_candidate.csv': final.to_csv(index=False).encode(),
+                            })
+                            st.session_state['late_swap_result'] = (*saved_swap, checked)
                         st.caption(f'{int(final.locked.sum())} locked · {len(steps)} ordered replacements · '
                                    f'${int(swap.entered_salary.sum()):,} before · ${int(final.salary.sum()):,} after')
                         if swap.fd_points_delta.notna().all():
@@ -1819,7 +1849,8 @@ def render_slate(history_slot):
                                    {'nba_contingencies.json':json.dumps(
                                        {**report,'scenarios':frozen_scenarios},default=str).encode()},
                                    'Conditional scratch alternatives saved. Verify operator lock and entered slots before swapping.',
-                                   retain=('nba_game_locks.json','nba_entered_swap.csv', *direct_artifacts))
+                                   retain=('nba_game_locks.json','nba_entered_swap.csv','nba_swap_actions.json',
+                                           *direct_artifacts))
                     except (ValueError, KeyError) as exc:
                         st.warning(str(exc))
                 saved = st.session_state.get('slate_contingencies_result')
@@ -1978,7 +2009,15 @@ def render_slate(history_slot):
                 **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {}),
                 **({COMPONENT_SHADOW:component_receipt} if component_receipt is not None else {})},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
-               retain=(STARTER_ARCHIVE,))
+               retain=(STARTER_ARCHIVE, *swap_archives))
+    saved_reviews = st.session_state['nba_execution'][1]
+    if any(name in saved_reviews for name in swap_archives):
+        with st.expander('Earlier lineup reviews'):
+            st.caption('Saved review evidence. Confirm your FanDuel roster, current availability and locks before making any changes.')
+            for name, label in zip(swap_archives, ('direct replacement review', 'late-swap review'), strict=True):
+                if name in saved_reviews:
+                    st.download_button(f'Download earlier {label}', saved_reviews[name], name,
+                                       'application/json', key=name, on_click='ignore')
     with st.expander('Archived reference-board coverage'):
         st.caption('Matched numerical references preserved for later research. Unknown publication times and unavailable sources do not become accepted projections.')
         st.dataframe(reference_coverage, hide_index=True)

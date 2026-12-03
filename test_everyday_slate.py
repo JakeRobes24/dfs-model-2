@@ -3,12 +3,14 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+import json
 
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from model import SLOTS, allowed_slots, optimize_late_swap
+from slate_execution import pack
 from slate_import import reconcile_exports
 from slate_research import ET, RW_MINUTES, historical_context, score_slate
 
@@ -180,7 +182,7 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
     contest, daily = uploads()
     # The first matchup locks; all remaining players remain open.
     with (patch('site_ui.datetime',_SlateClock),
-          patch('site_ui.public_research', return_value=([], [], [])),
+          patch('site_ui.public_research', return_value=([], [], [])) as news,
           patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[
@@ -235,6 +237,40 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         assert swap.loc[swap.locked, 'changed'].eq(False).all()
         assert any('Projected points change' in caption.value for caption in app.caption)
         assert any('UTIL 2' in frame.value.get('slot', []).tolist() for frame in app.dataframe if 'slot' in frame.value)
+
+        # Recorded reviews must remain auditable after a fresh official OUT
+        # changes the pool and invalidates the playable swap recommendation.
+        direct_record = 'nba_saved_direct_swap_review.json'
+        swap_record = 'nba_saved_late_swap_review.json'
+        manifest, files = app.session_state['nba_execution']
+        archives = {name: files[name] for name in (direct_record, swap_record)}
+        receipt = json.loads(archives[swap_record])
+        assert receipt['status'] == 'reviewed_alternative'
+        assert receipt['started_games'] == ['BOS/NYK']
+        assert receipt['input_sha256'] == manifest['stages']['import']['evidence']
+        assert receipt['files']['nba_swap_actions.json'].encode() == files['nba_swap_actions.json']
+        assert receipt['files']['nba_entered_swap.csv'].encode() == files['nba_entered_swap.csv']
+        prior_open = next(player for player in swap.fanduel_id if player not in locked)
+        player = contest.set_index('Id').loc[prior_open]
+        news.return_value = ([dict(player=player.Nickname, team=player.Team, game=player.Game,
+                                  source='NBA', independent_group='nba', official=True,
+                                  status='out', starter='', role='', minutes=None,
+                                  observed_at=(_SlateClock.now(ET)-timedelta(minutes=1)).isoformat())], [], [])
+        app.button(key='slate_refresh').click().run()
+        assert not app.exception and not app.error
+        assert not any('Projected points change' in c.value for c in app.caption)
+        execution = app.session_state['nba_execution']
+        assert 'nba_swap_actions.json' not in execution[1]
+        assert {name: execution[1][name] for name in archives} == archives
+
+        fresh = AppTest.from_file(str(ROOT / 'app_staging.py'), default_timeout=45).run()
+        fresh.file_uploader(key='nba_checkpoint_upload').upload('checkpoint.zip', pack(execution), 'application/zip').run()
+        fresh.button(key='nba_checkpoint_recover').click().run()
+        fresh.button(key='nba_checkpoint_continue').click().run()
+        assert not fresh.exception and not fresh.error
+        assert 'late_swap_result' not in fresh.session_state
+        assert {name: fresh.session_state['nba_execution'][1][name] for name in archives} == archives
+        assert any(expander.label == 'Earlier lineup reviews' for expander in fresh.expander)
 
         # A game starting during a solve invalidates the old and new swap
         # results, even when the returned roster was legal at solve start.
