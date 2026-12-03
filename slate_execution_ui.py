@@ -20,6 +20,9 @@ from slate_upload_session import NO_DAILY, SlateUpload
 def _root():
     from history_panel import owner_can_view_history
 
+    # Explicit Git storage must never silently write to a stale local volume.
+    if os.environ.get('DFS_ACTIVE_SLATE_GITHUB') == '1':
+        return None
     owner = os.environ.get('DFS_HISTORY_OWNER_EMAIL', '').strip()
     root = os.environ.get('DFS_ACTIVE_SLATE_DIR', '').strip()
     return root if owner and root and owner_can_view_history(owner, st.user) else None

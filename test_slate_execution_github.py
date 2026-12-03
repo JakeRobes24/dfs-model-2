@@ -101,14 +101,16 @@ def test_remote_write_requires_private_history_repo(contents):
     assert not contents.puts
 
 
-def test_owner_rerun_batches_remote_writes_and_recovers_in_fresh_session(contents, monkeypatch):
+def test_owner_rerun_batches_remote_writes_and_recovers_in_fresh_session(contents, monkeypatch, tmp_path):
     import streamlit as st
     from streamlit.testing.v1 import AppTest
 
     monkeypatch.setenv('DFS_ACTIVE_SLATE_GITHUB', '1')
     monkeypatch.setenv('DFS_ACTIVE_SLATE_TOKEN', 'test-only')
     monkeypatch.setenv('DFS_HISTORY_OWNER_EMAIL', 'owner@example.test')
-    monkeypatch.delenv('DFS_ACTIVE_SLATE_DIR', raising=False)
+    old_local_directory = tmp_path / 'old-runtime-volume'
+    old_local_directory.mkdir()
+    monkeypatch.setenv('DFS_ACTIVE_SLATE_DIR', str(old_local_directory))
     owner = dict(is_logged_in=True, email_verified=True, email='owner@example.test')
     source = '''
 import streamlit as st
@@ -148,3 +150,9 @@ if 'nba_execution' in st.session_state:
     assert not fresh.exception and not fresh.warning and contents.puts == 1
     assert fresh.session_state['nba_execution'] == original
     assert fresh.session_state['nba_original_checkpoint'][3] == pack(original)
+    assert not (old_local_directory / 'active-slates.sqlite').exists()
+
+    monkeypatch.delenv('DFS_ACTIVE_SLATE_TOKEN')
+    monkeypatch.delenv('DFS_HISTORY_INTAKE_TOKEN', raising=False)
+    from slate_execution_ui import _storage
+    assert _storage() is None
