@@ -74,6 +74,67 @@ def public_research(slate, checked_at):
     return get_public_research(slate, checked_at)
 
 
+@st.cache_data(ttl=60, max_entries=8, show_spinner=False)
+def public_injury_watch(slate, minute, _checked_at):
+    from slate_research import league_injuries, public_source_failure
+
+    # Use the actual request cutoff for report eligibility, with one shared
+    # public request per minute. The minute key never rounds down publication.
+    try:
+        rows, status = league_injuries(slate, _checked_at)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        rows, status = [], public_source_failure(exc)
+    received = datetime.now(ET).isoformat()
+    return [dict(row, retrieved_at=received) for row in rows], status, _checked_at.isoformat(), received
+
+
+@st.fragment(run_every=60)
+def render_injury_watch(slate, scope, pool, notes, games):
+    from nba_injury_watch import changed_statuses, merge_reports, report_window, supplement_reports
+
+    checked = datetime.now(ET)
+    if checked.date() != slate:
+        return
+    stopped_key = 'nba_injury_watch_finished_scope'
+    if st.session_state.get(stopped_key) == scope:
+        st.caption('Official injury watch ended when the last contest game started.')
+        return
+    schedule = public_slate_schedule(slate)
+    started, complete = started_contest_games(schedule, games, checked)
+    if complete and len(started) == len({matchup_key(game) for game in games}):
+        st.session_state[stopped_key] = scope
+        st.caption('Official injury watch ended when the last contest game started.')
+        return
+    open_games = report_window(schedule, games, started, complete, checked, slate)
+    if not open_games:
+        st.caption('Official injury watch waits for verified open games within the review window.')
+        return
+    watched = st.session_state.get('nba_injury_watch_state')
+    if watched is None or watched['scope'] != scope:
+        watched = {'scope': scope, 'records': [], 'latest_change': None}
+    raw, status, requested, received = public_injury_watch(slate, checked.replace(second=0, microsecond=0), checked)
+    # A cached return can contain a report retrieved after this poll began.
+    current = datetime.now(ET)
+    started, complete = started_contest_games(schedule, games, current)
+    open_games = report_window(schedule, games, started, complete, current, slate)
+    if not open_games:
+        return
+    records = merge_reports(watched['records'], raw, current)
+    prior_notes = supplement_reports(notes, watched['records'])
+    changes = changed_statuses(pool, prior_notes, supplement_reports(notes, records), open_games, current)
+    receipt = dict(requested_at=requested, retrieved_at=received, status=status,
+                   latest_change=watched['latest_change'])
+    if changes:
+        receipt['latest_change'] = dict(detected_at=current.isoformat(), changes=changes)
+    st.session_state['nba_injury_watch_state'] = dict(scope=scope, records=records, **receipt)
+    st.caption(f'Official injury watch checked {received}. {status}')
+    if receipt['latest_change']:
+        labels = ', '.join(f"{row['player']} ({row['status']})" for row in receipt['latest_change']['changes'])
+        st.warning(f'Official availability changed · {labels}. Review affected entries and teammates.')
+    if changes:
+        st.rerun()
+
+
 @st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
 def public_rotations(slate, games):
     from nba_final_box_cache import FINAL_BOX_CACHE
@@ -457,6 +518,21 @@ def render_slate(history_slot):
             lambda: public_rotations(slate, games), reference_loader)
     notes, projections, source_status = live
     rotations, rotation_status = recent
+    watch_scope = (*research_scope, generation)
+    if slate == now.date():
+        watch = st.checkbox('Watch official injury changes', key=f'nba_watch_injuries_{contest_id}_{slate}',
+                            help='Checks roughly once a minute while this page is open, from 30 minutes before the first tip until the last game starts.')
+        if watch:
+            render_injury_watch(slate, watch_scope, pool, notes, games)
+    injury_watch = st.session_state.get('nba_injury_watch_state')
+    injury_watch_receipt = None
+    if injury_watch is not None and injury_watch['scope'] == watch_scope:
+        from nba_injury_watch import supplement_reports
+
+        notes = supplement_reports(notes, injury_watch['records'])
+        injury_watch_receipt = {key: injury_watch[key] for key in
+                                ('requested_at', 'retrieved_at', 'status', 'latest_change')}
+        source_status = [*source_status, ('NBA official injury watch', injury_watch['status'])]
     if need_reference:
         st.session_state['slate_reference_snapshot'] = (reference_key, refs, datetime.now(ET))
     with st.expander('Research retrieval timing'):
@@ -1060,7 +1136,9 @@ def render_slate(history_slot):
     confirmed = starter_receipt['confirmed_teams']
     save_stage('NBA','final_availability','partial',
                {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode(),
-                'nba_starter_coverage.json':json.dumps(starter_receipt, sort_keys=True).encode()},
+                'nba_starter_coverage.json':json.dumps(starter_receipt, sort_keys=True).encode(),
+                **({'nba_injury_watch_receipt.json': json.dumps(injury_watch_receipt, sort_keys=True).encode()}
+                   if injury_watch_receipt is not None else {})},
                f'{confirmed}/{len(teams)} teams with a current, fully matched provider-confirmed five. Final availability and entry still require verification.')
     ledger, artifacts = st.session_state['nba_execution']
     previous_archive = artifacts.get(STARTER_ARCHIVE)
@@ -1202,7 +1280,7 @@ def render_slate(history_slot):
                     swap = saved_swap[1]
                     if not swap.solver_optimal.all():
                         st.warning('The solver found a legal candidate. Its optimality is unverified.')
-                    from nba_swap_execution import find_executable_layout, LABELS
+                    from nba_swap_execution import find_executable_layout
                     try:
                         layout, steps = find_executable_layout(
                             scored, swap.entered_fanduel_id.tolist(), swap.fanduel_id.tolist(), locked_ids)

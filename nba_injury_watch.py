@@ -1,0 +1,85 @@
+"""Bounded public league injury evidence for the active contest review."""
+from datetime import timedelta
+
+import pandas as pd
+
+from nba_distribution_review import timestamp
+from prelock import OFFICIAL_STATUS, REQUIRED, review_prelock_evidence
+from slate_import import matchup_key, team_code
+from slate_research import match_public
+
+
+def report_window(schedule, games, started, complete, now, slate):
+    """Return open contest games during the pre-tip and late-swap review window."""
+    if not complete or now.date() != slate:
+        return set()
+    opened = {matchup_key(game) for game in games} - started
+    tips = {}
+    for entry in schedule:
+        away, home = (team_code((entry.get(side) or {}).get('teamTricode', ''))
+                      for side in ('awayTeam', 'homeTeam'))
+        game = matchup_key(f'{away}@{home}')
+        if game in opened:
+            tip = timestamp(entry.get('gameTimeUtc'))
+            if game in tips or tip is None or tip <= now:
+                return set()
+            tips[game] = tip
+    if not tips or tips.keys() != opened:
+        return set()
+    return opened if started or min(tips.values()) - now <= timedelta(minutes=30) else set()
+
+
+def _report_key(row):
+    return tuple(row.get(key) for key in ('player', 'team', 'game', 'source', 'status', 'observed_at'))
+
+
+def merge_reports(earlier, records, now):
+    """Retain first observation times and deduplicate repeat downloads."""
+    seen = {}
+    cutoff = now - timedelta(hours=6)
+    for row in (*earlier, *records):
+        stamp = timestamp(row.get('observed_at'))
+        if stamp is None or not cutoff <= stamp <= now:
+            continue
+        seen.setdefault(_report_key(row), row)
+    return list(seen.values())
+
+
+def supplement_reports(notes, records):
+    """Use the watch copy of a report row when the baseline also has it."""
+    identities = {_report_key(row) for row in records}
+    return [*records, *(row for row in notes if _report_key(row) not in identities)]
+
+
+def changed_statuses(pool, previous, current, open_games, now):
+    """Return actionable latest league statuses in games that can still be edited."""
+    columns = sorted(REQUIRED | {'retrieved_at'})
+
+    def latest(records):
+        matched = match_public(pool, records)
+        if not matched:
+            return {}
+        frame = review_prelock_evidence(pool, pd.DataFrame(matched).reindex(columns=columns), now)
+        frame = frame.loc[frame.official & frame.review.eq('Reviewed') &
+                          frame.independent_group.eq('nba') & frame.status.isin(OFFICIAL_STATUS)]
+        frame = frame.loc[frame.observed_at.eq(frame.groupby('fanduel_id').observed_at.transform('max'))]
+        return frame.groupby('fanduel_id').agg(
+            status=('status', lambda values: tuple(sorted(set(values)))),
+            published_at=('observed_at', 'max'),
+        ).to_dict('index')
+
+    before, after = latest(previous), latest(current)
+    changes = []
+    players = pool.set_index('fanduel_id')
+    for pid, news in sorted(after.items()):
+        status = news['status']
+        row = players.loc[pid]
+        if matchup_key(row.game) not in open_games:
+            continue
+        prior = before.get(pid, {}).get('status')
+        contest_hold = str(row.get('injury_flag', '')).strip().upper() in {'O', 'OUT', 'D', 'Q', 'GTD'}
+        if status == prior or (prior is None and status in {('available',), ('probable',)} and not contest_hold):
+            continue
+        changes.append(dict(fanduel_id=pid, player=row.fanduel_name, team=row.team, game=row.game,
+                            status=' / '.join(status), published_at=news['published_at'].isoformat()))
+    return changes
