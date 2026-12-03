@@ -34,3 +34,12 @@ def test_order_independence():
 def test_invalid_numeric():
     p=pool(); p.loc[0,'adjusted_fd_points']=float('inf'); p.loc[0,'projection_source_count']=-1
     q=coverage_queue(p).set_index('fanduel_id'); assert not q.loc['0','usable_forecast']; assert q.loc['0','coverage_state']=='source_count_unknown'
+
+
+@pytest.mark.parametrize('wrong_id', ['1', 'outside-contest'])
+def test_solver_dispositions_must_match_exact_contest_ids(wrong_id):
+    p = pool()
+    decisions = p[['fanduel_id']].assign(solver_decision='selectable')
+    decisions.loc[0, 'fanduel_id'] = wrong_id
+    with pytest.raises(ValueError, match='every original contest ID'):
+        coverage_queue(p, solver_pool=decisions)

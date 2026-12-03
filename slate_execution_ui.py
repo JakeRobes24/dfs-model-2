@@ -122,6 +122,7 @@ def restore_controls(sport, *, on_continue=None):
             st.caption(f"Recovered {manifest['contest_id']} · {manifest['slate_date']} · "
                        'A fresh review is required before modifying a saved lineup.')
             for field in ('nba_candidates.csv','nfl_alternatives.json','nba_simulation.json',
+                          'nba_scoring_coverage_by_game.csv', 'nba_player_coverage_queue.csv',
                           'nba_scoring_inputs.json', 'nba_position_component_shadow.json'):
                 if field in files:
                     st.download_button('Download saved ' + field.replace('_', ' '), files[field], field,

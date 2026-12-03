@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -80,6 +81,15 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
     assert manifest['stages']['import']['evidence']['daily.csv'] == sha256(b'').hexdigest()
     scored = pd.read_csv(BytesIO(files['nba_reviewed_scores.csv']))
     assert len(scored) == 36 and scored.projected_fd_points.isna().all()
+    players = pd.read_csv(BytesIO(files['nba_player_coverage_queue.csv'])).set_index('fanduel_id')
+    sources = json.loads(files['nba_source_acquisition.json'])
+    games = pd.read_csv(BytesIO(files['nba_scoring_coverage_by_game.csv'])).set_index('game')
+    assert set(players.index) == set(pool.fanduel_id)
+    assert games.contest_rows.to_dict() == pool.groupby('game').size().to_dict()
+    assert games.filter(like='solver_').sum(axis=1).eq(games.contest_rows).all()
+    assert games.daily_baseline_usable.eq(0).all() and games.blend_applied.eq(0).all()
+    assert games.solver_selectable.sum() == games.fallback_applied.sum() == (36 if supported else 0)
+    assert sum(sources['returned_point_rows'].values()) == (72 if supported else 0)
     if supported:
         assert scored.fallback_projection_applied.all()
         candidates = pd.read_csv(BytesIO(files['nba_candidates.csv']))
@@ -94,7 +104,11 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
     fresh.button(key='nba_checkpoint_continue').click().run()
     assert not fresh.exception and fresh.checkbox(key='slate_without_daily_1').value
     assert fresh.session_state['nba_execution'][0]['daily_omitted']
-    assert fresh.session_state['nba_original_checkpoint'][3] == pack(state)
+    checkpoint = fresh.session_state['nba_original_checkpoint'][3]
+    assert checkpoint == pack(state)
+    _, recovered = unpack(checkpoint)
+    for name in ('nba_scoring_coverage_by_game.csv', 'nba_player_coverage_queue.csv', 'nba_source_acquisition.json'):
+        assert recovered[name] == files[name]
     fresh.run()
     assert not fresh.exception and fresh.session_state['nba_execution'][1]['daily.csv'] == b''
     if supported:

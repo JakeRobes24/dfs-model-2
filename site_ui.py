@@ -704,29 +704,43 @@ def render_slate(history_slot):
     if slate < now.date():
         st.info('Historical slate: this session does not reconstruct the original pre-lock research. Use frozen archived projections for a true historical replay.')
     with st.expander('Exact contest coverage by research provider'):
+        from nba_acquisition_receipt import acquisition_receipt
         from slate_research import public_coverage
+
+        acquisition = acquisition_receipt(slate, checked_at, source_status, notes, projections)
         coverage_table = public_coverage(scored, notes, projections)
         if frozen_review is not None:
             coverage_table['Capture'] = 'Live research'
             restored_coverage = public_coverage(scored, [row for row in saved_notes if row.get('player')], saved_points)
             coverage_table = pd.concat([coverage_table, restored_coverage.assign(Capture='Recovered research')],
                                        ignore_index=True)
-        from coverage_queue import coverage_queue, coverage_summary
-        player_coverage = coverage_queue(scored)
+        from coverage_queue import coverage_by_game, coverage_queue, coverage_summary
+        player_coverage = coverage_queue(scored, solver_pool=solver_pool)
+        game_coverage = coverage_by_game(player_coverage)
         coverage_totals = coverage_summary(player_coverage)
+        player_coverage_csv = player_coverage.to_csv(index=False).encode()
+        game_coverage_csv = game_coverage.to_csv(index=False).encode()
         independent_full = bool(len(usable) and independent_count == int(scored.eligible.sum()))
         save_stage('NBA','independent_research','passed' if independent_full else 'partial',
                    {'nba_numeric_sources.csv':coverage_table.to_csv(index=False).encode(),
                     'nba_source_attempts.json':json.dumps(source_status).encode(),
-                    'nba_player_coverage_queue.csv':player_coverage.to_csv(index=False).encode(),
+                    'nba_source_acquisition.json':acquisition.encode(),
+                    'nba_player_coverage_queue.csv':player_coverage_csv,
+                    'nba_scoring_coverage_by_game.csv':game_coverage_csv,
                     'nba_player_coverage_summary.json':json.dumps(coverage_totals).encode()},
                    f'{independent_count}/{int(scored.eligible.sum())} eligible players have two fresh matched families.')
+        st.caption('Every original contest ID appears in the game totals. Solver columns are mutually exclusive. Point-source counts and applied blends or fallbacks are shown separately.')
+        st.dataframe(game_coverage, hide_index=True)
+        st.download_button('Download per-game scoring coverage', game_coverage_csv,
+                           file_name=f'{slate}-{contest_id}-scoring-coverage.csv', mime='text/csv', on_click='ignore')
         st.caption('Returned rows can include other contests or unmatched names. Matched eligible players are unique contest IDs, before freshness, disagreement and scoring checks. Zero coverage is not evidence that a player is unavailable.')
         st.dataframe(coverage_table, hide_index=True)
         st.caption(f"{coverage_totals['eligible_independent_gap_or_unknown']} eligible players require independent-source review; {coverage_totals['eligible_missing_usable_forecast']} lack a usable projection.")
-        st.dataframe(player_coverage.loc[player_coverage.eligible & player_coverage.review_priority.ne('covered')].drop(columns='fanduel_id'), hide_index=True)
-        st.download_button('Download full player research queue', player_coverage.to_csv(index=False),
-                           file_name=f'{slate}-{contest_id}-player-research-queue.csv', mime='text/csv')
+        review = player_coverage.review_priority.ne('covered') | player_coverage.solver_decision.ne('selectable')
+        st.dataframe(player_coverage.loc[review, ['fanduel_name', 'team', 'game', 'review_priority', 'projection_method',
+                                                'solver_decision', 'import_issue']], hide_index=True)
+        st.download_button('Download full player research queue', player_coverage_csv,
+                           file_name=f'{slate}-{contest_id}-player-research-queue.csv', mime='text/csv', on_click='ignore')
         st.download_button('Download source coverage', coverage_table.to_csv(index=False),
                            file_name=f'{slate}-{contest_id}-source-coverage.csv', mime='text/csv')
     with st.expander('Scoring coverage and blend exclusions'):
@@ -1944,9 +1958,6 @@ def render_slate(history_slot):
     if archived_matchwiz is not None:
         from matchwiz_reference import freeze_matchwiz_reference
         archive_pool = freeze_matchwiz_reference(archive_pool, archived_matchwiz, slate, datetime.now(ET))
-    # Record the acquisition result even when no forecast survived matching.
-    # Review cutoff is not a provider's publication timestamp or a fresh fetch.
-    from nba_acquisition_receipt import acquisition_receipt
     if minutes_shadow is not None:
         columns = ['estimated_minutes', 'time_only_fd', 'time_and_rate_fd', 'capped_time_only_fd']
         lookup = minutes_shadow.set_index('fanduel_id')
@@ -1954,8 +1965,7 @@ def render_slate(history_slot):
                                            shadow_large_minutes_as_of=now.isoformat(),
                                            **{'shadow_large_minutes_' + c: archive_pool.fanduel_id.map(lookup[c])
                                               for c in columns})
-    archive_pool = archive_pool.assign(replay_source_acquisition_json=acquisition_receipt(
-        slate, checked_at, source_status, notes, projections))
+    archive_pool = archive_pool.assign(replay_source_acquisition_json=acquisition)
     from nba_reference_archive import freeze_reference_boards
     archive_pool, reference_coverage = freeze_reference_boards(
         archive_pool, reference_boards, reference_status, slate, reference_observed_at)
