@@ -253,6 +253,74 @@ def render_post_slate():
     st.download_button('Download post-slate audit', results.to_csv(index=False),
                        f'{slate}_{contest}_post_slate_audit.csv', mime='text/csv')
 
+    with st.expander('Value, workload and actual entry diagnostics'):
+        st.caption('Read-only review of the selected saved pre-tip pool and official final boxes. '
+                   'Conflicting or unresolved outcomes are excluded. No live scoring changes.')
+        diag_key = f'{slate}_{contest}_{version[:12]}'
+        compatible = st.checkbox('Confirm the saved points and minutes use compatible conditional-on-playing bases',
+                                 value=False, key=f'workload_basis_{diag_key}',
+                                 help='Leave unchecked unless the saved projection bases are known to agree.')
+        entry_file = st.file_uploader('Actual final entries CSV (optional)', type='csv',
+                                      key=f'actual_entry_diagnostics_{diag_key}')
+        attested = False
+        if entry_file is not None:
+            st.caption('Use entry_id, group (model/personal/leader), source, slot and fanduel_id. '
+                       'Supply actual final receipts only, never generated candidates.')
+            attested = st.checkbox('I confirm these are actual final entries from the stated sources',
+                                   value=False, key=f'actual_entry_attest_{diag_key}')
+        if st.button('Review value and workload evidence', key=f'run_diagnostics_{diag_key}'):
+            try:
+                import json
+                from nba_projection_review import grade_archive_diagnostics
+                entries = None
+                if entry_file is not None:
+                    if not attested:
+                        raise ValueError('Confirm actual final entry provenance or remove the upload.')
+                    if entry_file.size > MAX_PACKET:
+                        raise ValueError('Use an entry CSV smaller than 8 MiB.')
+                    entries = pd.read_csv(StringIO(entry_file.getvalue().decode('utf-8-sig')), dtype=str)
+                report = grade_archive_diagnostics(pool, results, slate, contest,
+                                                   compatible_workload=compatible, submitted_entries=entries)
+                report['archive_scope'].update(history_commit=commit, saved_version=version)
+                payload = json.dumps(report, allow_nan=False, sort_keys=True, indent=2)
+                value_rows = []
+                value = report['nba_value_diagnostics']
+                for scope in ('all_played', 'eligible_played'):
+                    for band, summary in (value[scope] or {}).items():
+                        for method, data in summary['forecasts'].items():
+                            value_rows.append({'Scope': scope, 'Salary band': band, 'Forecast': method,
+                                'Paired players': summary['outcomes']['n'], 'Value MAE': data['value_mae'],
+                                '6x rank AUC': data['auc6'], '8x rank AUC': data['auc8'],
+                                'Top slice players': summary['top_n'],
+                                'Top slice actual value': data['top_slice']['mean_value'],
+                                'Top slice 8x hits': data['top_slice']['hit8_n']})
+                st.dataframe(pd.DataFrame(value_rows).round(3), hide_index=True)
+                st.caption('Observed-player ranking and salary thresholds are descriptive, not calibrated ceiling odds.')
+                if 'workload_diagnostics' in report:
+                    w = report['workload_diagnostics']
+                    rows = []
+                    for label, group in [('All played', w['all_played']), *w['by_adjustment'].items()]:
+                        rows.append({'Scope': label, 'Paired players': group['n'],
+                                     'DAILY minutes MAE': (group['minutes_mae'] or {}).get('daily_minutes'),
+                                     'Reviewed minutes MAE': (group['minutes_mae'] or {}).get('reviewed_minutes'),
+                                     'Changed rates': group['rate_changed_n'],
+                                     'Minutes FD MAE contribution': (group['mae_reduction'] or {}).get('minutes'),
+                                     'Rate FD MAE contribution': (group['mae_reduction'] or {}).get('rate')})
+                    st.dataframe(pd.DataFrame(rows).round(3), hide_index=True)
+                    st.caption(f"{len(w['excluded'])} played outcomes lack compatible or verified workload inputs.")
+                if 'nba_entry_diagnostics' in report:
+                    for group, summary in report['nba_entry_diagnostics']['groups'].items():
+                        st.caption(f"{group}: {summary['complete_actual_entries_n']}/{summary['entries_n']} complete "
+                                   f"entries; {summary['unique_players']} distinct players.")
+                        st.dataframe(pd.DataFrame(summary['entries']), hide_index=True)
+                st.caption(report['archive_scope']['warning'])
+                st.caption('Full report retains exclusion IDs, coverage, provenance and exact row-level diagnostics.')
+                st.download_button('Download value and workload diagnostic report', payload,
+                                   f'{diag_key}_post_slate_diagnostics.json', mime='application/json',
+                                   key=f'download_diagnostics_{diag_key}')
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, pd.errors.ParserError) as exc:
+                st.warning(f'Diagnostics unavailable: {exc}')
+
     with st.expander('Pre-lock replay data'):
         try:
             replay = build_replay_rows(pool, results, slate)
