@@ -314,7 +314,30 @@ def render_post_slate():
                     for group, summary in report['nba_entry_diagnostics']['groups'].items():
                         st.caption(f"{group}: {summary['complete_actual_entries_n']}/{summary['entries_n']} complete "
                                    f"entries; {summary['unique_players']} distinct players.")
-                        st.dataframe(pd.DataFrame(summary['entries']), hide_index=True)
+                        st.dataframe(pd.DataFrame([{k: v for k, v in entry.items()
+                                                   if k not in {'salary_bands', 'core', 'noncore'}}
+                                                  for entry in summary['entries']]), hide_index=True)
+                        contributions = summary['salary_contributions']
+                        st.caption(f"Salary contributions: {contributions['complete_entries_n']} entries "
+                                   "with complete results and salaries.")
+                        st.dataframe(pd.DataFrame([
+                            {'Salary band': band, **values}
+                            for band, values in contributions['bands'].items()]).round(3), hide_index=True)
+                        if summary['core_noncore_residuals'] is not None:
+                            st.caption('Shared-core versus other-player forecast errors, using identical complete entries.')
+                            st.dataframe(pd.DataFrame([
+                                {'Forecast': forecast, **values}
+                                for forecast, values in summary['core_noncore_residuals'].items()
+                            ]).round(3), hide_index=True)
+                    gap = report['nba_entry_diagnostics']['leader_minus_model_salary_gap']
+                    if gap is not None:
+                        st.caption(f"Observed leader minus model scoring gap: {gap['actual_gap']:.2f} FD points. "
+                                   f"Complete entries: {gap['leader_complete_entries_n']} leader, "
+                                   f"{gap['model_complete_entries_n']} model.")
+                        st.dataframe(pd.DataFrame([
+                            {'Salary band': band, 'Leader minus model FD': value}
+                            for band, value in gap['band_gaps'].items()]).round(3), hide_index=True)
+                        st.caption(gap['warning'])
                 st.caption(report['archive_scope']['warning'])
                 st.caption('Full report retains exclusion IDs, coverage, provenance and exact row-level diagnostics.')
                 st.download_button('Download value and workload diagnostic report', payload,
