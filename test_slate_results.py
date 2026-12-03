@@ -125,3 +125,50 @@ def test_official_components_preserve_zero_and_unknown():
     assert result.loc[0,'nba_blocks']==0
     assert result.loc[0,'nba_turnovers']==2
     assert result.loc[1:,'nba_steals'].isna().all()
+
+
+@pytest.mark.parametrize(('raw', 'expected'), [
+    ('20:30', 20.5), ('PT20M30.00S', 20.5), ('PT20M30.50S', 20 + 30.5 / 60),
+    ('PT20M', 20), ('PT30.50S', 30.5 / 60), ('PT60M00S', 60),
+    ('00:00', None), ('PT00M00.00S', None), ('PT0S', None),
+    ('PT', None), ('PT20M60S', None), ('20:60', None), ('PT61M', None),
+    ('PT1H', None), ('PT-2M', None), ('PT20M30Sjunk', None), (20, None), (None, None),
+])
+def test_nba_explicit_duration_formats(raw, expected):
+    from slate_research import played_minutes
+    result = played_minutes(raw)
+    if expected is None:
+        assert result is None
+    else:
+        assert result == pytest.approx(expected)
+
+
+def test_iso_box_duration_preserves_points_and_rotation_identity():
+    from slate_research import rotation_box_details, read_box
+    original = box()
+    updated = box()
+    updated['awayTeam']['players'][0]['statistics']['minutes'] = 'PT20M30.00S'
+    old, _ = compare_results(pool(), DAY, [(original, 'NBA box')], {})
+    new, _ = compare_results(pool(), DAY, [(updated, 'NBA box')], {})
+    pd.testing.assert_frame_equal(old, new)
+    players = updated['awayTeam']['players']
+    played, absent = rotation_box_details(players, [])
+    old_played, old_absent = rotation_box_details(original['awayTeam']['players'], [])
+    assert played == old_played and len(played) == 1
+    assert absent == old_absent
+    from unittest.mock import patch
+    with patch('nba_matchup_context.team_box_context', return_value={}):
+        left = read_box(original, 'NBA box')
+        right = read_box(updated, 'NBA box')
+    assert len(left) == len(right) == 1
+    for field in ('minutes', 'player', 'nba_id', 'game', 'teammates_played', 'teammates_absent'):
+        assert left[0][field] == right[0][field]
+
+
+def test_zero_or_invalid_iso_duration_is_not_inferred_dnp():
+    for raw in ('PT00M00.00S', 'PT20M60S', 'PT'):
+        payload = box()
+        payload['awayTeam']['players'][0]['statistics']['minutes'] = raw
+        result, _ = compare_results(pool(), DAY, [(payload, 'NBA box')], {})
+        assert result.loc[0, 'outcome'] == 'Needs review'
+        assert pd.isna(result.loc[0, 'nba_fd_points'])
