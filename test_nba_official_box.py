@@ -32,6 +32,19 @@ def test_final_box_reconciles_overtime_duration_and_live_data_participation():
         validate_final_box(dict(overtime, period=4), DAY, GAME_ID, 'DET', 'NOP')
 
 
+def test_verified_player_can_have_signed_fanduel_total():
+    game = complete_box()
+    team = game['awayTeam']
+    stats = team['players'][0]['statistics']
+    team['score'] -= stats['points']
+    stats.update(points=0, reboundsTotal=0, assists=0, turnovers=3)
+    validate_final_box(game, DAY, GAME_ID, 'DET', 'NOP')
+    pool = pd.DataFrame([dict(fanduel_id='123-1', fanduel_name='DET Player 0', team='DET', game='DET@NOP')])
+    result, _ = compare_results(pool, DAY, [(game, 'Official box')], {})
+    assert result.outcome.item() == 'Played'
+    assert result.nba_fd_points.item() == -3
+
+
 @pytest.mark.parametrize(('corruption', 'reason'), [
     ('wrong_game', 'requested official final'),
     ('preview', 'real final'),
