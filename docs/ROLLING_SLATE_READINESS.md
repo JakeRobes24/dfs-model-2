@@ -145,6 +145,10 @@ Supplement the immediate game-day information reliability priority, without repl
 - **nflreadpy:** https://nflreadpy.nflverse.com/api/load_functions/ documents load_rosters_weekly and load_depth_charts, in addition to already reviewed injury and player ID loaders. Verify season/week coverage, release timestamp, roster/depth rank changes and GSIS IDs against official transactions and current inactives; not a live confirmed starter feed. Reuse existing nflverse studies and crosswalk.
 - Prioritize CDN pregame confirmation and roster transaction coverage within existing P0 source tests; evaluate Sleeper anomaly alerts in shadow mode only after basic news/lineup coverage. Keep free-only policy, no new scoring weights, deploy or slate disruption.
 
+### December 3 owner correction — mandatory integrated engine execution (P0)
+
+Owner explicitly requires the existing integrated Model 2.0 run for every slate. Dec3 independent diagnostics were generated without executing the integrated engine; they are not equivalent. Before approving recommended lineups, freeze an appropriate tested code revision, original exact contest/DAILY inputs and research, run the existing scoring and candidate pipeline with saved settings, retain full-pool score dispositions, evidence integration and actual optimizer/simulation outputs or explicit unsupported gates, then challenge independently and recheck official availability. No silent substitution by separate solver. If blocked, prioritize restoring execution and report specific blockers; never label diagnostics as model output. P0: provide a reproducible local/headless or approved hosted execution path accessible without reliance on Work/Codex remaining usage, exact input/output receipts, manual fallback labeled separately, and regression tests. Reuse existing engine and tests rather than creating a second engine. No scoring change or production deployment approved. Tonight's exact inputs and saved research take priority over new development; retain all prior roadmap items.
+
 ### Today's slate transition — exact inputs and time-relative gates
 
 | Phase | Required retained evidence and action |
