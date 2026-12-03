@@ -169,10 +169,25 @@ def games_for_date(day):
 
 
 def played_minutes(value):
-    match = re.fullmatch(r'(\d{1,2}):(\d{2})', str(value))
-    if not match or int(match[2]) >= 60:
+    """Read explicit NBA clock minutes or ISO game-duration strings.
+
+    NBA web boxes may expose MM:SS while live-data boxes use PT..M..S.
+    Preserve the existing positive-minute/60-minute acceptance boundary.
+    Missing, malformed and zero durations are not proof of participation.
+    """
+    if not isinstance(value, str):
         return None
-    minutes = int(match[1]) + int(match[2]) / 60
+    match = re.fullmatch(r'(\d{1,2}):(\d{2})', value)
+    if match:
+        whole, seconds = int(match[1]), int(match[2])
+    else:
+        match = re.fullmatch(r'PT(?:(\d{1,2})M)?(?:(\d{1,2}(?:\.\d{1,6})?)S)?', value)
+        if not match or not any(match.groups()):
+            return None
+        whole, seconds = int(match[1] or 0), float(match[2] or 0)
+    if seconds >= 60:
+        return None
+    minutes = whole + seconds / 60
     return minutes if 0 < minutes <= 60 else None
 
 
