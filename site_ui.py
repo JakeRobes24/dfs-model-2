@@ -26,7 +26,7 @@ from nba_prelock_availability_receipt import STARTER_ARCHIVE, audit_starters, pr
 from nba_distribution_review import timestamp as aware_timestamp
 from slate_import import matchup_key, reconcile_exports, team_code
 from slate_execution import POLICY, deadlines, entry_blockers
-from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
+from slate_execution_ui import render_operator_entry_status, restore_controls, save_stage, show_checkpoint, start
 from slate_research import (
     ET, FTA_NBA_BOARD, LINEUPEXPERTS_TODAY, compare_reference, fantasysportsedge_reference, games_for_date,
     fta_nba_reference, get_public_research, historical_context, lineupexperts_reference,
@@ -410,46 +410,6 @@ def _show_archived_candidates(pool, raw, saved_at, *, expanded):
                            mime='text/csv', key='nba_archived_candidate_download', on_click='ignore')
 
 
-def render_entry_status(contest_id, slate, scope):
-    options = ('Unchecked', 'Spots available', 'Full')
-    key = '_'.join(scope)
-    execution = st.session_state['nba_execution']
-    prior_stage = execution[0]['stages'].get('preservation', {})
-    saved = {}
-    raw = execution[1].get(ENTRY_STATUS_ARTIFACT)
-    if raw:
-        try:
-            saved = json.loads(raw)
-            count = saved['model_entries']
-            if (saved['contest_id'] != contest_id or saved['slate_date'] != slate.isoformat()
-                    or saved['capacity'] not in options or aware_timestamp(saved['observed_at']) is None
-                    or (count is not None and (type(count) is not int or not 0 <= count <= POLICY['NBA']['lineup_count']))):
-                raise ValueError('Unrecognized scope or value')
-        except (TypeError, ValueError, KeyError):
-            saved = {}
-            st.warning('Saved FanDuel observation could not be read. Check the contest and My Entries.')
-    st.caption('Check FanDuel contest capacity before research. A contest can fill before its first game locks.')
-    with st.expander('FanDuel capacity and entry confirmation'):
-        prior_status = saved.get('capacity', 'Unchecked')
-        capacity = st.radio('Spots in FanDuel', options, index=options.index(prior_status),
-                            key='nba_capacity_' + key)
-        count = st.number_input('Model entries confirmed in FanDuel', 0, POLICY['NBA']['lineup_count'],
-                                value=saved.get('model_entries'), step=1, key='nba_entry_count_' + key,
-                                help='Count Model 2.0 entries shown in My Entries. Keep personal entries separate.')
-        if st.button('Save my FanDuel observation', key='nba_entry_observed_' + key):
-            saved = dict(contest_id=contest_id, slate_date=slate.isoformat(), capacity=capacity,
-                         model_entries=count, observed_at=datetime.now(ET).isoformat())
-            save_stage('NBA', 'preservation', 'passed', {ENTRY_STATUS_ARTIFACT: json.dumps(saved).encode()},
-                       prior_stage.get('detail', 'Operator-observed FanDuel capacity and model entry count saved.'),
-                       retain=prior_stage.get('evidence', ()))
-        if saved:
-            st.caption(f"Operator observation at {saved['observed_at']} · {saved['capacity']} · "
-                       f"Model entries confirmed: {saved['model_entries'] if saved['model_entries'] is not None else 'Unchecked'}")
-    if saved.get('capacity') == 'Full':
-        st.warning('Operator reported this FanDuel contest is full. Check any existing entries in My Entries.')
-    return saved.get('capacity')
-
-
 def render_slate(history_slot):
     st.header('1. Upload your slate')
     st.caption('FanDuel NBA classic · nine unique players · $60,000 cap')
@@ -555,7 +515,8 @@ def render_slate(history_slot):
     if recovered_numerical and recovered_numerical[0] == checkpoint_key:
         saved_uploads = recovered_numerical[1]
     start('NBA', slate, contest_id, pair)
-    capacity = render_entry_status(contest_id, slate, research_scope)
+    capacity = render_operator_entry_status('NBA', ENTRY_STATUS_ARTIFACT, max_entries=POLICY['NBA']['lineup_count'],
+                                            clock=lambda: datetime.now(ET).isoformat())
     save_stage('NBA', 'reconciliation', 'passed', {'nba_reconciliation.csv':pool.to_csv(index=False).encode()},
                f'All {len(pool)} FanDuel records accounted for, with import issues retained.')
     with history_slot:

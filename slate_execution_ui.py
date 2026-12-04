@@ -219,6 +219,50 @@ def save_stage(sport, stage, status, evidence, detail, *, retain=()):
     return current
 
 
+def render_operator_entry_status(sport, artifact, *, max_entries=None, clock=_now):
+    """Record the operator's contest capacity and entry count separately from optimization."""
+    options = ('Unchecked', 'Spots available', 'Full')
+    manifest, files = st.session_state[f'{sport.lower()}_execution']
+    contest_id, day = manifest['contest_id'], manifest['slate_date']
+    scope = f"{contest_id}_{day}_{sha256(files['contest.csv']).hexdigest()}"
+    prefix = sport.lower()
+    prior_stage = manifest['stages'].get('preservation', {})
+    saved = {}
+    if artifact in files:
+        try:
+            saved = json.loads(files[artifact])
+            count = saved['model_entries']
+            observed = datetime.fromisoformat(saved['observed_at'])
+            if (saved['contest_id'] != contest_id or saved['slate_date'] != day or saved['capacity'] not in options
+                    or observed.utcoffset() is None
+                    or (count is not None and (type(count) is not int or count < 0
+                                               or (max_entries is not None and count > max_entries)))):
+                raise ValueError('Unrecognized scope or value')
+        except (TypeError, ValueError, KeyError):
+            saved = {}
+            st.warning('Saved FanDuel observation could not be read. Check the contest and My Entries.')
+    st.caption('Check FanDuel contest capacity before research. A contest can fill before its first game locks.')
+    with st.expander('FanDuel capacity and entry confirmation'):
+        capacity = st.radio('Spots in FanDuel', options, index=options.index(saved.get('capacity', 'Unchecked')),
+                            key=f'{prefix}_capacity_{scope}')
+        count = st.number_input('Model entries confirmed in FanDuel', min_value=0, max_value=max_entries,
+                                value=saved.get('model_entries'), step=1, key=f'{prefix}_entry_count_{scope}',
+                                help='Count Model 2.0 entries shown in My Entries. Keep personal entries separate.')
+        if st.button('Save my FanDuel observation', key=f'{prefix}_entry_observed_{scope}'):
+            saved = dict(contest_id=contest_id, slate_date=day, capacity=capacity,
+                         model_entries=count, observed_at=clock())
+            save_stage(sport, 'preservation', 'passed', {artifact: json.dumps(saved).encode()},
+                       prior_stage.get('detail', 'Operator-observed FanDuel capacity and model entry count saved.'),
+                       retain=prior_stage.get('evidence', ()))
+        if saved:
+            recorded_count = saved['model_entries'] if saved['model_entries'] is not None else 'Unchecked'
+            st.caption(f"Operator observation at {saved['observed_at']} · {saved['capacity']} · "
+                       f'Model entries confirmed: {recorded_count}')
+    if saved.get('capacity') == 'Full':
+        st.warning('Operator reported this FanDuel contest is full. Check any existing entries in My Entries.')
+    return saved.get('capacity')
+
+
 def persist(sport):
     name = sport.lower()
     receipt_key = f'{name}_save_receipt'

@@ -13,7 +13,7 @@ from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
 from research_source_registry import predictive_coverage, research_checklist
-from slate_execution_ui import restore_controls, save_stage, show_checkpoint, start
+from slate_execution_ui import render_operator_entry_status, restore_controls, save_stage, show_checkpoint, start
 from slate_upload_session import SlateUpload, select_upload_pair
 
 st.set_page_config(page_title="DFS Model 2.0 NFL staging",layout="centered")
@@ -92,6 +92,7 @@ if contest and daily and contest_id:
         st.caption(f"Contest {contest_id} · {day:%b %d, %Y} ET")
         pair = tuple(SlateUpload(item.name,item.getvalue()) for item in (contest,daily))
         start('NFL', day, contest_id, pair)
+        render_operator_entry_status('NFL', 'nfl_operator_entry_status.json')
         st.session_state['nfl_recovered_inputs'] = pair
         save_stage('NFL','reconciliation','passed',
                    {'nfl_reconciliation.json':json.dumps(report,allow_nan=False).encode()},
@@ -439,12 +440,14 @@ if contest and daily and contest_id:
                     else:
                         if result["status"] != "complete":
                             st.info(f"Alternative search ended early ({result.get('stopped_reason', result['status'])}).")
-                        names = {p["player_id"]:p["player"] for p in result["review"]["accepted_players"]}
+                        players = {p['player_id']: p for p in reviewed['accepted_players']}
                         for candidate in result["candidates"]:
                             st.write(f"{candidate['candidate_id']} · ${candidate['salary']:,} · "
                                      f"{candidate['projected_fd']:.2f} mean FD · {candidate['status'].replace('_', ' ')}")
                             st.dataframe(pd.DataFrame([
-                                {"Slot":entry["slot"], "Player":names[entry["id"]]}
+                                {'Slot': entry['slot'], 'Player': players[entry['id']]['player'],
+                                 'Team': players[entry['id']]['team'], 'Base salary': players[entry['id']]['salary'],
+                                 'FanDuel ID': entry['id']}
                                 for entry in candidate["entries"]]), hide_index=True)
                     if result['flex_inclusions']:
                         with st.expander('Required FLEX player comparisons'):

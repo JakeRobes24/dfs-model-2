@@ -136,6 +136,12 @@ def test_nfl_staging_exposes_exact_single_game_alternatives():
     app.file_uploader[0].upload(f"{kw['slate_date']}-contest.csv", c, 'text/csv')
     app.file_uploader[1].upload('daily.csv', d, 'text/csv')
     app.run()
+    next(w for w in app.radio if w.label=='Spots in FanDuel').set_value('Full')
+    next(w for w in app.number_input if w.label=='Model entries confirmed in FanDuel').set_value(0)
+    next(w for w in app.button if w.label=='Save my FanDuel observation').click().run()
+    assert any('contest is full' in item.value for item in app.warning)
+    observation = json.loads(app.session_state['nfl_execution'][1]['nfl_operator_entry_status.json'])
+    assert observation['contest_id'] == kw['contest_id'] and observation['model_entries'] == 0
     wrong = dict(bundle, slate_date='2025-01-01')
     next(w for w in app.file_uploader if w.label=='Full-pool review bundle JSON').upload(
         'wrong_date.json', json.dumps(wrong).encode(), 'application/json').run()
@@ -152,6 +158,7 @@ def test_nfl_staging_exposes_exact_single_game_alternatives():
     assert len(result['exclusion_challenges'])==6
     assert result['flex_inclusions'][0]['required_flex_id']=='137123-7'
     assert result['flex_inclusions'][0]['cost_proven']
+    assert json.loads(app.session_state['nfl_execution'][1]['nfl_operator_entry_status.json']) == observation
     app.file_uploader[1].upload('other.csv', d+b'\n', 'text/csv').run()
     assert not any('80.00 mean FD' in row.value for row in app.markdown)
 
