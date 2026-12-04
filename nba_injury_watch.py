@@ -89,6 +89,54 @@ def restore_watch_records(raw, pool, slate, now):
     return match_public(pool, validated, slate=slate)
 
 
+def _starter_team(row):
+    return matchup_key(row['game']), row['team']
+
+
+def review_watched_starters(pool, baseline, received, previous, schedule, games, slate, now, freshness):
+    """Keep first coherent observations for scoring and latest captures for review."""
+    from nba_prelock_availability_receipt import audit_starters
+
+    previous = previous or {}
+    earliest = now - timedelta(minutes=freshness)
+    captures = {}
+    for row in [*previous.get('captures', []), *received]:
+        stamp = timestamp(row.get('retrieved_at'))
+        if stamp is not None and earliest <= stamp <= now:
+            captures[(row['source'], *_starter_team(row), row['player'], stamp)] = row
+    marks = previous.get('marks', {}).copy()
+    disputes = []
+    if games:
+        candidates = {(*_starter_team(row), row.get('source'), row.get('player'), row.get('retrieved_at')): row
+                      for row in [*baseline, *captures.values()] if row.get('starter') == 'starter'}
+        evidence = list(candidates.values())
+        reports = audit_starters(pool, evidence, schedule, slate=slate, checked_at=now, freshness_minutes=freshness)
+        matched = match_public(pool, evidence, slate=slate)
+        for report in reports['teams']:
+            team = report['game'], report['team']
+            if team[0] not in games:
+                continue
+            if 'confirmed_starter_sources_disagree' in report['reasons']:
+                disputes.append(team[1])
+                marks.setdefault(team, [])
+            if report['reasons'] or set(report['starter_ids']) == {row['fanduel_id'] for row in marks.get(team, [])}:
+                continue
+            marks[team] = [row for row in matched if _starter_team(row) == team
+                           and row['source'] == report['source'] and row['fanduel_id'] in report['starter_ids']
+                           and timestamp(row.get('retrieved_at')) == timestamp(report['retrieved_at'])]
+    return dict(captures=list(captures.values()), marks=marks, disputes=disputes)
+
+
+def watched_starter_notes(notes, watched):
+    if not watched:
+        return notes, notes
+    marks = watched['marks']
+    scored = [row for row in notes if row.get('starter') != 'starter' or _starter_team(row) not in marks]
+    scored.extend(row for rows in marks.values() for row in rows)
+    observed = {_report_key(row): row for row in [*notes, *watched['captures']]}
+    return scored, list(observed.values())
+
+
 def changed_statuses(pool, previous, current, open_games, now):
     """Return actionable latest league statuses in games that can still be edited."""
     columns = sorted(REQUIRED | {'retrieved_at'})

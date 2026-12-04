@@ -1,5 +1,6 @@
 """Shared Streamlit entry point for production and development preview."""
 from datetime import date, datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from io import BytesIO
 from time import monotonic
@@ -73,7 +74,8 @@ def started_contest_games(schedule, games, now):
 @st.cache_data(ttl=300, max_entries=16, show_spinner=False)
 def public_research(slate, checked_at):
     # Only public data is cached across sessions. Private history is owner-gated separately.
-    return get_public_research(slate, checked_at)
+    requested_at = datetime.now(ET)
+    return get_public_research(slate, requested_at if requested_at.date() == slate else checked_at)
 
 
 @st.cache_data(ttl=60, max_entries=8, show_spinner=False)
@@ -92,7 +94,8 @@ def public_injury_watch(slate, minute, _checked_at):
 
 @st.fragment(run_every=60)
 def render_injury_watch(slate, scope, pool, notes, games, recovered_reports):
-    from nba_injury_watch import changed_statuses, merge_reports, report_window, supplement_reports
+    from nba_injury_watch import changed_statuses, merge_reports, report_window, review_watched_starters, supplement_reports
+    from nba_live_starters import starter_window
 
     checked = datetime.now(ET)
     if checked.date() != slate:
@@ -114,7 +117,17 @@ def render_injury_watch(slate, scope, pool, notes, games, recovered_reports):
     watched = st.session_state.get('nba_injury_watch_state')
     if watched is None or watched['scope'] != scope:
         watched = {'scope': scope, 'records': recovered_reports, 'latest_change': None}
-    raw, status, requested, received = public_injury_watch(slate, checked.replace(second=0, microsecond=0), checked)
+    minute = checked.replace(second=0, microsecond=0)
+    starter_games = starter_window(schedule, games, checked, slate)
+    if starter_games:
+        scoped = tuple(game for game in games if matchup_key(game) in starter_games)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            starter_load = workers.submit(public_starter_watch, slate, minute, scoped, checked, schedule)
+            raw, status, requested, received = public_injury_watch(slate, minute, checked)
+            starter_rows, starter_status = starter_load.result()
+    else:
+        raw, status, requested, received = public_injury_watch(slate, minute, checked)
+        starter_rows, starter_status = [], None
     # A cached return can contain a report retrieved after this poll began.
     current = datetime.now(ET)
     started, complete = started_contest_games(schedule, games, current)
@@ -124,17 +137,44 @@ def render_injury_watch(slate, scope, pool, notes, games, recovered_reports):
     records = merge_reports(watched['records'], raw, current)
     prior_notes = supplement_reports(notes, watched['records'])
     changes = changed_statuses(pool, prior_notes, supplement_reports(notes, records), open_games, current)
+    starters = review_watched_starters(pool, notes, starter_rows, watched.get('starters'), schedule,
+                                      starter_games & open_games, slate, current,
+                                      POLICY['NBA']['starter_capture_max_age_minutes'])
     receipt = dict(requested_at=requested, retrieved_at=received, status=status,
                    latest_change=watched['latest_change'])
     if changes:
         receipt['latest_change'] = dict(detected_at=current.isoformat(), changes=changes)
-    st.session_state['nba_injury_watch_state'] = dict(scope=scope, records=records, **receipt)
+    st.session_state['nba_injury_watch_state'] = dict(scope=scope, records=records, starters=starters, **receipt)
     st.caption(f'Official injury watch checked {received}. {status}')
     if receipt['latest_change']:
         labels = ', '.join(f"{row['player']} ({row['status']})" for row in receipt['latest_change']['changes'])
         st.warning(f'Official availability changed · {labels}. Review affected entries and teammates.')
-    if changes:
+    if starter_status:
+        st.caption(starter_status)
+    if starters['disputes']:
+        st.warning('Confirmed starter reports disagree for ' + ', '.join(starters['disputes']) + '. Review the original sources.')
+    before = watched.get('starters') or {}
+    if (changes or starters['marks'] != before.get('marks', {})
+            or starters['disputes'] != before.get('disputes', [])):
         st.rerun()
+
+
+@st.cache_data(ttl=60, max_entries=12, show_spinner=False)
+def public_starter_watch(slate, minute, games, _checked_at, _schedule):
+    from nba_live_starters import official_starter_research
+    from slate_research import public_source_failure, rotowire_starter_research
+
+    scoped = {matchup_key(game) for game in games}
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        league_load = workers.submit(official_starter_research, slate, _schedule, games, _checked_at)
+        try:
+            wire, _ = rotowire_starter_research(slate, _checked_at)
+            wire = [row for row in wire if matchup_key(row['game']) in scoped]
+            wire_status = f'RotoWire reported {len(wire) // 5} complete fives'
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            wire, wire_status = [], 'RotoWire ' + public_source_failure(exc)
+        league, league_status = league_load.result()
+    return league + wire, f'{league_status} · {wire_status}'
 
 
 @st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
@@ -564,8 +604,12 @@ def render_slate(history_slot):
             render_injury_watch(slate, watch_scope, pool, notes, games, recovered_reports)
     injury_watch = st.session_state.get('nba_injury_watch_state')
     injury_watch_receipt = None
+    starter_notes = notes
     if injury_watch is not None and injury_watch['scope'] == watch_scope:
         notes = supplement_reports(notes, injury_watch['records'])
+        from nba_injury_watch import watched_starter_notes
+
+        notes, starter_notes = watched_starter_notes(notes, injury_watch.get('starters'))
         injury_watch_receipt = {key: injury_watch[key] for key in
                                 ('requested_at', 'retrieved_at', 'status', 'latest_change', 'records')}
         source_status = [*source_status, ('NBA official injury watch', injury_watch['status'])]
@@ -1186,7 +1230,7 @@ def render_slate(history_slot):
                 table = deadlines(min(tips, key=pd.Timestamp))
                 st.dataframe([{'Review':k.replace('_',' '),'ET':pd.Timestamp(v).tz_convert(ET).strftime('%I:%M %p')}
                               for k,v in table.items()],hide_index=True)
-    starter_receipt = audit_starters(scored, notes, schedule, slate=slate, checked_at=now,
+    starter_receipt = audit_starters(scored, starter_notes, schedule, slate=slate, checked_at=now,
                                      freshness_minutes=POLICY['NBA']['starter_capture_max_age_minutes'])
     teams = starter_receipt['teams']
     confirmed = starter_receipt['confirmed_teams']
