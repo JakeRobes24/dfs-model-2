@@ -48,6 +48,12 @@ def fetch(url):
     return data
 
 
+def _numerical_capture(raw, url, slate):
+    """Record the actual response read for shadow comparison, including cache reuse."""
+    return dict(url=url, sha256=sha256(raw).hexdigest(), slate_date=slate.isoformat(),
+                retrieved_at=datetime.now(ET).isoformat())
+
+
 def fetch_paired_provider(url):
     """One bounded retry for transient transport/server failures only.
 
@@ -378,10 +384,16 @@ def rotowire_starter_research(slate, as_of):
 def rotowire_research(slate, as_of):
     notes, pretip_teams = rotowire_starter_research(slate, as_of)
     try:
-        minutes_page = BeautifulSoup(fetch(RW_MINUTES), 'html.parser')
+        raw_minutes = fetch(RW_MINUTES)
+        capture = _numerical_capture(raw_minutes, RW_MINUTES, slate)
+        minutes_page = BeautifulSoup(raw_minutes, 'html.parser')
     except OSError:
         return notes, f'{len(notes)} starters reported confirmed · public minutes unavailable'
     minutes_count = 0
+    dated_minutes = minutes_page.select_one('main[data-gamedate]')
+    # The independently dated lineup page cannot date a different response.
+    shadow = ({'numerical_capture': capture} if dated_minutes is not None
+              and dated_minutes['data-gamedate'] == slate.isoformat() else {})
     for club in minutes_page.select('.proj-min-box'):
         logo = club.select_one('.lineup__team img[alt]')
         team = team_code(logo['alt']) if logo else ''
@@ -402,13 +414,15 @@ def rotowire_research(slate, as_of):
                               retrieved_at=as_of.isoformat(), published_at=None,
                               official=False, status='', starter='',
                               role='Projected starter' if label == 'starters' else 'Projected bench',
-                              minutes=minutes))
+                              minutes=minutes, **shadow))
             minutes_count += 1
     return notes, f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed · {minutes_count} public minutes estimates'
 
 
 def dff_projections(slate, as_of):
-    soup = BeautifulSoup(fetch(DFF), 'html.parser')
+    raw = fetch(DFF)
+    capture = _numerical_capture(raw, DFF, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     html_text = soup.get_text(' ', strip=True)
     match = re.search(r'Updated At:\s*([A-Z][a-z]{2}, [A-Z][a-z]{2} \d+, \d{4}, \d{1,2}:\d{2} [AP]M) ET', html_text, re.I)
     if not match:
@@ -429,7 +443,8 @@ def dff_projections(slate, as_of):
         # Preserve its legacy DAILY comparison while withholding a fallback vote.
         rows.append(dict(player=name, team=team, game=f'{team}@{opponent}', points=float(points),
                          source=DFF, observed_at=stamp.isoformat(), published_at=stamp.isoformat(),
-                         projection_basis='unconditional', fallback_basis_attested=False))
+                         projection_basis='unconditional', fallback_basis_attested=False,
+                         numerical_capture=capture))
     if not rows:
         raise ValueError('Public projection table unavailable')
     return rows, f'{len(rows)} public projections · updated {stamp:%I:%M %p ET}'
@@ -479,7 +494,16 @@ def propsims_distribution(row, median):
 
 
 def propsims_research(slate, as_of):
-    return _parse_propsims_board(fetch_paired_provider(PROPSIMS), slate, as_of)
+    raw = fetch_paired_provider(PROPSIMS)
+    capture = _numerical_capture(raw, PROPSIMS, slate)
+    (notes, points), detail = _parse_propsims_board(raw, slate, as_of)
+    for row in notes:
+        row['numerical_capture'] = dict(capture, published_at=row['observed_at'],
+                                        forecast_statistic='overall_median',
+                                        projection_basis='unconditional')
+    for row in points:
+        row['numerical_capture'] = capture
+    return (notes, points), detail
 
 
 def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
@@ -538,7 +562,9 @@ ROTOGRINDERS = 'https://rotogrinders.com/projected-stats/nba'
 
 
 def rotogrinders_research(slate, as_of):
-    soup = BeautifulSoup(fetch_paired_provider(ROTOGRINDERS), 'html.parser')
+    raw = fetch_paired_provider(ROTOGRINDERS)
+    capture = _numerical_capture(raw, ROTOGRINDERS, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     label = soup.find(string=lambda value: value and value.strip() == 'FPTS Updated')
     clock = label.parent.parent.select_one('[data-role="localtime"][data-value]') if label else None
     if clock is None:
@@ -588,9 +614,11 @@ def rotogrinders_research(slate, as_of):
             common = dict(player=name.get_text(strip=True), team=team, game='@'.join(matchup),
                           source=ROTOGRINDERS, observed_at=stamp.isoformat(), fallback_basis_attested=False)
             notes.append(dict(common, independent_group='rotogrinders', official=False,
-                              status='', starter='', role='', minutes=minutes))
+                              status='', starter='', role='', minutes=minutes,
+                              numerical_capture=dict(capture, published_at=stamp.isoformat())))
             projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2),
-                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional'))
+                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional',
+                                    numerical_capture=capture))
     if not notes:
         raise ValueError('No verifiable public RotoGrinders estimates for upcoming games')
     return (notes, projections), f'{len(notes)} pre-tip estimates · updated {stamp:%I:%M %p ET}'
@@ -604,7 +632,10 @@ def nba_house_minutes(slate, as_of):
     # Do not retrieve historical pages as fresh pre-lock evidence.
     if slate < as_of.astimezone(ET).date():
         raise ValueError('Historical NBA House minutes are not fresh pre-tip evidence')
-    soup = BeautifulSoup(fetch(f'{NBA_HOUSE}/{slate.isoformat()}'), 'html.parser')
+    url = f'{NBA_HOUSE}/{slate.isoformat()}'
+    raw = fetch(url)
+    capture = _numerical_capture(raw, url, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('.minutes-page h1')
     if heading is None or datetime.strptime(heading.get_text(strip=True), '%A %d %B %Y').date() != slate:
         raise ValueError('NBA House slate date unavailable')
@@ -631,7 +662,8 @@ def nba_house_minutes(slate, as_of):
                     notes.append(dict(player=player.get_text(strip=True), team=team, game=f'{away}@{home}',
                                       source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
                                       retrieved_at=as_of.isoformat(), published_at=None,
-                                      official=False, status='', starter='', role='', minutes=minutes))
+                                      official=False, status='', starter='', role='', minutes=minutes,
+                                      numerical_capture=capture))
     if not notes:
         raise ValueError('No NBA House minutes for upcoming games')
     return (notes, []), f'{len(notes)} pre-tip minutes estimates · observed {as_of:%I:%M %p ET}'

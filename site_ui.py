@@ -630,13 +630,12 @@ def render_slate(history_slot):
     minutes, minutes_history, prelock, ceiling, exclude, overlap, reviewed_points, numerical_uploads = manual
     # The live boards may provide useful reference numbers without publishing
     # whether they include availability. Keep those rows out of scoring.
-    matched_notes = match_public(pool, (row for row in notes if row.get('fallback_basis_attested') is not False),
-                                 slate=slate)
+    from nba_observed_freshness import ARTIFACT as OBSERVED_FRESHNESS, observed_freshness, scoring_observations
+    matched_notes = match_public(pool, scoring_observations(notes), slate=slate)
     if prelock is not None:
         matched_notes += prelock.to_dict('records')
     historical = historical_context(pool, history, rotations, slate)
-    matched_points = match_public(pool, (row for row in projections if row.get('fallback_basis_attested') is not False),
-                                  slate=slate)
+    matched_points = match_public(pool, scoring_observations(projections), slate=slate)
     reference_only = sum(row.get('fallback_basis_attested') is False for row in projections)
     if reference_only:
         st.caption(f'{reference_only} returned point estimates have an unverified forecast basis and are held for reference.')
@@ -780,13 +779,29 @@ def render_slate(history_slot):
         player_coverage_csv = player_coverage.to_csv(index=False).encode()
         game_coverage_csv = game_coverage.to_csv(index=False).encode()
         independent_full = bool(len(usable) and independent_count == int(scored.eligible.sum()))
+        has_capture = any(row.get('numerical_capture') for rows in (notes, projections) for row in rows)
+        freshness = observed_freshness(
+            pool, slate, contest_bytes, scoring_as_of,
+            public_slate_schedule(slate) if has_capture and slate == now.date() else [],
+            notes, projections, audit, revision=st.session_state['nba_execution'][0]['model_version'],
+            previous=execution_files.get(OBSERVED_FRESHNESS))
+        shadow_artifacts = {}
+        if freshness is not None:
+            shadow_artifacts[OBSERVED_FRESHNESS] = json.dumps(freshness, sort_keys=True).encode()
+            changes = [row['last_value_change'] for row in freshness['rows'] if 'last_value_change' in row]
+            shadow_timed = sum(row['shadow_timing_support'] for row in changes)
+            st.caption(f'Observed projection freshness (shadow) · {len(changes)} retained value changes · '
+                       f'{shadow_timed} with bounded timing and no publication timestamp.')
+            st.download_button('Download observed projection freshness', shadow_artifacts[OBSERVED_FRESHNESS],
+                               OBSERVED_FRESHNESS, 'application/json', on_click='ignore')
         save_stage('NBA','independent_research','passed' if independent_full else 'partial',
                    {'nba_numeric_sources.csv':coverage_table.to_csv(index=False).encode(),
                     'nba_source_attempts.json':json.dumps(source_status).encode(),
                     'nba_source_acquisition.json':acquisition.encode(),
                     'nba_player_coverage_queue.csv':player_coverage_csv,
                     'nba_scoring_coverage_by_game.csv':game_coverage_csv,
-                    'nba_player_coverage_summary.json':json.dumps(coverage_totals).encode()},
+                    'nba_player_coverage_summary.json':json.dumps(coverage_totals).encode(),
+                    **shadow_artifacts},
                    f'{independent_count}/{int(scored.eligible.sum())} eligible players have two fresh matched families.')
         st.caption('Every original contest ID appears in the game totals. Solver columns are mutually exclusive. Point-source counts and applied blends or fallbacks are shown separately.')
         st.dataframe(game_coverage, hide_index=True)
