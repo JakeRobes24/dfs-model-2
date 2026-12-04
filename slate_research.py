@@ -329,15 +329,18 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
     return annotated, status
 
 
-def rotowire_research(slate, as_of):
+def rotowire_starter_research(slate, as_of):
+    """Read the free lineups page without also requesting projected minutes."""
     if slate != as_of.astimezone(ET).date():
         raise ValueError('Live starters require today’s slate')
-    lineups = BeautifulSoup(fetch(RW_LINEUPS), 'html.parser')
+    raw = fetch(RW_LINEUPS)
     retrieved = datetime.now(ET)
+    lineups = BeautifulSoup(raw, 'html.parser')
     main = lineups.select_one('main[data-gamedate]')
     if main is None or main['data-gamedate'] != slate.isoformat():
         raise ValueError('RotoWire returned a different slate')
     notes, pretip_teams = [], {}
+    digest = sha256(raw).hexdigest()
     for game in main.select('.lineup.is-nba'):
         tip = game.select_one('.lineup__time')
         stamp = re.fullmatch(r'(\d{1,2}:\d{2} [AP]M) ET', tip.get_text(strip=True)) if tip else None
@@ -367,8 +370,13 @@ def rotowire_research(slate, as_of):
                 notes.extend(dict(player=name, team=team, game=matchup, source=RW_LINEUPS,
                                   independent_group='rotowire', observed_at=retrieved.isoformat(),
                                   retrieved_at=retrieved.isoformat(), official=True,
+                                  published_at=None, capture_sha256=digest, slate_date=slate.isoformat(),
                                   status='', starter='starter', role='', minutes=None) for name in starters)
+    return notes, pretip_teams
 
+
+def rotowire_research(slate, as_of):
+    notes, pretip_teams = rotowire_starter_research(slate, as_of)
     try:
         minutes_page = BeautifulSoup(fetch(RW_MINUTES), 'html.parser')
     except OSError:
