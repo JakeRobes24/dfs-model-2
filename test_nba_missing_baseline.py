@@ -1,10 +1,11 @@
 from datetime import timedelta
 import json
+from urllib.error import HTTPError
 
 import pandas as pd
 import pytest
 
-from slate_research import DFF, PROPSIMS, ROTOGRINDERS, historical_context, league_injuries, score_slate
+from slate_research import DFF, INJURY_INDEX, PROPSIMS, ROTOGRINDERS, historical_context, league_injuries, score_slate
 from test_provisional_minutes_order import inputs
 
 
@@ -152,3 +153,27 @@ def test_live_injury_comparison_keeps_repeat_provenance_without_reviving_omitted
     scored, _ = score_slate(pool, history, timeline, forecasts, NOW)
     assert scored.at[0, 'fallback_projection_applied']
     assert not scored.at[1, 'eligible']
+
+
+def test_latest_official_injury_report_retries_transient_failures_at_the_same_cutoff(monkeypatch):
+    calls = []
+    stamp = pd.Timestamp('2026-11-24T20:30:00Z')
+    latest = 'https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-11-24_03_30PM.pdf'
+    index = f'<a href="{latest}">Latest PDF</a>'.encode()
+
+    def fetch(url):
+        calls.append(url)
+        if calls.count(url) == 1:
+            raise HTTPError(url, 503, 'Fixture transient error', {}, None)
+        return index if url == INJURY_INDEX else b'exact latest PDF bytes'
+
+    def read(document, slate, as_of, url):
+        assert (document, slate, as_of, url) == (b'exact latest PDF bytes', NOW.date(), stamp, latest)
+        return [dict(fanduel_id=PLAYER, player='Example Player', game='BOS@ATL', team='BOS')]
+
+    monkeypatch.setattr('slate_research.fetch', fetch)
+    monkeypatch.setattr('slate_research.injury_records', read)
+    timeline, detail = league_injuries(NOW.date(), NOW)
+
+    assert len(timeline) == 1 and 'issued Nov 24 03:30 PM ET' in detail
+    assert calls == [INJURY_INDEX, INJURY_INDEX, latest, latest]

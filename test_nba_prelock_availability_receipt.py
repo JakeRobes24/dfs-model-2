@@ -14,7 +14,7 @@ GAME = dict(awayTeam=dict(teamTricode='DEN'), homeTeam=dict(teamTricode='DET'), 
 POOL = [dict(fanduel_id=f'137373-{i}', fanduel_name=f'Player {chr(65+i)}', team='DET', game='DEN@DET',
              prelock_status='') for i in range(5)]
 NOTES = [dict(player=row['fanduel_name'], team='DET', game='DEN@DET', source=RW_LINEUPS,
-              retrieved_at=CAPTURE, official=True, starter='starter') for row in POOL]
+              observed_at=CAPTURE, retrieved_at=CAPTURE, official=True, starter='starter') for row in POOL]
 
 
 @pytest.mark.parametrize('notes,schedule,check,reason', [
@@ -27,6 +27,12 @@ NOTES = [dict(player=row['fanduel_name'], team='DET', game='DEN@DET', source=RW_
     (NOTES, [GAME], '2026-11-30T23:54:00Z', 'no_fresh_pretip_provider_capture'),
     ([dict(row, retrieved_at='2026-11-30T23:45:00Z') for row in NOTES], [GAME], CHECK,
      'no_fresh_pretip_provider_capture'),
+    ([dict(row, observed_at='2026-11-30T23:45:00Z') for row in NOTES], [GAME], CHECK,
+     'no_fresh_pretip_provider_capture'),
+    ([dict(row, observed_at='2026-11-30T23:56:00Z') for row in NOTES], [GAME], CHECK,
+     'no_fresh_pretip_provider_capture'),
+    ([dict(row, observed_at=None) for row in NOTES], [GAME], CHECK, 'no_fresh_pretip_provider_capture'),
+    ([dict(row, slate_date='2026-11-29') for row in NOTES], [GAME], CHECK, 'no_fresh_pretip_provider_capture'),
     ([dict(row, source='Manual upload') for row in NOTES], [GAME], CHECK, 'no_fresh_pretip_provider_capture'),
 ])
 def test_starter_coverage_records_only_fresh_exact_provider_lists(notes, schedule, check, reason):
@@ -35,6 +41,15 @@ def test_starter_coverage_records_only_fresh_exact_provider_lists(notes, schedul
     assert report['teams'][0]['reasons'] == ([reason] if reason else [])
     assert report['confirmed_teams'] == int(reason is None)
     assert report['final_entry_certified'] is False
+
+
+def test_fresh_confirmed_starters_keep_distinct_observation_and_retrieval_times():
+    notes = [dict(row, retrieved_at=CHECK) for row in NOTES]
+    report = audit_starters(pd.DataFrame(POOL), notes, [GAME], slate=DAY,
+                            checked_at=datetime.fromisoformat(CHECK), freshness_minutes=5)
+    assert report['confirmed_teams'] == 1
+    assert report['teams'][0]['observed_at'] == datetime.fromisoformat(CAPTURE).isoformat()
+    assert report['teams'][0]['retrieved_at'] == datetime.fromisoformat(CHECK).isoformat()
 
 
 def test_reported_starter_with_out_conflict_requires_review():

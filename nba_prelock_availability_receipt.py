@@ -33,7 +33,7 @@ def audit_starters(scored, notes, schedule, *, slate, checked_at, freshness_minu
 
     source = defaultdict(list)
     matched = match_public(scored, (note for note in notes if note.get('source') == RW_LINEUPS
-                                    and note.get('official') is True and note.get('starter') == 'starter'))
+                                    and note.get('official') is True and note.get('starter') == 'starter'), slate=slate)
     for note in matched:
         source[matchup_key(note['game']), note['team']].append(note)
 
@@ -48,18 +48,21 @@ def audit_starters(scored, notes, schedule, *, slate, checked_at, freshness_minu
         live = scheduled.get('gameStatus') in (2, 3) or (actual_start is not None and actual_start <= checked_at)
         captured = defaultdict(list)
         for row in source[game, team]:
-            stamp = _timestamp(row.get('retrieved_at'))
-            if (verified_tip and stamp is not None and stamp <= checked_at < tip and
-                    checked_at - stamp <= timedelta(minutes=freshness_minutes) and not live):
-                captured[stamp].append(row['fanduel_id'])
-        observed = max(captured, default=None)
-        matched_ids = sorted(captured[observed]) if observed is not None else []
+            observed = _timestamp(row.get('observed_at'))
+            retrieved = _timestamp(row.get('retrieved_at'))
+            if (verified_tip and not live and observed is not None and retrieved is not None
+                    and checked_at - timedelta(minutes=freshness_minutes) <= observed <= retrieved <= checked_at < tip):
+                captured[retrieved].append((row['fanduel_id'], observed))
+        newest = max(captured, default=None)
+        current = captured[newest] if newest is not None else []
+        matched_ids = sorted(pid for pid, _ in current)
+        oldest_observed = min((observed for _, observed in current), default=None)
         reasons = []
         if not verified_tip:
             reasons.append('schedule_missing_or_ambiguous')
         elif live or checked_at >= tip:
             reasons.append('scheduled_or_reported_start_reached')
-        elif observed is None:
+        elif newest is None:
             reasons.append('no_fresh_pretip_provider_capture')
         elif len(matched_ids) != 5 or len(set(matched_ids)) != 5:
             reasons.append('incomplete_or_ambiguous_starter_identities')
@@ -67,7 +70,8 @@ def audit_starters(scored, notes, schedule, *, slate, checked_at, freshness_minu
         if conflicts:
             reasons.append('starter_conflicts_with_reviewed_out_status')
         reports.append(dict(game=game, team=team, tip=tip.isoformat() if verified_tip else None,
-                            retrieved_at=observed.isoformat() if observed else None,
+                            observed_at=oldest_observed.isoformat() if oldest_observed else None,
+                            retrieved_at=newest.isoformat() if newest else None,
                             starter_ids=matched_ids, conflicting_ids=conflicts, reasons=reasons))
     return dict(source=RW_LINEUPS, source_type='provider_reported_confirmed',
                 freshness_minutes=freshness_minutes, checked_at=checked_at.isoformat(), teams=reports,

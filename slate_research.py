@@ -134,11 +134,11 @@ def injury_records(document, slate, as_of, source):
 
 
 def league_injuries(slate, as_of):
-    reports = report_links(fetch(INJURY_INDEX), slate, as_of)
+    reports = report_links(_retry_transient(fetch, INJURY_INDEX), slate, as_of)
     if not reports:
         raise ValueError('No dated NBA injury report found')
     stamp, url = reports[0]
-    rows = injury_records(fetch(url), slate, stamp, url)
+    rows = injury_records(_retry_transient(fetch, url), slate, stamp, url)
     detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
     # A repeated listing is not new team news. Compare one earlier report for
     # the same identities, without reviving a player absent from the latest PDF.
