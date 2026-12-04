@@ -18,6 +18,7 @@ from history_panel import render_history_panel
 from slate_results_ui import render_post_slate
 from market_evidence import game_market_evidence, player_market_evidence
 from model import SLOTS, allowed_slots, optimize, optimize_late_swap, optimizer_pool_report
+from nba_entry_delivery import ENTRY_STATUS_ARTIFACT, fanduel_upload_csv, ordered_candidates
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
@@ -299,7 +300,7 @@ def generate_and_challenge(pool, overlap, exclude, objective='adjusted_fd_points
     return lineups, pd.DataFrame(comparisons), alternative
 
 
-def show_results(pool, lineups, comparison, alternative, *, blockers=()):
+def show_results(pool, lineups, comparison, alternative, *, blockers=(), entry_open=False):
     from nba_classic_rules import validate_team_roster
     total = 0 if lineups.empty else lineups.lineup.nunique()
     if total < 4:
@@ -316,13 +317,11 @@ def show_results(pool, lineups, comparison, alternative, *, blockers=()):
     for number, roster in lineups.groupby('lineup'):
         with st.expander(f'Lineup {number} · {roster.adjusted_fd_points.sum():.1f} FD · ${roster.salary.sum():,}',
                          expanded=number == 1):
-            ordered = roster.assign(
-                slot_order=roster.slot.map({slot: index for index, slot in enumerate(SLOTS)})
-            ).sort_values('slot_order', kind='stable')
             players = []
-            for row in ordered.itertuples():
+            for row in roster.itertuples():
                 name = re.sub(r'([\\`*_{}\[\]<>()#|])', r'\\\1', row.player)
-                players.append(rf'- **{row.slot}** · {name} · \${row.salary:,} · {row.adjusted_fd_points:.1f} FD')
+                players.append(rf'- **{row.entry_slot}** · {name} · {row.team} · {row.game} · '
+                               rf'\${row.salary:,} · {row.fanduel_id} · {row.adjusted_fd_points:.1f} FD')
             st.markdown('\n'.join(players))
             counts = status.loc[roster.fanduel_id, 'team'].value_counts()
             st.caption('Team composition: ' + ' · '.join(f'{team} {count}' for team,count in counts.items()))
@@ -346,10 +345,14 @@ def show_results(pool, lineups, comparison, alternative, *, blockers=()):
         st.warning('Provisional candidates: full portfolio or proven-optimal alternative comparison incomplete. Reassess before entry.')
     elif blockers:
         st.warning('Provisional candidates: required execution evidence is incomplete. Open the checkpoint review.')
-    ready = verified and not blockers
+    ready = verified and not blockers and entry_open
+    if entry_open:
+        st.caption('Check available spots and each player’s lock in FanDuel before submitting. Save your entry confirmation in FanDuel.')
+        st.download_button('Download FanDuel CSV' if ready else 'Download provisional FanDuel CSV',
+                           fanduel_upload_csv(lineups), 'fanduel_lineups.csv', mime='text/csv', on_click='ignore')
     st.download_button('Download lineups' if ready else 'Download provisional candidates',
                        lineups.to_csv(index=False), 'four_lineups.csv' if ready else 'provisional_candidates.csv',
-                       mime='text/csv')
+                       mime='text/csv', on_click='ignore')
 
 
 def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes, daily_bytes):
@@ -387,15 +390,16 @@ def _archived_candidates(execution):
     return scope, raw, saved_at
 
 
-def _show_archived_candidates(raw, saved_at, *, expanded):
-    fields = {'lineup': 'Lineup', 'slot': 'Slot', 'fanduel_id': 'FanDuel ID',
-              'player': 'Player', 'salary': 'Salary', 'adjusted_fd_points': 'Saved FD points'}
+def _show_archived_candidates(pool, raw, saved_at, *, expanded):
+    fields = {'lineup': 'Lineup', 'entry_slot': 'Slot', 'player': 'Player', 'team': 'Team',
+              'game': 'Game', 'salary': 'Salary', 'fanduel_id': 'FanDuel ID',
+              'adjusted_fd_points': 'Saved FD points'}
     with st.expander('Recovered candidates · read-only', expanded=expanded):
         st.caption('Saved projections from the recovered checkpoint. Review current availability, projections and locks before entry.')
         if saved_at:
             st.caption(f'Candidate checkpoint recorded {saved_at}.')
         try:
-            rows = pd.read_csv(BytesIO(raw), usecols=list(fields), dtype={'fanduel_id': str})
+            rows = ordered_candidates(pool, pd.read_csv(BytesIO(raw), dtype={'fanduel_id': str}))
             if rows.empty:
                 raise ValueError('The saved candidate CSV contains no rows.')
         except (ValueError, TypeError) as exc:
@@ -404,6 +408,46 @@ def _show_archived_candidates(raw, saved_at, *, expanded):
             st.dataframe(rows[list(fields)].rename(columns=fields), hide_index=True)
         st.download_button('Download recovered candidate CSV', raw, 'recovered_candidates.csv',
                            mime='text/csv', key='nba_archived_candidate_download', on_click='ignore')
+
+
+def render_entry_status(contest_id, slate, scope):
+    options = ('Unchecked', 'Spots available', 'Full')
+    key = '_'.join(scope)
+    execution = st.session_state['nba_execution']
+    prior_stage = execution[0]['stages'].get('preservation', {})
+    saved = {}
+    raw = execution[1].get(ENTRY_STATUS_ARTIFACT)
+    if raw:
+        try:
+            saved = json.loads(raw)
+            count = saved['model_entries']
+            if (saved['contest_id'] != contest_id or saved['slate_date'] != slate.isoformat()
+                    or saved['capacity'] not in options or aware_timestamp(saved['observed_at']) is None
+                    or (count is not None and (type(count) is not int or not 0 <= count <= POLICY['NBA']['lineup_count']))):
+                raise ValueError('Unrecognized scope or value')
+        except (TypeError, ValueError, KeyError):
+            saved = {}
+            st.warning('Saved FanDuel observation could not be read. Check the contest and My Entries.')
+    st.caption('Check FanDuel contest capacity before research. A contest can fill before its first game locks.')
+    with st.expander('FanDuel capacity and entry confirmation'):
+        prior_status = saved.get('capacity', 'Unchecked')
+        capacity = st.radio('Spots in FanDuel', options, index=options.index(prior_status),
+                            key='nba_capacity_' + key)
+        count = st.number_input('Model entries confirmed in FanDuel', 0, POLICY['NBA']['lineup_count'],
+                                value=saved.get('model_entries'), step=1, key='nba_entry_count_' + key,
+                                help='Count Model 2.0 entries shown in My Entries. Keep personal entries separate.')
+        if st.button('Save my FanDuel observation', key='nba_entry_observed_' + key):
+            saved = dict(contest_id=contest_id, slate_date=slate.isoformat(), capacity=capacity,
+                         model_entries=count, observed_at=datetime.now(ET).isoformat())
+            save_stage('NBA', 'preservation', 'passed', {ENTRY_STATUS_ARTIFACT: json.dumps(saved).encode()},
+                       prior_stage.get('detail', 'Operator-observed FanDuel capacity and model entry count saved.'),
+                       retain=prior_stage.get('evidence', ()))
+        if saved:
+            st.caption(f"Operator observation at {saved['observed_at']} · {saved['capacity']} · "
+                       f"Model entries confirmed: {saved['model_entries'] if saved['model_entries'] is not None else 'Unchecked'}")
+    if saved.get('capacity') == 'Full':
+        st.warning('Operator reported this FanDuel contest is full. Check any existing entries in My Entries.')
+    return saved.get('capacity')
 
 
 def render_slate(history_slot):
@@ -511,6 +555,7 @@ def render_slate(history_slot):
     if recovered_numerical and recovered_numerical[0] == checkpoint_key:
         saved_uploads = recovered_numerical[1]
     start('NBA', slate, contest_id, pair)
+    capacity = render_entry_status(contest_id, slate, research_scope)
     save_stage('NBA', 'reconciliation', 'passed', {'nba_reconciliation.csv':pool.to_csv(index=False).encode()},
                f'All {len(pool)} FanDuel records accounted for, with import issues retained.')
     with history_slot:
@@ -1440,6 +1485,7 @@ def render_slate(history_slot):
                     if fresh_started or not fresh_complete:
                         raise ValueError('Lock changed during optimization. Do not enter these pre-tip candidates.')
                 if not result[0].empty:
+                    result = (ordered_candidates(pool, result[0]), result[1], ordered_candidates(pool, result[2]))
                     st.session_state[key] = (candidate_key, result, signature)
                     reusable = can_reuse_candidates(result)
                     st.session_state['slate_optimizer_execution'] = (candidate_key, {
@@ -1455,6 +1501,7 @@ def render_slate(history_slot):
                     projection_ready = st.session_state['nba_execution'][0]['stages']['projection_review']['status']=='passed'
                     save_stage('NBA','optimization','passed' if reusable and projection_ready else 'partial',
                                {'nba_candidates.csv':result[0].to_csv(index=False).encode(),
+                                'nba_fanduel_upload.csv':fanduel_upload_csv(result[0]),
                                 'nba_solver_settings.json':json.dumps(st.session_state['slate_optimizer_execution'][1]).encode()},
                                'Generated legal candidates on the documented selectable pool.')
                     save_stage('NBA','challengers','partial',
@@ -1488,7 +1535,7 @@ def render_slate(history_slot):
     archived = st.session_state.get('nba_archived_candidate_reference')
     if archived is not None:
         if archived[0] == prepared_key:
-            _show_archived_candidates(archived[1], archived[2], expanded=key not in st.session_state)
+            _show_archived_candidates(pool, archived[1], archived[2], expanded=key not in st.session_state)
         else:
             st.session_state.pop('nba_archived_candidate_reference', None)
     prior = st.session_state.get('last_complete_portfolio')
@@ -1498,7 +1545,7 @@ def render_slate(history_slot):
                 or active[1][0].lineup.nunique() < 4):
             with st.expander('Last complete portfolio — reference only', expanded=True):
                 st.warning('Earlier candidate snapshot, not a verified current entry or fresh recommendation. Do not submit these unchanged without checking current statuses, projections and locks.')
-                historical = prior[2][['lineup','slot','fanduel_id','player','salary','adjusted_fd_points']].copy()
+                historical = prior[2][['lineup','entry_slot','fanduel_id','player','team','game','salary','adjusted_fd_points']].copy()
                 historical = historical.rename(columns={'adjusted_fd_points':'previous_fd_points'})
                 lookup = scored.set_index('fanduel_id')
                 historical['current_fd_points'] = historical.fanduel_id.map(lookup.adjusted_fd_points)
@@ -1513,7 +1560,8 @@ def render_slate(history_slot):
         if started:
             st.caption('Saved pre-tip candidates for this session.')
         show_results(scored, lineups, comparison, alternative,
-                     blockers=entry_blockers(st.session_state['nba_execution']))
+                     blockers=entry_blockers(st.session_state['nba_execution']),
+                     entry_open=complete and not started and not research_replay and capacity != 'Full')
         exposure_review = st.session_state.get('portfolio_exposure_review')
         if exposure_review is not None and exposure_review[:2] == (prepared_key, candidate_key):
             with st.expander('Changes since previous complete portfolio'):
@@ -2011,7 +2059,7 @@ def render_slate(history_slot):
                 **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {}),
                 **({COMPONENT_SHADOW:component_receipt} if component_receipt is not None else {})},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
-               retain=(STARTER_ARCHIVE, *swap_archives))
+               retain=(STARTER_ARCHIVE, ENTRY_STATUS_ARTIFACT, *swap_archives))
     saved_reviews = st.session_state['nba_execution'][1]
     if any(name in saved_reviews for name in swap_archives):
         with st.expander('Earlier lineup reviews'):

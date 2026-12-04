@@ -6,11 +6,13 @@ Omit --chromium to use Playwright's installed browser.
 """
 import argparse
 from collections import Counter
+from csv import reader
 from datetime import datetime, timedelta
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import socket
 import subprocess
@@ -26,11 +28,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from model import SLOTS, allowed_slots
+from nba_entry_delivery import ENTRY_STATUS_ARTIFACT
 from nba_swap_execution import LABELS
 from slate_execution import unpack
 from slate_import import reconcile_exports
 from slate_research import ET
-from test_nba_csv_pipeline_integration import synthetic_exports
+from test_nba_entry_delivery import KEYONTE, KYSHAWN, george_exports
 
 TIP = datetime(2026, 11, 30, 19, tzinfo=ET)
 PRETIP = TIP - timedelta(hours=1)
@@ -125,7 +128,7 @@ def smoke(browser, url, clock):
         idle()
         return result
 
-    contest, daily = synthetic_exports()
+    contest, daily = george_exports()
     reconciled, _, _ = reconcile_exports(contest, daily)
     pool = reconciled.set_index('fanduel_id')
 
@@ -138,9 +141,32 @@ def smoke(browser, url, clock):
     assert len(rosters) == 4
     for group in rosters:
         check_roster(group, pool, SLOTS)
+        assert group.entry_slot.tolist() == list(LABELS)
+        assert group.team.tolist() == pool.loc[group.fanduel_id, 'team'].tolist()
+    expect(page.get_by_text(re.compile(f'Keyonte George.+NYK.+{KEYONTE}')).first).to_be_visible()
+    expect(page.get_by_text(re.compile(f'Kyshawn George.+BOS.+{KYSHAWN}')).first).to_be_visible()
+    native = download('Download provisional FanDuel CSV')
+    header, *entries = reader(StringIO(native.decode()))
+    assert header == SLOTS and len(entries) == len(rosters)
+    for entries_row, group in zip(entries, rosters, strict=True):
+        assert entries_row == [f'{r.fanduel_id}:{r.player}' for r in group.itertuples()]
+
+    expand('FanDuel capacity and entry confirmation')
+    page.get_by_test_id('stRadio').filter(has_text='Spots in FanDuel').get_by_text('Full', exact=True).click()
+    count = page.get_by_test_id('stNumberInput').filter(has_text='Model entries confirmed in FanDuel').locator('input')
+    count.fill('0')
+    count.press('Enter')
+    button('Save my FanDuel observation').click()
+    full = page.get_by_text('Operator reported this FanDuel contest is full.', exact=False)
+    expect(full).to_be_visible()
+    expect(button('Download provisional FanDuel CSV')).to_have_count(0)
     checkpoint = download('Download active slate checkpoint', accordion='Execution status and recoverable checkpoint')
     _, evidence = unpack(checkpoint)
     assert (evidence['contest.csv'], evidence['daily.csv'], evidence['nba_candidates.csv']) == (contest, daily, candidates)
+    assert evidence['nba_fanduel_upload.csv'] == native
+    availability = json.loads(evidence[ENTRY_STATUS_ARTIFACT])
+    assert availability['contest_id'] == '99999' and availability['capacity'] == 'Full'
+    assert availability['model_entries'] == 0
     context.close()
 
     clock.write_text((PRETIP + timedelta(days=1)).isoformat())
@@ -152,6 +178,7 @@ def smoke(browser, url, clock):
     button('Recover slate').click()
     button('Continue from verified original files').click()
     expect(page.get_by_text('FanDuel contest 99999 · Nov 30 · 2 games · 36 players')).to_be_visible()
+    expect(page.get_by_text('Operator reported this FanDuel contest is full.', exact=False)).to_be_visible()
     expect(page.get_by_role('button', name='Remove other-daily.csv')).to_have_count(0)
     assert download('Download recovered candidate CSV', accordion='Recovered candidates · read-only') == candidates
 
@@ -209,7 +236,7 @@ def smoke(browser, url, clock):
     assert rebuilt.fanduel_id.tolist() == swapped.fanduel_id.tolist()
     expect(page.get_by_test_id('stException')).to_have_count(0)
     context.close()
-    print('PASS: mobile CSV upload, exact checkpoint recovery, pre-tip direct replacements and legal ordered late swap')
+    print('PASS: mobile exact-name candidates, native CSV, capacity recovery, pre-tip direct replacements and legal ordered late swap')
 
 
 def main():
