@@ -39,12 +39,12 @@ def restore_research(raw, pool, contest, daily, slate, as_of):
         logs = logs.loc[logs.played.eq(True)]
     history = historical_context(pool, logs, [], slate)
     points, notes = [], []
-    candidates = [dict(row, submitted_id=row.get('fanduel_id')) for row in data['providers']
+    candidates = [row for row in data['providers']
                   if (row.get('source') in POINT_SOURCE_GROUPS and row.get('projection_basis') == 'unconditional'
                       and row.get('fallback_basis_attested') is not False)]
-    providers = match_public(pool, candidates)
+    providers = match_public(pool, candidates, slate=slate)
     for row, unconditional in zip(providers, unconditional_mask(pd.DataFrame(providers)), strict=True):
-        if not unconditional or row.pop('submitted_id') not in (None, row['fanduel_id']):
+        if not unconditional:
             continue
         stamps = publication_times(pd.Series([row.get('published_at'), row.get('retrieved_at')]))
         if stamps.isna().any() or not stamps[0] <= stamps[1] <= as_of:

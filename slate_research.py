@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 import pandas as pd
 import pdfplumber
 
+from cross_slate_identity import nba_roster_key
 from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
@@ -1087,18 +1088,26 @@ def get_public_research(slate, as_of):
     return injuries + starters, projections, status
 
 
-def match_public(pool, records):
+def match_public(pool, records, *, slate=None):
+    """Require a unique roster match and consistent date/ID metadata when supplied."""
     identities = {}
     for row in pool.itertuples():
         for name in contest_player_keys(row.fanduel_name, row.fanduel_id):
-            key = (name, row.team, matchup_key(row.game))
-            identities.setdefault(key, []).append(row.fanduel_id)
+            key = nba_roster_key(name, row.team, row.game)
+            if key is not None:
+                identities.setdefault(key, []).append(row.fanduel_id)
+    day = slate.isoformat() if slate is not None else None
     matched = []
     for row in records:
-        key = (player_key(row['player']), row['team'], matchup_key(row['game']))
+        if day is not None and any(row.get(field) is not None and str(row[field]) != day
+                                   for field in ('slate_date', 'game_date')):
+            continue
+        key = nba_roster_key(player_key(row.get('player', '')), row.get('team'), row.get('game'))
         ids = identities.get(key, [])
-        if len(ids) == 1:
-            matched.append(dict(row, fanduel_id=ids[0]))
+        supplied = row.get('fanduel_id')
+        if len(ids) != 1 or (supplied is not None and (not isinstance(supplied, str) or supplied != ids[0])):
+            continue
+        matched.append(dict(row, fanduel_id=ids[0]))
     return matched
 
 

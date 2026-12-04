@@ -4,10 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
+from cross_slate_identity import nba_roster_key
 from model import norm
+from nba_distribution_review import timestamp
 from slate_import import contest_player_keys, game_code, matchup_key, player_key, team_code
-from nba_official_box import confirmed_dnp, played_minutes
-from slate_research import final_schedule_entries, games_for_date, load_final_box
+from nba_official_box import confirmed_dnp, played_minutes, player_identity
+from slate_research import ET, GAME_ID, final_schedule_entries, games_for_date, load_final_box
 
 SCORE_WEIGHTS = {'points': 10, 'reboundsTotal': 12, 'assists': 15, 'steals': 30,
                  'blocks': 30, 'turnovers': -10}
@@ -71,8 +73,9 @@ def nba_outcomes(boxes):
             players += [(row, True) for row in club.get('inactives', [])]
             for row, inactive in players:
                 name = ' '.join(filter(None, (row.get('firstName'), row.get('familyName'))))
-                person = str(row.get('personId') or '')
-                if not name or not person:
+                try:
+                    person, _ = player_identity(row)
+                except ValueError:
                     continue
                 stats = row.get('statistics') or {}
                 minutes = played_minutes(stats.get('minutes'))
@@ -93,29 +96,64 @@ def nba_outcomes(boxes):
     return results, verified_games
 
 
+def _scoped_finals(day, boxes):
+    """Keep one dated NBA game ID per contest matchup, including during offline replay."""
+    by_matchup = defaultdict(list)
+    by_id = Counter()
+    for game, source in boxes:
+        game_id = str(game.get('gameId', ''))
+        tip = timestamp(game.get('gameTimeUTC'))
+        matchup = matchup_key(game_code(game_matchup(game)))
+        if (game.get('gameStatus') == 3 and GAME_ID.fullmatch(game_id) and matchup
+                and tip is not None and tip.tz_convert(ET).date() == day
+                and isinstance(source, str) and source.strip()):
+            by_matchup[matchup].append((game, source))
+            by_id[game_id] += 1
+    return {matchup: candidates[0] for matchup, candidates in by_matchup.items()
+            if len(candidates) == 1 and by_id[str(candidates[0][0]['gameId'])] == 1}
+
+
 def compare_results(pool, day, boxes, prior_scores):
-    outcomes, finals = nba_outcomes(boxes)
-    identities = [
-        {(matchup_key(game_code(row.game)), team_code(row.team), result_name(name))
-         for name in contest_player_keys(row.fanduel_name, row.fanduel_id)}
-        for row in pool.itertuples()
-    ]
+    scoped = _scoped_finals(day, boxes)
+    outcomes, finals = nba_outcomes(scoped.values())
+    identities = [{nba_roster_key(result_name(name), row.team, row.game)
+                   for name in contest_player_keys(row.fanduel_name, row.fanduel_id)} - {None}
+                  for row in pool.itertuples()]
     counts = Counter(key for keys in identities for key in keys)
+    matched = [{(person, outcome) for key in keys for person, outcome in outcomes.get(key, {}).items()}
+               for keys in identities]
+    # A provider ID may be reused on different slate dates. On this slate it
+    # must identify a single FanDuel row across all teams and matchups.
+    person_counts = Counter(person for candidates in matched for person in {pid for pid, _ in candidates})
     comparisons = []
-    for keys in identities:
-        matchup = next(iter(keys))[0]
+    crosswalk = []
+    for row, keys, candidates in zip(pool.itertuples(), identities, matched, strict=True):
+        matchup = matchup_key(game_code(row.game))
+        game_id = str(scoped[matchup][0]['gameId']) if matchup in finals else ''
+        status = 'Needs review' if matchup in finals else 'Final box unavailable'
+        outcome = (status, None, None, '', *([None]*len(SCORE_WEIGHTS)))
         unique = all(counts[key] == 1 for key in keys)
-        candidates = {(person, outcome) for key in keys for person, outcome in outcomes.get(key, {}).items()}
         proof = {VERIFIED_ABSENCES[(day.isoformat(), *key)] for key in keys
                  if (day.isoformat(), *key) in VERIFIED_ABSENCES}
-        if unique and len(candidates) == 1:
-            _, outcome = next(iter(candidates))
-        elif unique and not candidates and len(proof) == 1 and matchup in finals:
+        person = ''
+        if not keys:
+            identity_status = 'invalid_contest_identity'
+        elif matchup not in finals:
+            identity_status = 'final_box_unavailable'
+        elif not unique:
+            identity_status = 'ambiguous_contest_identity'
+        elif len(candidates) > 1 or any(person_counts[pid] != 1 for pid, _ in candidates):
+            identity_status = 'ambiguous_nba_identity'
+        elif candidates:
+            person, outcome = next(iter(candidates))
+            identity_status = 'verified_nba_person'
+        elif len(proof) == 1:
             outcome = ('Did not play', None, None, next(iter(proof)), *([None]*len(SCORE_WEIGHTS)))
+            identity_status = 'verified_absence'
         else:
-            status = 'Needs review' if matchup in finals else 'Final box unavailable'
-            outcome = (status, None, None, '', *([None]*len(SCORE_WEIGHTS)))
+            identity_status = 'nba_identity_unresolved'
         comparisons.append(outcome)
+        crosswalk.append((person, game_id, identity_status))
     stat_columns = ['nba_' + key for key in SCORE_WEIGHTS]
     columns = ['outcome', 'nba_actual_minutes', 'nba_fd_points', 'nba_source', *stat_columns]
     result = pool[['fanduel_id', 'fanduel_name', 'team', 'game']].copy()
@@ -126,6 +164,9 @@ def compare_results(pool, day, boxes, prior_scores):
         if name in pool:
             result[name] = pool[name]
     result[columns] = pd.DataFrame(comparisons, columns=columns, index=pool.index)
+    identity_columns = ['nba_person_id', 'nba_game_id', 'nba_identity_status']
+    result[identity_columns] = pd.DataFrame(crosswalk, columns=identity_columns, index=pool.index)
+    result['nba_identity_slate_date'] = day.isoformat()
     for name in ('nba_actual_minutes', 'nba_fd_points', *stat_columns):
         result[name] = pd.to_numeric(result[name], errors='coerce')
     result['recorded_fd_points'] = pd.to_numeric(result.fanduel_id.map(prior_scores), errors='coerce')

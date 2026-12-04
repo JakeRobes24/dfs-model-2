@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 import json
 from unittest.mock import patch
@@ -65,6 +65,37 @@ def test_results_separate_conflict_and_unknown():
     assert result.recorded_fd_points.iloc[0] == 21.1
     assert result.actual_comparison.iloc[0] == 'Differs'
     assert result.nba_fd_points.iloc[1:].isna().all()
+    assert result.nba_person_id.tolist() == ['1', '', '', '']
+    assert result.nba_game_id.tolist() == ['0022600258'] * 3 + ['']
+    assert result.nba_identity_slate_date.eq(DAY.isoformat()).all()
+    assert result.nba_identity_status.tolist() == [
+        'verified_nba_person', 'ambiguous_nba_identity', 'nba_identity_unresolved', 'final_box_unavailable']
+
+
+def test_box_crosswalk_checks_effective_date_team_game_and_unique_provider_id():
+    traded_day = DAY + timedelta(days=2)
+    original = box()
+    later = complete_box(day=traded_day, game_id='0022600259', away='NYK', home='BOS')
+    later['awayTeam']['players'][0] = dict(later['awayTeam']['players'][0], personId=1,
+                                         firstName='Ronald', familyName='Holland II')
+    prior_roster = pool().head(1)
+    next_roster = prior_roster.assign(fanduel_id='456-1', team='NYK', game='NYK@BOS')
+    later_source = 'https://www.nba.com/game/nyk-vs-bos-0022600259/box-score'
+    result, finals = compare_results(next_roster, traded_day, [(later, later_source)], {})
+    assert finals == {'BOS/NYK'}
+    assert result.loc[0, 'fanduel_id'] == '456-1' and result.loc[0, 'nba_person_id'] == '1'
+    assert result.loc[0, 'nba_game_id'] == '0022600259' and result.loc[0, 'nba_source'] == later_source
+    assert result.loc[0, 'nba_identity_slate_date'] == traded_day.isoformat()
+
+    stale, finals = compare_results(prior_roster, traded_day, [(original, 'NBA box')], {})
+    assert not finals and stale.loc[0, 'outcome'] == 'Final box unavailable'
+    wrong, _ = compare_results(next_roster.assign(team='BOS'), traded_day, [(later, later_source)], {})
+    assert wrong.loc[0, 'nba_identity_status'] == 'nba_identity_unresolved'
+
+    duplicate = pd.concat([prior_roster, prior_roster.assign(fanduel_id='123-8')], ignore_index=True)
+    conflict, _ = compare_results(duplicate, DAY, [(original, 'NBA box')], {})
+    assert conflict.nba_identity_status.eq('ambiguous_contest_identity').all()
+    assert conflict.nba_person_id.eq('').all() and conflict.nba_fd_points.isna().all()
 
 
 def test_collection_requires_final_correct_game_and_date():

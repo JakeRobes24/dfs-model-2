@@ -573,11 +573,13 @@ def render_slate(history_slot):
     minutes, minutes_history, prelock, ceiling, exclude, overlap, reviewed_points, numerical_uploads = manual
     # The live boards may provide useful reference numbers without publishing
     # whether they include availability. Keep those rows out of scoring.
-    matched_notes = match_public(pool, (row for row in notes if row.get('fallback_basis_attested') is not False))
+    matched_notes = match_public(pool, (row for row in notes if row.get('fallback_basis_attested') is not False),
+                                 slate=slate)
     if prelock is not None:
         matched_notes += prelock.to_dict('records')
     historical = historical_context(pool, history, rotations, slate)
-    matched_points = match_public(pool, (row for row in projections if row.get('fallback_basis_attested') is not False))
+    matched_points = match_public(pool, (row for row in projections if row.get('fallback_basis_attested') is not False),
+                                  slate=slate)
     reference_only = sum(row.get('fallback_basis_attested') is False for row in projections)
     if reference_only:
         st.caption(f'{reference_only} returned point estimates have an unverified forecast basis and are held for reference.')
