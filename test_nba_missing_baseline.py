@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 from urllib.error import HTTPError
 
@@ -137,18 +137,28 @@ def test_live_injury_comparison_keeps_repeat_provenance_without_reviving_omitted
     prior = pd.Timestamp('2026-11-24T20:00:00Z')
     current = pd.Timestamp('2026-11-24T20:30:00Z')
     monkeypatch.setattr('slate_research.report_links', lambda *_: [(current, 'recent'), (prior, 'earlier')])
-    monkeypatch.setattr('slate_research.fetch', lambda url: url)
+    monkeypatch.setattr('slate_research.fetch', lambda url: url.encode())
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.to_pydatetime().astimezone(tz)
+
+    monkeypatch.setattr('slate_research.datetime', Clock)
 
     def report(document, slate, stamp, url):
         teammate_row = dict(note(url, 'nba', None), fanduel_id='100-2', player='Teammate', team='BOS',
                             game='BOS@ATL', official=True, status='out', observed_at=stamp.isoformat())
         omitted = dict(teammate_row, fanduel_id=PLAYER, player='Example Player')
-        return [teammate_row, omitted] if document == 'earlier' else [teammate_row]
+        return [teammate_row, omitted] if document == b'earlier' else [teammate_row]
 
     monkeypatch.setattr('slate_research.injury_records', report)
     timeline, details = league_injuries(NOW.date(), NOW)
     assert len(timeline) == 2 and all(row['fanduel_id'] == '100-2' for row in timeline)
     assert 'compared with' in details
+    assert timeline[0]['published_at'] == prior.isoformat()
+    assert pd.Timestamp(timeline[0]['retrieved_at']) == NOW
+    assert timeline[0]['raw_sha256'] != timeline[1]['raw_sha256']
     forecasts = [points(DFF), points(PROPSIMS, 31)]
     scored, _ = score_slate(pool, history, timeline, forecasts, NOW)
     assert scored.at[0, 'fallback_projection_applied']

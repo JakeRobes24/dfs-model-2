@@ -1,12 +1,14 @@
 """Bounded public league injury evidence for the active contest review."""
-from datetime import timedelta
+from datetime import datetime, timedelta
+import json
+import re
 
 import pandas as pd
 
 from nba_distribution_review import timestamp
 from prelock import OFFICIAL_STATUS, REQUIRED, review_prelock_evidence
 from slate_import import matchup_key, team_code
-from slate_research import match_public
+from slate_research import ET, INJURY_HOST, REPORT_FILENAME, match_public
 
 
 def report_window(schedule, games, started, complete, now, slate):
@@ -49,6 +51,42 @@ def supplement_reports(notes, records):
     """Use the watch copy of a report row when the baseline also has it."""
     identities = {_report_key(row) for row in records}
     return [*records, *(row for row in notes if _report_key(row) not in identities)]
+
+
+def restore_watch_records(raw, pool, slate, now):
+    """Recover only timely report rows with their original league identity and clocks."""
+    if not raw or now.date() != slate:
+        return []
+    try:
+        rows = json.loads(raw)['records']
+    except (ValueError, KeyError, TypeError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    validated = []
+    for row in rows:
+        if (not isinstance(row, dict) or row.get('official') is not True
+                or row.get('independent_group') != 'nba' or str(row.get('status')) not in OFFICIAL_STATUS
+                or row.get('slate_date') != slate.isoformat() or row.get('starter') or row.get('role')
+                or row.get('minutes') is not None or not re.fullmatch(r'[a-f0-9]{64}', str(row.get('raw_sha256')))):
+            continue
+        url = row.get('source', '')
+        if not isinstance(url, str) or not url.startswith(INJURY_HOST):
+            continue
+        match = REPORT_FILENAME.fullmatch(url.removeprefix(INJURY_HOST))
+        if match is None:
+            continue
+        try:
+            issued = datetime.strptime(' '.join(match.groups()), '%Y-%m-%d %I_%M%p').replace(tzinfo=ET)
+        except ValueError:
+            continue
+        published = timestamp(row.get('published_at'))
+        acquired = timestamp(row.get('retrieved_at'))
+        if (published is not None and acquired is not None
+                and now - timedelta(hours=6) <= published <= acquired <= now
+                and published == timestamp(row.get('observed_at')) == issued):
+            validated.append(row)
+    return match_public(pool, validated, slate=slate)
 
 
 def changed_statuses(pool, previous, current, open_games, now):

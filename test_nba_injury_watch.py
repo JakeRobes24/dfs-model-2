@@ -8,7 +8,9 @@ import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from nba_injury_watch import report_window
+from model import SLOTS, allowed_slots
+from nba_classic_rules import legal_team_counts
+from nba_injury_watch import report_window, restore_watch_records
 from slate_research import DFF, ET, PROPSIMS
 from test_nba_csv_pipeline_integration import synthetic_exports
 
@@ -23,6 +25,23 @@ SCHEDULE = [
 ]
 
 
+def test_restored_watch_keeps_original_league_clocks_and_reconciles_identity():
+    pool = pd.DataFrame([dict(fanduel_id='99999-1000', fanduel_name='Fixture Player', team='ATL', game='ATL@BOS')])
+    published = (FIRST - timedelta(minutes=15)).isoformat()
+    row = dict(player='Fixture Player', team='ATL', game='ATL@BOS', independent_group='nba', official=True,
+               source='https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-12-03_06_45PM.pdf',
+               status='out', minutes=None, published_at=published, observed_at=published,
+               raw_sha256='a' * 64, retrieved_at=(FIRST - timedelta(minutes=14)).isoformat(),
+               slate_date=FIRST.date().isoformat())
+    damaged = [dict(row, source=row['source'].replace('06_45PM', '06_15PM')),
+               dict(row, team='BOS'), dict(row, raw_sha256='invalid'),
+               dict(row, retrieved_at=(FIRST + timedelta(minutes=1)).isoformat()),
+               dict(row, fanduel_id='99999-1001')]
+    raw = json.dumps({'records': [row, *damaged]}).encode()
+    assert restore_watch_records(raw, pool, FIRST.date(), FIRST) == [dict(row, fanduel_id='99999-1000')]
+    assert not restore_watch_records(raw, pool, FIRST.date(), FIRST + timedelta(hours=7))
+
+
 def test_injury_watch_limits_requests_to_verified_open_game_window():
     before = FIRST - timedelta(minutes=31)
     soon = FIRST - timedelta(minutes=4)
@@ -33,9 +52,10 @@ def test_injury_watch_limits_requests_to_verified_open_game_window():
     assert not report_window(SCHEDULE, GAMES, {'ATL/BOS', 'CHI/NYK'}, True, FIRST, FIRST.date())
 
 
-def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_points(monkeypatch):
-    now = [FIRST - timedelta(minutes=4, seconds=5)]
-    available_at = FIRST - timedelta(minutes=12)
+def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch):
+    initial_review = FIRST - timedelta(minutes=22)
+    now = [initial_review]
+    available_at = FIRST - timedelta(minutes=29)
     scratch_at = FIRST - timedelta(minutes=3, seconds=45)
     repeated_at = FIRST - timedelta(minutes=2, seconds=45)
     unavailable_at = FIRST - timedelta(minutes=1, seconds=30)
@@ -47,7 +67,7 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
             return now[0].astimezone(tz) if tz else now[0].replace(tzinfo=None)
 
     def note(status, issued):
-        return dict(player='Fixture Player 0', team='ATL', game='ATL@BOS', official=True,
+        return dict(player='Fixture Player 2', team='NYK', game='NYK@CHI', official=True,
                     observed_at=issued.isoformat(), source=f'https://nba.example/report/{issued.isoformat()}',
                     independent_group='nba', status=status, starter='', role='', minutes=None)
 
@@ -59,8 +79,11 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
         return ([last, note('out', repeated_at)] if cutoff >= repeated_at else [last]), 'League fixture'
 
     def ordinary_research(slate, cutoff):
-        estimates = [dict(player='Fixture Player 4', team='ATL', game='ATL@BOS',
-                          source=source, observed_at=available_at.isoformat(), points=49)
+        estimates = [dict(player='Fixture Player 6', team='NYK', game='NYK@CHI',
+                          source=source, observed_at=available_at.isoformat(),
+                          published_at=available_at.isoformat(), retrieved_at=initial_review.isoformat(),
+                          projection_basis='unconditional', fallback_basis_attested=True,
+                          forecast_statistic='median' if source == PROPSIMS else 'mean', points=48)
                      for source in (DFF, PROPSIMS)]
         return [note('available', available_at)], estimates, [('NBA injury report', 'Prior fixture')]
 
@@ -88,16 +111,26 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
         raw = app.session_state['nba_execution'][1]['nba_reviewed_scores.csv']
         return pd.read_csv(BytesIO(raw)).set_index('fanduel_id')
 
-    assert reviewed().at['99999-1000', 'prelock_status'] == 'available'
-    assert reviewed().at['99999-1004', 'adjusted_fd_points'] == pytest.approx(47.2)
+    assert reviewed().at['99999-1002', 'prelock_status'] == 'available'
+    assert reviewed().at['99999-1006', 'projection_source_count'] == 2
+    assert reviewed().at['99999-1006', 'adjusted_fd_points'] == pytest.approx(45.6)
+    app.button(key='slate_optimize').click().run()
+    assert not app.exception and not app.error
+    initial = app.session_state['slate_results'][1][0]
+    initial_teammate = initial.loc[initial.fanduel_id.eq('99999-1006'), 'adjusted_fd_points']
+    assert not initial_teammate.empty and initial_teammate.tolist() == pytest.approx([45.6] * len(initial_teammate))
+    entered_number = initial.loc[initial.fanduel_id.eq('99999-1002'), 'lineup'].iloc[0]
+    entered = initial.loc[initial.lineup.eq(entered_number), ['slot', 'fanduel_id']]
     now[0] = FIRST - timedelta(minutes=3, seconds=30)
     app.run()
     assert not app.exception and not app.error, [str(err) for err in (*app.exception, *app.error)]
-    assert requests == [FIRST - timedelta(minutes=4, seconds=5), now[0]]
-    assert reviewed().at['99999-1000', 'prelock_status'] == 'out'
-    assert reviewed().at['99999-1000', 'adjusted_fd_points'] == 0.0
-    assert reviewed().at['99999-1004', 'adjusted_fd_points'] == pytest.approx(46.0)
-    assert any('Fixture Player 0 (out)' in warning.value for warning in app.warning)
+    assert requests == [initial_review, now[0]]
+    assert reviewed().at['99999-1002', 'prelock_status'] == 'out'
+    assert reviewed().at['99999-1002', 'adjusted_fd_points'] == 0.0
+    assert reviewed().at['99999-1006', 'projection_source_count'] == 0
+    assert reviewed().at['99999-1006', 'adjusted_fd_points'] == pytest.approx(44.0)
+    assert 'slate_results' not in app.session_state
+    assert any('Fixture Player 2 (out)' in warning.value for warning in app.warning)
     artifact = 'nba_injury_watch_receipt.json'
     receipt = json.loads(app.session_state['nba_execution'][1][artifact])
     change = receipt['latest_change']
@@ -113,16 +146,39 @@ def test_ordinary_site_watch_admits_after_floor_scratch_retracts_stale_teammate_
     app.run()
     assert not app.exception and len(requests) == 4
     assert 'Unavailable' in json.loads(app.session_state['nba_execution'][1][artifact])['status']
-    assert reviewed().at['99999-1000', 'prelock_status'] == 'out'
-    assert reviewed().at['99999-1004', 'adjusted_fd_points'] == pytest.approx(46.0)
+    assert reviewed().at['99999-1002', 'prelock_status'] == 'out'
+    assert reviewed().at['99999-1006', 'adjusted_fd_points'] == pytest.approx(44.0)
     now[0] = FIRST - timedelta(seconds=30)
     app.run()
     retry = json.loads(app.session_state['nba_execution'][1][artifact])
     assert not app.exception and len(requests) == 5
     assert retry['status'] == 'League fixture' and retry['latest_change'] == change
 
+    # A saved entry can still contain the scratched player. Solve against the
+    # updated pool with the first game's exact positions already locked.
+    now[0] = FIRST + timedelta(minutes=40)
+    app.run()
+    app.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
+    app.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
+                                                   'text/csv').run()
+    app.button(key='slate_late_swap_run').click().run()
+    assert not app.exception and not app.error, [str(err) for err in (*app.exception, *app.error)]
+    assert app.button(key='slate_optimize').disabled
+    files = app.session_state['nba_execution'][1]
+    swap = pd.read_csv(BytesIO(files['nba_entered_swap.csv']))
+    final_pool = reviewed()
+    locked = set(entered.fanduel_id) & set(final_pool.loc[final_pool.game.eq('ATL@BOS')].index)
+    assert locked and set(swap.loc[swap.locked, 'fanduel_id']) == locked
+    assert swap.loc[swap.locked, 'fanduel_id'].equals(swap.loc[swap.locked, 'entered_fanduel_id'])
+    assert '99999-1002' not in set(swap.fanduel_id)
+    assert swap.fanduel_id.nunique() == len(SLOTS) and swap.slot.tolist() == SLOTS
+    assert swap.salary.sum() <= 60000 and legal_team_counts(swap.team)
+    for row in swap.itertuples():
+        assert row.slot in allowed_slots(final_pool.at[row.fanduel_id, 'roster_eligibility'])
+    assert json.loads(files['nba_swap_actions.json'])
+
     now[0] = FIRST + timedelta(hours=1, minutes=1)
     app.run()
-    assert not app.exception and len(requests) == 5
+    assert not app.exception and len(requests) == 6
     assert any('watch ended' in item.value for item in app.caption)
     public_injury_watch.clear()

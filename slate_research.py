@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from hashlib import sha256
 from io import BytesIO
 from statistics import median
 import json
@@ -137,8 +138,16 @@ def league_injuries(slate, as_of):
     reports = report_links(_retry_transient(fetch, INJURY_INDEX), slate, as_of)
     if not reports:
         raise ValueError('No dated NBA injury report found')
+    def read_report(stamp, url, load):
+        document = load(url)
+        received = datetime.now(ET).isoformat()
+        digest = sha256(document).hexdigest()
+        return [dict(row, published_at=stamp.isoformat(), retrieved_at=received,
+                     raw_sha256=digest, slate_date=slate.isoformat())
+                for row in injury_records(document, slate, stamp, url)]
+
     stamp, url = reports[0]
-    rows = injury_records(_retry_transient(fetch, url), slate, stamp, url)
+    rows = read_report(stamp, url, lambda address: _retry_transient(fetch, address))
     detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
     # A repeated listing is not new team news. Compare one earlier report for
     # the same identities, without reviving a player absent from the latest PDF.
@@ -150,7 +159,7 @@ def league_injuries(slate, as_of):
         if prior_stamp < as_of - timedelta(hours=6):
             break
         try:
-            earlier = injury_records(fetch(prior_url), slate, prior_stamp, prior_url)
+            earlier = read_report(prior_stamp, prior_url, fetch)
         except (OSError, ValueError, KeyError, TypeError):
             continue
         prior = [row for row in earlier if identity(row) in current]

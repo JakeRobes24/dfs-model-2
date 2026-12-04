@@ -12,6 +12,7 @@ from nfl_weather_ui import render_nfl_weather
 from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
+from public_player_news_ui import news_artifact, render_public_player_news
 from research_source_registry import predictive_coverage, research_checklist
 from slate_execution_ui import render_operator_entry_status, restore_controls, save_stage, show_checkpoint, start
 from slate_upload_session import SlateUpload, select_upload_pair
@@ -97,6 +98,8 @@ if contest and daily and contest_id:
         save_stage('NFL','reconciliation','passed',
                    {'nfl_reconciliation.json':json.dumps(report,allow_nan=False).encode()},
                    f"All {report['contest_players']} original contest rows accounted for.")
+        render_public_player_news('NFL', day, datetime.now(ZoneInfo('America/New_York')),
+                                  report['contest_sha256'], (row['player'] for row in report['players']))
         if 'nfl_reviewed_roster.json' not in st.session_state['nfl_execution'][1]:
             save_stage('NFL','eligibility','partial',
                        {'nfl_contest_eligibility.json':pd.DataFrame(report['players']).to_json(orient='records').encode()},
@@ -432,7 +435,8 @@ if contest and daily and contest_id:
                                'Full-roster and leading-player exclusion solves recorded.')
                     save_stage('NFL','final_availability','partial',
                                {'nfl_roster_review_requirement.json':json.dumps(dict(strict=strict, coverage=roster_ready)).encode()},
-                               'Availability scope recorded. Final operator cutoff and entry confirmation are pending.')
+                               'Availability scope recorded. Final operator cutoff and entry confirmation are pending.',
+                               retain=(news_artifact('NFL'),))
                     st.caption(result["warning"])
                     if result["status"] == "blocked_by_incomplete_review":
                         st.info("Resolve the listed availability, identity or projection gaps to compare the complete pool.")

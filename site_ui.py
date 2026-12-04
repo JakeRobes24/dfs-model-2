@@ -22,6 +22,7 @@ from nba_entry_delivery import ENTRY_STATUS_ARTIFACT, fanduel_upload_csv, ordere
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
+from public_player_news_ui import news_artifact, render_public_player_news
 from nba_prelock_availability_receipt import STARTER_ARCHIVE, audit_starters, preserve_pretip_starters
 from nba_distribution_review import timestamp as aware_timestamp
 from slate_import import matchup_key, reconcile_exports, team_code
@@ -86,11 +87,11 @@ def public_injury_watch(slate, minute, _checked_at):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         rows, status = [], public_source_failure(exc)
     received = datetime.now(ET).isoformat()
-    return [dict(row, retrieved_at=received) for row in rows], status, _checked_at.isoformat(), received
+    return [dict(row, retrieved_at=row.get('retrieved_at') or received) for row in rows], status, _checked_at.isoformat(), received
 
 
 @st.fragment(run_every=60)
-def render_injury_watch(slate, scope, pool, notes, games):
+def render_injury_watch(slate, scope, pool, notes, games, recovered_reports):
     from nba_injury_watch import changed_statuses, merge_reports, report_window, supplement_reports
 
     checked = datetime.now(ET)
@@ -112,7 +113,7 @@ def render_injury_watch(slate, scope, pool, notes, games):
         return
     watched = st.session_state.get('nba_injury_watch_state')
     if watched is None or watched['scope'] != scope:
-        watched = {'scope': scope, 'records': [], 'latest_change': None}
+        watched = {'scope': scope, 'records': recovered_reports, 'latest_change': None}
     raw, status, requested, received = public_injury_watch(slate, checked.replace(second=0, microsecond=0), checked)
     # A cached return can contain a report retrieved after this poll began.
     current = datetime.now(ET)
@@ -550,21 +551,27 @@ def render_slate(history_slot):
             lambda: public_rotations(slate, games), reference_loader)
     notes, projections, source_status = live
     rotations, rotation_status = recent
+    render_public_player_news('NBA', slate, now, sha256(contest_bytes).hexdigest(), pool.fanduel_name)
     watch_scope = (*research_scope, generation)
+    injury_artifact = 'nba_injury_watch_receipt.json'
+    from nba_injury_watch import restore_watch_records, supplement_reports
+
+    recovered_reports = restore_watch_records(st.session_state['nba_execution'][1].get(injury_artifact), pool, slate, now)
     if slate == now.date():
         watch = st.checkbox('Watch official injury changes', key=f'nba_watch_injuries_{contest_id}_{slate}',
                             help='Checks roughly once a minute while this page is open, from 30 minutes before the first tip until the last game starts.')
         if watch:
-            render_injury_watch(slate, watch_scope, pool, notes, games)
+            render_injury_watch(slate, watch_scope, pool, notes, games, recovered_reports)
     injury_watch = st.session_state.get('nba_injury_watch_state')
     injury_watch_receipt = None
     if injury_watch is not None and injury_watch['scope'] == watch_scope:
-        from nba_injury_watch import supplement_reports
-
         notes = supplement_reports(notes, injury_watch['records'])
         injury_watch_receipt = {key: injury_watch[key] for key in
-                                ('requested_at', 'retrieved_at', 'status', 'latest_change')}
+                                ('requested_at', 'retrieved_at', 'status', 'latest_change', 'records')}
         source_status = [*source_status, ('NBA official injury watch', injury_watch['status'])]
+    elif recovered_reports:
+        notes = supplement_reports(notes, recovered_reports)
+        source_status = [*source_status, ('NBA official injury watch', 'Timely saved records recovered')]
     if need_reference:
         st.session_state['slate_reference_snapshot'] = (reference_key, refs, datetime.now(ET))
     with st.expander('Research retrieval timing'):
@@ -1186,9 +1193,10 @@ def render_slate(history_slot):
     save_stage('NBA','final_availability','partial',
                {'nba_availability.csv':scored[['fanduel_id','team','game','prelock_status','prelock_starter']].to_csv(index=False).encode(),
                 'nba_starter_coverage.json':json.dumps(starter_receipt, sort_keys=True).encode(),
-                **({'nba_injury_watch_receipt.json': json.dumps(injury_watch_receipt, sort_keys=True).encode()}
+                **({injury_artifact: json.dumps(injury_watch_receipt, sort_keys=True).encode()}
                    if injury_watch_receipt is not None else {})},
-               f'{confirmed}/{len(teams)} teams with a current, fully matched provider-confirmed five. Final availability and entry still require verification.')
+               f'{confirmed}/{len(teams)} teams with a current, fully matched provider-confirmed five. Final availability and entry still require verification.',
+               retain=(news_artifact('NBA'), injury_artifact))
     ledger, artifacts = st.session_state['nba_execution']
     previous_archive = artifacts.get(STARTER_ARCHIVE)
     saved_starters = preserve_pretip_starters(starter_receipt, previous_archive)
