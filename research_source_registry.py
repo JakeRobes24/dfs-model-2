@@ -7,11 +7,11 @@ import pandas as pd
 
 # name, NBA integration, NFL integration, research purpose
 SOURCES = (
-    ('Official NBA reports / NBA Stats','Automatic','Not applicable','Availability, official box scores and rotations. Historical Stats player tracking and NBA Inside the Game/AWS/Hawk-Eye share related league provenance. Exact-date passing and hustle capture audited separately.'),
-    ('Official NFL reports / statistics','Not applicable','Manual required','Availability, active/inactive, workload and verified results'),
-    ('RotoWire','Automatic','Manual research','Minutes, lineups, roles and news. Public NFL recaps provide dated historical snaps and route counts. Verify against final schedules and box counts'),
-    ('Bleacher Report','Manual alerts','Manual alerts','Opt-in team and league push alerts. Public recaps do not record when a push was delivered. Verify the original report and official status before changing projections.'),
-    ('Sleeper','Manual alerts','Manual alerts','Opt-in mobile notifications. The public player map is documented for at most daily lookups and is not a dated stream of injury alerts.'),
+    ('Official NBA reports / NBA Stats','Automatic','Not applicable','Dated availability, official boxes and rotations. The pre-tip watch checks exact games for explicit starter fives. Historical Stats tracking and NBA Inside the Game/AWS/Hawk-Eye share league provenance. Exact-date passing and hustle are audited separately.'),
+    ('Official NFL reports / statistics','Not applicable','Manual required','Exact game-day inactive articles can be reviewed with publication and retrieval times. Confirm actives separately. Official workload and results support historical review.'),
+    ('RotoWire','Automatic','Manual research','Minutes, lineups and roles. Optional recent player-news RSS in both sports has partial coverage. Public NFL recaps provide dated historical snaps and route counts. Verify against final schedules and box counts.'),
+    ('Bleacher Report','Manual alerts','Manual alerts','Opt-in team and league push alerts. The public article RSS is an editorial reference and carries no push-delivery time. Verify the original report and official status.'),
+    ('Sleeper','Manual alerts','Manual alerts','Opt-in mobile notifications. Public trending counts are cached and carry no injury event timestamp. The player map is documented for at most daily lookups.'),
     ('NBA House','Automatic minutes adapter under access review','Not applicable','Public player pages show dated tracking, including potential assists, rebound chances, touches and deflections. Current terms prohibit bulk copying and automated scraping. Tracking is a manual reference pending permission or an authorized feed; reconcile individual observations to exact boxes.'),
     ('RotoGrinders','Automatic','Manual required','Platform-specific projections and opportunity; public sample only, full board subscription required'),
     ('Courtside','Manual research','Not applicable','Morning historical minutes/stat reference only; no injury, rest, starter or late trade updates; do not count as live consensus without verification'),
