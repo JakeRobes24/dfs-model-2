@@ -1,6 +1,16 @@
-"""Conservative, read-only cross-slate FanDuel identity audit. No automatic merges."""
+"""Conservative player identity checks for snapshots and exact NBA contest joins."""
 import re
 import pandas as pd
+
+from slate_import import game_code, matchup_key, team_code
+
+
+def nba_roster_key(name_key, team, game):
+    """Canonical name key, club and matchup from one dated roster."""
+    club = team_code(team)
+    matchup = matchup_key(game_code(game))
+    return (matchup, club, name_key) if name_key and club and club in matchup.split('/') else None
+
 
 def audit(left, right):
     for df in (left,right):

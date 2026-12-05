@@ -79,18 +79,67 @@ def allowed_slots(eligibility):
     return slots
 
 
+def optimizer_pool_report(pool, *, exclude_uncertain=False):
+    """Account for every original row using the same rules as the lineup solver."""
+    score = pd.to_numeric(pool.adjusted_fd_points, errors='coerce')
+    reason = pd.Series('selectable', index=pool.index)
+    eligible = pool.eligible.eq(True).fillna(False)
+    reason.loc[~eligible] = 'ineligible'
+    reason.loc[eligible & ~np.isfinite(score)] = 'missing_or_invalid_projection'
+    reason.loc[eligible & score.le(0)] = 'nonpositive_projection'
+    if 'daily_salary_state' in pool:
+        salary_hold = pool.daily_salary_state.eq('malformed') | (
+            pool.daily_salary_state.eq('provided') & pool.daily_salary.ne(pool.salary))
+        reason.loc[eligible & salary_hold] = 'daily_salary_review'
+    if 'questionable_hold' in pool:
+        reason.loc[eligible & pool.questionable_hold.eq(True)] = 'questionable_scenario_hold'
+    if 'prelock_status' in pool:
+        reason.loc[pool.prelock_status.eq('doubtful')] = 'official_doubtful_hold'
+    usable = reason.eq('selectable')
+    if exclude_uncertain:
+        reason.loc[usable & pool.confidence.isin(['low','missing'])] = 'low_confidence_policy'
+    usable = reason.eq('selectable')
+    valid_slots = pool.roster_eligibility.map(lambda slots: bool(allowed_slots(slots) & set(SLOTS)))
+    reason.loc[usable & ~valid_slots] = 'no_allowed_roster_slot'
+    return pool[[k for k in ('fanduel_id','fanduel_name','team','game','salary','roster_eligibility',
+                              'eligible','injury_flag','prelock_status','import_issue','confidence',
+                              'adjusted_fd_points','fallback_projection_applied','fallback_fd_points',
+                              'fallback_method') if k in pool]].assign(solver_decision=reason)
+
+
 def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pairs=(), *,
              exclude_rosters=(), objective_column="adjusted_fd_points", fixed_slots=None, closed_players=(),
-             time_budget_seconds=None):
-    """Optimize full defensibly projected pool; preserve low-confidence labels, don't silently exclude."""
+             time_budget_seconds=None, required_players=(), excluded_players=(),
+             minimum_premium_count=0, premium_salary=9000):
+    """Optimize the defensibly projected pool; optional pre-tip challenger constraints never change scores."""
+    if (isinstance(required_players, str) or isinstance(excluded_players, str)):
+        raise ValueError('Challenger player constraints require collections of exact FanDuel IDs.')
+    required, forbidden = set(required_players), set(excluded_players)
+    if (isinstance(minimum_premium_count, (bool, np.bool_))
+            or not isinstance(minimum_premium_count, (int, np.integer))
+            or not 0 <= minimum_premium_count <= len(SLOTS)
+            or isinstance(premium_salary, (bool, np.bool_))
+            or not isinstance(premium_salary, (int, np.integer))
+            or not 0 < premium_salary <= 60000):
+        raise ValueError('Invalid challenger premium salary or count.')
+    if required & forbidden or not (required | forbidden) <= set(pool.fanduel_id):
+        raise ValueError('Challenger IDs must exist in the contest and cannot be both required and excluded.')
+    if len(required) > len(SLOTS):
+        raise ValueError('Too many required challenger players.')
+    if (required or forbidden or minimum_premium_count) and (fixed_slots or closed_players):
+        raise ValueError('Challenger constraints are pre-tip only; use the existing late-swap path.')
     if time_budget_seconds is not None and (isinstance(time_budget_seconds, bool)
             or not np.isfinite(time_budget_seconds) or time_budget_seconds <= 0):
         raise ValueError('Optimization time budget must be finite and positive')
     deadline = None if time_budget_seconds is None else monotonic() + float(time_budget_seconds)
     teams = canonical_teams(pool)
     team_lookup = dict(zip(pool.fanduel_id, teams, strict=True)) if teams is not None else None
-    a=pool[pool.eligible & pool.adjusted_fd_points.notna() & (pool.adjusted_fd_points>0)].copy()
-    if exclude_uncertain:a=a[~a.confidence.isin(['low','missing'])]
+    eligibility_report = optimizer_pool_report(pool, exclude_uncertain=exclude_uncertain)
+    a = pool.loc[eligibility_report.solver_decision.eq('selectable')].copy()
+    if not required <= set(a.fanduel_id):
+        raise ValueError('Required challenger players must pass ordinary solver eligibility.')
+    if forbidden:
+        a = a.loc[~a.fanduel_id.isin(forbidden)]
     fixed_slots = fixed_slots or {}
     pinned = pool.loc[pool.fanduel_id.isin(fixed_slots.values())]
     if len(pinned) != len(fixed_slots) or not pinned.fanduel_id.is_unique:
@@ -106,7 +155,9 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     # player in an open game must still pass the ordinary eligibility checks.
     truly_closed = pinned.fanduel_id.isin(set(closed_players))
     invalid_open = pinned.loc[~truly_closed]
-    if (not invalid_open.eligible.all() or invalid_open.adjusted_fd_points.isna().any()
+    held_ids = set(eligibility_report.loc[eligibility_report.solver_decision.isin(
+        ['official_doubtful_hold', 'daily_salary_review', 'questionable_scenario_hold']), 'fanduel_id'])
+    if (invalid_open.fanduel_id.isin(held_ids).any() or not invalid_open.eligible.all() or invalid_open.adjusted_fd_points.isna().any()
             or not np.isfinite(invalid_open.adjusted_fd_points).all()
             or (invalid_open.adjusted_fd_points <= 0).any()):
         raise ValueError('Open-game pinned players require eligible, finite positive projections.')
@@ -162,8 +213,24 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         A = vstack([A.tocsr(), lil_matrix(team_rows).tocsr()]).tolil()
         low = np.r_[low, np.zeros(len(team_rows))]
         high = np.r_[high, np.full(len(team_rows), MAX_PER_TEAM)]
+    challenger_rows = []
+    challenger_low = []
+    challenger_high = []
+    for pid in sorted(required):
+        challenger_rows.append((player_ids[player_index] == pid).astype(int))
+        challenger_low.append(1)
+        challenger_high.append(1)
+    if minimum_premium_count:
+        challenger_rows.append((salaries[player_index] >= premium_salary).astype(int))
+        challenger_low.append(minimum_premium_count)
+        challenger_high.append(len(SLOTS))
+    if challenger_rows:
+        A = vstack([A.tocsr(), lil_matrix(np.array(challenger_rows)).tocsr()]).tolil()
+        low = np.r_[low, challenger_low]
+        high = np.r_[high, challenger_high]
     excluded = [set(roster) for roster in exclude_rosters]
     sets=[];out=[]
+    audit_fallback = 'fallback_projection_applied' in a and a.fallback_projection_applied.eq(True).any()
     for t in range(number):
         if deadline is not None and monotonic() >= deadline:
             break
@@ -191,15 +258,38 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         assert len(selected)==9 and len({r.fanduel_id for _,r in selected})==9
         assert Counter(slot for slot, _ in selected) == Counter(SLOTS)
         assert sum(int(r.salary) for _,r in selected)<=60000
+        if (not required <= {r.fanduel_id for _, r in selected}
+                or forbidden & {r.fanduel_id for _, r in selected}
+                or sum(r.salary >= premium_salary for _, r in selected) < minimum_premium_count):
+            raise ValueError('Solver returned a roster violating challenger constraints.')
         if team_lookup is not None and not legal_team_counts(team_lookup[r.fanduel_id] for _,r in selected):
             raise ValueError('Solver returned invalid team composition')
-        for slot,r in selected:out.append({'lineup':t+1,'slot':slot,'player':r.fanduel_name,'salary':int(r.salary),'adjusted_minutes':round(float(r.adjusted_minutes),2),'adjusted_fd_points':round(float(r.adjusted_fd_points),2),'confidence':r.confidence,'method':r.minutes_method,'injury_flag':r.injury_flag,'fanduel_id':r.fanduel_id,'solver_optimal':sol.status==0,'team_rules_verified':team_lookup is not None})
+        for slot, row in selected:
+            minutes = round(float(row.adjusted_minutes), 2) if pd.notna(row.adjusted_minutes) else float('nan')
+            selected_row = {'lineup': t + 1, 'slot': slot, 'player': row.fanduel_name,
+                            'salary': int(row.salary), 'adjusted_minutes': minutes,
+                            'adjusted_fd_points': round(float(row.adjusted_fd_points), 2),
+                            'confidence': row.confidence, 'method': row.minutes_method, 'injury_flag': row.injury_flag,
+                            'fanduel_id': row.fanduel_id, 'solver_optimal': sol.status == 0,
+                            'team_rules_verified': team_lookup is not None}
+            if audit_fallback:
+                selected_row['fallback_projection_applied'] = row.fallback_projection_applied
+                selected_row['fallback_method'] = row.get('fallback_method', '')
+            out.append(selected_row)
     return pd.DataFrame(out)
 
 
-def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None):
-    """Rebuild one entered lineup with started players fixed in their original slots."""
-    if not {'slot', 'fanduel_id'} <= set(lineup) or Counter(lineup.slot) != Counter(SLOTS):
+def reconcile_entered_lineup(pool, lineup):
+    """Reconcile an entered roster or exported swap against the authoritative pool."""
+    from nba_swap_execution import LABELS
+
+    if not {'slot', 'fanduel_id'} <= set(lineup):
+        raise ValueError('Provide one lineup with all nine FanDuel slots in entry order.')
+    if Counter(lineup.slot) == Counter(LABELS):
+        order = LABELS
+    elif Counter(lineup.slot) == Counter(SLOTS):
+        order = SLOTS
+    else:
         raise ValueError('Provide one lineup with all nine FanDuel slots in entry order.')
     if not lineup.fanduel_id.is_unique or not lineup.fanduel_id.isin(pool.fanduel_id).all():
         raise ValueError('The lineup must have nine unique players from this contest.')
@@ -207,12 +297,21 @@ def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False,
         pool[['fanduel_id', 'fanduel_name', 'salary', 'roster_eligibility', 'adjusted_fd_points']],
         on='fanduel_id', validate='one_to_one',
     )
-    if (entries.salary.sum() > 60000
+    # Stable ordering preserves two unnumbered UTIL rows from original uploads.
+    entries = entries.sort_values('slot', key=lambda slots: slots.map(list(order).index),
+                                  kind='stable', ignore_index=True).assign(slot=SLOTS)
+    salaries = pd.to_numeric(entries.salary, errors='coerce')
+    if (not np.isfinite(salaries).all() or salaries.le(0).any() or salaries.mod(1).ne(0).any()
+            or salaries.sum() > 60000
             or any(row.slot not in allowed_slots(row.roster_eligibility) for row in entries.itertuples())):
         raise ValueError('The entered lineup exceeds the salary cap or has an invalid slot.')
     validate_team_roster(pool, lineup.fanduel_id)
-    # Stable ordering keeps the first and second UTIL rows distinct.
-    entries = entries.sort_values('slot', key=lambda slots: slots.map(SLOTS.index), kind='stable').reset_index(drop=True)
+    return entries.assign(salary=salaries.astype(int))
+
+
+def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None):
+    """Rebuild one entered lineup with started players fixed in their original slots."""
+    entries = reconcile_entered_lineup(pool, lineup)
     closed_players = set(closed_players)
     if not closed_players:
         raise ValueError('Late swap requires at least one closed contest game.')

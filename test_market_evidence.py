@@ -59,3 +59,25 @@ def test_props_require_verified_player_scope_and_two_way_same_line():
     assert player_market_evidence([suffix_event], now.date(), now, suffix_pool.assign(fanduel_id='123-77')).empty
     quotes[1]['point'] = 20.5
     assert player_market_evidence([event], now.date(), now, pool).empty
+
+
+@pytest.mark.parametrize('stamp',['2026-11-21T22:55:00','2026-11-21','2026-11-21T23:01:00Z'])
+def test_market_rejects_unknown_or_future_quote_time(stamp):
+    from market_evidence import fresh_stamp
+    now = datetime(2026,11,21,18,tzinfo=ZoneInfo('America/New_York'))
+    assert fresh_stamp({}, {'last_update':stamp}, now) is None
+
+def test_conflicting_same_book_and_duplicate_market_not_counted():
+    now = datetime(2026,11,21,18,tzinfo=ZoneInfo('America/New_York'))
+    total = dict(key='totals',outcomes=[dict(name='Over',point=220.5,price=1.8),dict(name='Under',point=220.5,price=2.1)])
+    spread = dict(key='spreads',outcomes=[dict(name='Boston Celtics',point=-4.5),dict(name='Sacramento Kings',point=4.5)])
+    book = dict(key='book',last_update='2026-11-21T22:55:00Z',markets=[total,spread])
+    event = dict(away_team='Boston Celtics',home_team='Sacramento Kings',commence_time='2026-11-22T03:00:00Z',bookmakers=[book])
+    assert len(game_market_evidence([event],now.date(),now,{'BOS@SAC'})) == 1
+    other = dict(total,outcomes=[dict(name='Over',point=222.5,price=1.8),dict(name='Under',point=222.5,price=2.1)])
+    duplicate = dict(book,markets=[total,other,spread])
+    assert game_market_evidence([dict(event,bookmakers=[duplicate])],now.date(),now,{'BOS@SAC'}).empty
+    conflict = dict(book,markets=[other,spread])
+    for books in ([book,conflict],[conflict,book]):
+        assert game_market_evidence([dict(event,bookmakers=books)],now.date(),now,{'BOS@SAC'}).empty
+    assert game_market_evidence([dict(event,commence_time='2026-11-22T03:00:00')],now.date(),now,{'BOS@SAC'}).empty

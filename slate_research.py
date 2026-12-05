@@ -2,7 +2,9 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from hashlib import sha256
 from io import BytesIO
+from statistics import median
 import json
 import re
 from urllib.error import HTTPError, URLError
@@ -14,9 +16,13 @@ from bs4 import BeautifulSoup
 import pandas as pd
 import pdfplumber
 
+from cross_slate_identity import nba_roster_key
 from model import consensus, norm
-from prelock import REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
+from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
+from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
+from nba_official_box import confirmed_dnp, played_minutes, validate_final_box
+from nba_missing_baseline import apply_missing_baseline, dated_unconditional, official_rate_samples, usable_daily
 
 
 ET = ZoneInfo('America/New_York')
@@ -42,14 +48,24 @@ def fetch(url):
     return data
 
 
+def _numerical_capture(raw, url, slate):
+    """Record the actual response read for shadow comparison, including cache reuse."""
+    return dict(url=url, sha256=sha256(raw).hexdigest(), slate_date=slate.isoformat(),
+                retrieved_at=datetime.now(ET).isoformat())
+
+
 def fetch_paired_provider(url):
     """One bounded retry for transient transport/server failures only.
 
     Never retry access denial, rate limits, malformed data or stale forecasts.
     The provider's original timestamp must still pass its normal validation.
     """
+    return _retry_transient(fetch, url)
+
+
+def _retry_transient(load, url):
     try:
-        return fetch(url)
+        return load(url)
     except HTTPError as exc:
         if exc.code not in {500, 502, 503, 504}:
             raise
@@ -58,7 +74,7 @@ def fetch_paired_provider(url):
             raise
     except (TimeoutError, ConnectionError):
         pass
-    return fetch(url)
+    return load(url)
 
 
 def report_links(html, slate, as_of):
@@ -125,35 +141,79 @@ def injury_records(document, slate, as_of, source):
 
 
 def league_injuries(slate, as_of):
-    reports = report_links(fetch(INJURY_INDEX), slate, as_of)
+    reports = report_links(_retry_transient(fetch, INJURY_INDEX), slate, as_of)
     if not reports:
         raise ValueError('No dated NBA injury report found')
+    def read_report(stamp, url, load):
+        document = load(url)
+        received = datetime.now(ET).isoformat()
+        digest = sha256(document).hexdigest()
+        return [dict(row, published_at=stamp.isoformat(), retrieved_at=received,
+                     raw_sha256=digest, slate_date=slate.isoformat())
+                for row in injury_records(document, slate, stamp, url)]
+
     stamp, url = reports[0]
-    rows = injury_records(fetch(url), slate, stamp, url)
-    return rows, f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
+    rows = read_report(stamp, url, lambda address: _retry_transient(fetch, address))
+    detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
+    # A repeated listing is not new team news. Compare one earlier report for
+    # the same identities, without reviving a player absent from the latest PDF.
+    def identity(row):
+        return (player_key(row['player']), row['team'], matchup_key(row['game']))
+
+    current = {identity(row) for row in rows}
+    for prior_stamp, prior_url in reports[1:3]:
+        if prior_stamp < as_of - timedelta(hours=6):
+            break
+        try:
+            earlier = read_report(prior_stamp, prior_url, fetch)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        prior = [row for row in earlier if identity(row) in current]
+        if prior:
+            return prior + rows, detail + f' · compared with {prior_stamp:%I:%M %p ET}'
+    return rows, detail
 
 
-def nba_page(url):
-    data = BeautifulSoup(fetch(url), 'html.parser').select_one('#__NEXT_DATA__')
+def decode_nba_page(raw):
+    data = BeautifulSoup(raw, 'html.parser').select_one('#__NEXT_DATA__')
     if data is None or not data.string:
         raise ValueError('NBA page has no structured data')
     return json.loads(data.string)['props']['pageProps']
 
 
-def games_for_date(day):
-    data = nba_page(f'{NBA_WEB}/games?date={day}')
+def nba_page(url):
+    return decode_nba_page(fetch(url))
+
+
+def games_for_date(day, *, load_page=None):
+    data = (load_page or nba_page)(f'{NBA_WEB}/games?date={day}')
     if data['selectedDate'] != day.isoformat():
         raise ValueError('NBA schedule returned a different date')
     return [card['cardData'] for module in data['gameCardFeed']['modules']
             for card in module.get('cards', []) if card.get('cardData', {}).get('gameId')]
 
 
-def played_minutes(value):
-    match = re.fullmatch(r'(\d{1,2}):(\d{2})', str(value))
-    if not match or int(match[2]) >= 60:
-        return None
-    minutes = int(match[1]) + int(match[2]) / 60
-    return minutes if 0 < minutes <= 60 else None
+def final_schedule_entries(entries):
+    """Keep dated, final schedule entries with a unique game and matchup."""
+    candidates = []
+    for entry in entries:
+        game_id = str(entry.get('gameId', ''))
+        away, home = [team_code((entry.get(side) or {}).get('teamTricode', ''))
+                      for side in ('awayTeam', 'homeTeam')]
+        if away and home and away != home and GAME_ID.fullmatch(game_id):
+            candidates.append((game_id, away, home, entry))
+    ids = Counter(row[0] for row in candidates)
+    matchups = Counter(matchup_key(f'{away}@{home}') for _, away, home, _ in candidates)
+    return [(game_id, away, home, entry) for game_id, away, home, entry in candidates
+            if entry.get('gameStatus') == 3 and ids[game_id] == matchups[matchup_key(f'{away}@{home}')] == 1]
+
+
+def load_final_box(day, game_id, away, home, *, schedule=None, load_page=None):
+    """Acquire one exact league web box and admit only a complete official final."""
+    url = f'{NBA_WEB}/game/{away.lower()}-vs-{home.lower()}-{game_id}/box-score'
+    game = _retry_transient(load_page or nba_page, url)['game']
+    validate_final_box(game, day, game_id, away, home, schedule=schedule)
+    return game, url
 
 
 def rotation_box_details(players, inactives):
@@ -167,7 +227,7 @@ def rotation_box_details(players, inactives):
                 continue
             key = player_key(name)
             identities.setdefault(key, set()).add(str(player['personId']))
-            if inactive or re.match(r'^DNP\b', str(player.get('comment', '')), re.I):
+            if confirmed_dnp(player, inactive=inactive):
                 absent.add(key)
             if not inactive and played_minutes((player.get('statistics') or {}).get('minutes')):
                 played.add(key)
@@ -182,6 +242,7 @@ def read_box(game, url):
     game_day = pd.to_datetime(game.get('gameTimeUTC'), utc=True, errors='coerce')
     if pd.isna(game_day) or game.get('gameStatus') != 3:
         return rows
+    observed_final = datetime.now(ET).isoformat()
     from nba_matchup_context import team_box_context
     context = team_box_context(game)
     for club in (away, home):
@@ -195,6 +256,9 @@ def read_box(game, url):
             if name and minutes:
                 rows.append(dict(player=name, team=team, game=game_code, minutes=minutes,
                                  game_date=game_day.tz_convert(ET).date(),
+                                 game_id=str(game.get('gameId') or ''), position=player.get('position'),
+                                 effective_at=observed_final, effective_basis='verified_final_observation',
+                                 retrieved_at=observed_final, published_at=None,
                                  started=str(player['starter']) == '1' if 'starter' in player else None,
                                  nba_id=str(player.get('personId') or ''), source=url,
                                  teammates_played=tuple(sorted(played)), teammates_absent=tuple(sorted(absent)),
@@ -204,14 +268,20 @@ def read_box(game, url):
     return rows
 
 
-def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None):
+def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
+                     include_schedule_ranks=False, load_page=None):
     teams = {team for game in games for team in game.split('@')}
     previous = {team: [] for team in teams}
+    regular_count = Counter()
     schedule_loaded = 0
+    prior_ranks = {}
+    prior_regular_ranks = {}
+    schedules = {}
+    uninterrupted = True
 
     def dates(day):
         try:
-            return games_for_date(day), True
+            return (games_for_date(day) if load_page is None else games_for_date(day, load_page=load_page)), True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return [], False
 
@@ -221,12 +291,9 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
             cached = box_cache.get(item)
             if cached is not None:
                 return cached, True
-        url = f'{NBA_WEB}/game/{away.lower()}-vs-{home.lower()}-{game_id}/box-score'
         try:
-            game = nba_page(url)['game']
-            if game.get('gameId') != game_id:
-                return [], False
-            rows = [row for row in read_box(game, url) if row['game_date'] == day]
+            game, url = load_final_box(day, game_id, away, home, schedule=schedules[item], load_page=load_page)
+            rows = read_box(game, url)
             if box_cache is not None:
                 box_cache.put(item, rows)
             return rows, False
@@ -237,14 +304,18 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
         days = [slate - timedelta(days=index) for index in range(1, days_back + 1)]
         for day, (entries, ok) in zip(days, workers.map(dates, days)):
             schedule_loaded += int(ok)
-            for game in entries:
-                away, home = [team_code(game[key]['teamTricode']) for key in ('awayTeam', 'homeTeam')]
-                game_id = str(game['gameId'])
-                if not away or not home or game.get('gameStatus') != 3 or not GAME_ID.fullmatch(game_id):
-                    continue
+            uninterrupted = uninterrupted and ok
+            for game_id, away, home, game in final_schedule_entries(entries):
                 for team in {away, home} & teams:
                     if len(previous[team]) < game_limit:
-                        previous[team].append((day, game_id, away, home))
+                        item = (day, game_id, away, home)
+                        schedules[item] = game
+                        previous[team].append(item)
+                        if include_schedule_ranks and uninterrupted:
+                            prior_ranks[game_id,team] = len(previous[team])
+                            if game_id.startswith('002'):
+                                regular_count[team] += 1
+                                prior_regular_ranks[game_id,team] = regular_count[team]
         scheduled = sorted({game for rows in previous.values() for game in rows})
         responses = list(workers.map(load, scheduled))
     cached_count = sum(hit for _, hit in responses)
@@ -252,21 +323,34 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None)
               f'{schedule_loaded}/{len(days)} dated schedule pages reached')
     if box_cache is not None:
         status += f' · {cached_count} recently verified final boxes reused'
-    return [row for rows, _ in responses for row in rows], status
+    if not include_schedule_ranks:
+        return [row for rows, _ in responses for row in rows], status
+    annotated = []
+    for (_, game_id, away, home), (rows, _) in zip(scheduled,responses):
+        for row in rows:
+            rank = prior_ranks.get((game_id,row['team']))
+            regular_rank = (prior_regular_ranks.get((game_id, row['team']))
+                            if row.get('game_id') == game_id and row.get('game') == f'{away}@{home}' else None)
+            annotated.append(dict(row, prior_team_game_rank=rank, prior_team_regular_game_rank=regular_rank))
+    return annotated, status
 
 
-def rotowire_research(slate, as_of):
+def rotowire_starter_research(slate, as_of):
+    """Read the free lineups page without also requesting projected minutes."""
     if slate != as_of.astimezone(ET).date():
         raise ValueError('Live starters require today’s slate')
-    lineups = BeautifulSoup(fetch(RW_LINEUPS), 'html.parser')
+    raw = fetch(RW_LINEUPS)
+    retrieved = datetime.now(ET)
+    lineups = BeautifulSoup(raw, 'html.parser')
     main = lineups.select_one('main[data-gamedate]')
     if main is None or main['data-gamedate'] != slate.isoformat():
         raise ValueError('RotoWire returned a different slate')
     notes, pretip_teams = [], {}
+    digest = sha256(raw).hexdigest()
     for game in main.select('.lineup.is-nba'):
         tip = game.select_one('.lineup__time')
         stamp = re.fullmatch(r'(\d{1,2}:\d{2} [AP]M) ET', tip.get_text(strip=True)) if tip else None
-        if not stamp or datetime.combine(slate, datetime.strptime(stamp[1], '%I:%M %p').time(), ET) <= as_of:
+        if not stamp or datetime.combine(slate, datetime.strptime(stamp[1], '%I:%M %p').time(), ET) <= max(as_of, retrieved):
             continue
         teams = []
         for side in ('is-visit', 'is-home'):
@@ -290,14 +374,26 @@ def rotowire_research(slate, as_of):
                     starters.append(player['title'])
             if len(set(starters)) == len(starters) == 5:
                 notes.extend(dict(player=name, team=team, game=matchup, source=RW_LINEUPS,
-                                  independent_group='rotowire', observed_at=as_of.isoformat(), official=True,
+                                  independent_group='rotowire', observed_at=retrieved.isoformat(),
+                                  retrieved_at=retrieved.isoformat(), official=True,
+                                  published_at=None, capture_sha256=digest, slate_date=slate.isoformat(),
                                   status='', starter='starter', role='', minutes=None) for name in starters)
+    return notes, pretip_teams
 
+
+def rotowire_research(slate, as_of):
+    notes, pretip_teams = rotowire_starter_research(slate, as_of)
     try:
-        minutes_page = BeautifulSoup(fetch(RW_MINUTES), 'html.parser')
+        raw_minutes = fetch(RW_MINUTES)
+        capture = _numerical_capture(raw_minutes, RW_MINUTES, slate)
+        minutes_page = BeautifulSoup(raw_minutes, 'html.parser')
     except OSError:
         return notes, f'{len(notes)} starters reported confirmed · public minutes unavailable'
     minutes_count = 0
+    dated_minutes = minutes_page.select_one('main[data-gamedate]')
+    # The independently dated lineup page cannot date a different response.
+    shadow = ({'numerical_capture': capture} if dated_minutes is not None
+              and dated_minutes['data-gamedate'] == slate.isoformat() else {})
     for club in minutes_page.select('.proj-min-box'):
         logo = club.select_one('.lineup__team img[alt]')
         team = team_code(logo['alt']) if logo else ''
@@ -315,15 +411,18 @@ def rotowire_research(slate, as_of):
                 continue
             notes.append(dict(player=player.get_text(strip=True), team=team, game=pretip_teams[team],
                               source=RW_MINUTES, independent_group='rotowire', observed_at=as_of.isoformat(),
+                              retrieved_at=as_of.isoformat(), published_at=None,
                               official=False, status='', starter='',
                               role='Projected starter' if label == 'starters' else 'Projected bench',
-                              minutes=minutes))
+                              minutes=minutes, **shadow))
             minutes_count += 1
     return notes, f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed · {minutes_count} public minutes estimates'
 
 
 def dff_projections(slate, as_of):
-    soup = BeautifulSoup(fetch(DFF), 'html.parser')
+    raw = fetch(DFF)
+    capture = _numerical_capture(raw, DFF, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     html_text = soup.get_text(' ', strip=True)
     match = re.search(r'Updated At:\s*([A-Z][a-z]{2}, [A-Z][a-z]{2} \d+, \d{4}, \d{1,2}:\d{2} [AP]M) ET', html_text, re.I)
     if not match:
@@ -340,8 +439,12 @@ def dff_projections(slate, as_of):
         name = row.get('data-name', '')
         if not (name and team and opponent and re.fullmatch(r'\d+(?:\.\d+)?', points)):
             continue
+        # The dated board does not attest whether the forecast includes DNP risk.
+        # Preserve its legacy DAILY comparison while withholding a fallback vote.
         rows.append(dict(player=name, team=team, game=f'{team}@{opponent}', points=float(points),
-                         source=DFF, observed_at=stamp.isoformat()))
+                         source=DFF, observed_at=stamp.isoformat(), published_at=stamp.isoformat(),
+                         projection_basis='unconditional', fallback_basis_attested=False,
+                         numerical_capture=capture))
     if not rows:
         raise ValueError('Public projection table unavailable')
     return rows, f'{len(rows)} public projections · updated {stamp:%I:%M %p ET}'
@@ -391,7 +494,20 @@ def propsims_distribution(row, median):
 
 
 def propsims_research(slate, as_of):
-    soup = BeautifulSoup(fetch_paired_provider(PROPSIMS), 'html.parser')
+    raw = fetch_paired_provider(PROPSIMS)
+    capture = _numerical_capture(raw, PROPSIMS, slate)
+    (notes, points), detail = _parse_propsims_board(raw, slate, as_of)
+    for row in notes:
+        row['numerical_capture'] = dict(capture, published_at=row['observed_at'],
+                                        forecast_statistic='overall_median',
+                                        projection_basis='unconditional')
+    for row in points:
+        row['numerical_capture'] = capture
+    return (notes, points), detail
+
+
+def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
+    soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('h1')
     clock = soup.select_one('.updstamp time[datetime]')
     if heading is None or clock is None or not heading.get_text(strip=True).endswith(
@@ -404,7 +520,9 @@ def propsims_research(slate, as_of):
     if published.tzinfo is None or as_of.tzinfo is None:
         raise ValueError('PropSims requires timezone-aware publication and review times')
     stamp = published.astimezone(ET)
-    if (slate != as_of.astimezone(ET).date()
+    review_day = as_of.astimezone(ET).date()
+    expected_day = review_day + timedelta(days=1) if next_day_preview else review_day
+    if (slate != expected_day
             or stamp.date() not in {slate, slate - timedelta(days=1)}
             or not as_of - timedelta(hours=6) <= stamp <= as_of):
         raise ValueError('PropSims projections are stale or not for the current slate')
@@ -430,7 +548,8 @@ def propsims_research(slate, as_of):
             continue
         common = dict(player=name.get_text(strip=True), team=team, game=f'{team}@{opponent}',
                       source=PROPSIMS, observed_at=stamp.isoformat())
-        projections.append(dict(common, points=points, paired_minutes=minutes,
+        projections.append(dict(common, points=points, paired_minutes=minutes, published_at=stamp.isoformat(),
+                                projection_basis='unconditional', forecast_statistic='overall_median',
                                 **propsims_distribution(row, points)))
         notes.append(dict(common, independent_group='propsims', official=False, status='',
                           starter='', role='', minutes=minutes))
@@ -443,7 +562,9 @@ ROTOGRINDERS = 'https://rotogrinders.com/projected-stats/nba'
 
 
 def rotogrinders_research(slate, as_of):
-    soup = BeautifulSoup(fetch_paired_provider(ROTOGRINDERS), 'html.parser')
+    raw = fetch_paired_provider(ROTOGRINDERS)
+    capture = _numerical_capture(raw, ROTOGRINDERS, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     label = soup.find(string=lambda value: value and value.strip() == 'FPTS Updated')
     clock = label.parent.parent.select_one('[data-role="localtime"][data-value]') if label else None
     if clock is None:
@@ -491,10 +612,13 @@ def rotogrinders_research(slate, as_of):
             if not 0 <= minutes <= 48 or not all(0 <= value <= 150 for value in stats.values()):
                 continue
             common = dict(player=name.get_text(strip=True), team=team, game='@'.join(matchup),
-                          source=ROTOGRINDERS, observed_at=stamp.isoformat())
+                          source=ROTOGRINDERS, observed_at=stamp.isoformat(), fallback_basis_attested=False)
             notes.append(dict(common, independent_group='rotogrinders', official=False,
-                              status='', starter='', role='', minutes=minutes))
-            projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2), paired_minutes=minutes))
+                              status='', starter='', role='', minutes=minutes,
+                              numerical_capture=dict(capture, published_at=stamp.isoformat())))
+            projections.append(dict(common, points=round(sum(stats[key] * weight for key, weight in weights.items()), 2),
+                                    paired_minutes=minutes, published_at=stamp.isoformat(), projection_basis='unconditional',
+                                    numerical_capture=capture))
     if not notes:
         raise ValueError('No verifiable public RotoGrinders estimates for upcoming games')
     return (notes, projections), f'{len(notes)} pre-tip estimates · updated {stamp:%I:%M %p ET}'
@@ -508,7 +632,10 @@ def nba_house_minutes(slate, as_of):
     # Do not retrieve historical pages as fresh pre-lock evidence.
     if slate < as_of.astimezone(ET).date():
         raise ValueError('Historical NBA House minutes are not fresh pre-tip evidence')
-    soup = BeautifulSoup(fetch(f'{NBA_HOUSE}/{slate.isoformat()}'), 'html.parser')
+    url = f'{NBA_HOUSE}/{slate.isoformat()}'
+    raw = fetch(url)
+    capture = _numerical_capture(raw, url, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('.minutes-page h1')
     if heading is None or datetime.strptime(heading.get_text(strip=True), '%A %d %B %Y').date() != slate:
         raise ValueError('NBA House slate date unavailable')
@@ -534,7 +661,9 @@ def nba_house_minutes(slate, as_of):
                 if 0 <= minutes <= 48:
                     notes.append(dict(player=player.get_text(strip=True), team=team, game=f'{away}@{home}',
                                       source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
-                                      official=False, status='', starter='', role='', minutes=minutes))
+                                      retrieved_at=as_of.isoformat(), published_at=None,
+                                      official=False, status='', starter='', role='', minutes=minutes,
+                                      numerical_capture=capture))
     if not notes:
         raise ValueError('No NBA House minutes for upcoming games')
     return (notes, []), f'{len(notes)} pre-tip minutes estimates · observed {as_of:%I:%M %p ET}'
@@ -739,6 +868,8 @@ def reference_review_queue(scored, boards, as_of):
     Each row is one provider/player match. Unknown publication time is explicit.
     Old dated boards are excluded from the actionable queue. Scores are untouched.
     """
+    from research_source_registry import NBA_REFERENCE_BOARDS, NBA_MINUTES_REFERENCE_BOARDS
+
     columns = ['fanduel_id', 'Player', 'Salary', 'Provider', 'Published UTC',
                'DAILY FD', 'Model FD', 'Reference FD', 'FD gap',
                'Model minutes', 'Reference minutes', 'Minutes gap', 'Review']
@@ -748,13 +879,13 @@ def reference_review_queue(scored, boards, as_of):
     if not scored.fanduel_id.is_unique:
         raise ValueError('Reference review requires unique contest IDs')
     rows = []
-    for name in ('LineupExperts', 'FantasySportsEdge', 'Fantasy Team Advisors', 'MatchWiz', 'KeelStats'):
+    for name in NBA_REFERENCE_BOARDS:
         if name not in boards:
             continue
         records, stamp = boards[name][:2]
         published = None if stamp is None else pd.Timestamp(stamp)
         if published is None:
-            if name not in ('LineupExperts', 'MatchWiz'):
+            if name not in ('LineupExperts', 'MatchWiz', 'Edgehalla'):
                 continue
         elif (pd.isna(published) or published.tzinfo is None
               or not cutoff - pd.Timedelta(hours=6) <= published <= cutoff):
@@ -766,8 +897,8 @@ def reference_review_queue(scored, boards, as_of):
             compared = scored.loc[scored.eligible].merge(
                 matched.drop_duplicates('fanduel_id', keep=False)[['fanduel_id', 'reference_fd']],
                 on='fanduel_id', validate='one_to_one').rename(columns={'reference_fd':'reference_points'})
-        elif name in ('MatchWiz', 'KeelStats'):
-            if name == 'MatchWiz':
+        elif name in NBA_MINUTES_REFERENCE_BOARDS:
+            if name in ('MatchWiz', 'Edgehalla'):
                 # Retrieval timestamps are not publication timestamps.
                 def recent(record):
                     try:
@@ -781,7 +912,9 @@ def reference_review_queue(scored, boards, as_of):
             compared = compare_keelstats(scored, records)
             if compared.empty:
                 continue
-            compared = compared.merge(scored[['fanduel_id','salary','projected_fd_points','adjusted_fd_points']],
+            model_columns = ['salary', 'projected_fd_points', 'adjusted_fd_points']
+            missing = [column for column in model_columns if column not in compared]
+            compared = compared.merge(scored[['fanduel_id', *missing]],
                                       on='fanduel_id', validate='one_to_one')
         else:
             compared = compare_reference(scored, records)
@@ -883,21 +1016,60 @@ def compare_keelstats(scored, records):
     compared = scored.loc[scored.eligible, ['fanduel_id','fanduel_name','adjusted_minutes']].merge(
         matches.drop_duplicates('fanduel_id',keep=False), on='fanduel_id', validate='one_to_one')
     compared['minutes_gap'] = (compared.reference_minutes - compared.adjusted_minutes).round(2)
+    if 'reference_points' in compared:
+        compared = compared.merge(scored[['fanduel_id', 'adjusted_fd_points']],
+                                  on='fanduel_id', validate='one_to_one')
+        model_minutes = compared.adjusted_minutes.where(compared.adjusted_minutes.between(10, 48))
+        source_minutes = compared.reference_minutes.where(compared.reference_minutes.between(10, 48))
+        model_points = compared.adjusted_fd_points.where(compared.adjusted_fd_points.gt(0))
+        source_points = compared.reference_points.where(compared.reference_points.gt(0))
+        model_rate = model_points / model_minutes
+        source_rate = source_points / source_minutes
+        # Split the interaction evenly so the two effects sum to the points gap.
+        compared['model_fd_per_min'] = model_rate.round(3)
+        compared['reference_fd_per_min'] = source_rate.round(3)
+        compared['minutes_effect_fd'] = ((source_minutes-model_minutes)*(model_rate+source_rate)/2).round(2)
+        compared['rate_effect_fd'] = ((source_rate-model_rate)*(model_minutes+source_minutes)/2).round(2)
     return compared.sort_values('minutes_gap',key=lambda col:col.abs(),ascending=False)
+
+
+def edgehalla_slate_reference(slate, contest_games):
+    """Capture conditional minutes for the upcoming games on this contest."""
+    from nba_edgehalla_reference import URL, conditional_fd_points, edgehalla_reference
+
+    scope = {matchup_key(game) for game in contest_games}
+    schedule = [game for game in games_for_date(slate) if matchup_key(
+        f"{game['awayTeam']['teamTricode']}@{game['homeTeam']['teamTricode']}"
+    ) in scope]
+    raw = fetch(URL)
+    observed_at = datetime.now(ET)
+    if observed_at.date() != slate:
+        raise ValueError('Edgehalla reference observation date does not match the contest')
+    forecasts = edgehalla_reference(raw, slate, observed_at, schedule)
+    return ([dict(player=row['player'], team=row['team'], game=row['game'],
+                  reference_minutes=row['minutes'], reference_points=conditional_fd_points(row),
+                  retrieved_at=row['observed_at'],
+                  slate_date=slate.isoformat(), conditional_on_playing=True,
+                  reference_pts=row['points'],
+                  **{'reference_'+k: row[k] for k in ('rebounds','assists','steals','blocks','turnovers')})
+             for row in forecasts], None)
 
 
 def get_reference_research(slate, as_of, contest_games):
     """Refresh public reference boards independently, without accepting scoring inputs."""
     from matchwiz_reference import matchwiz_reference
+    from research_source_registry import NBA_REFERENCE_BOARDS
+
     if slate != as_of.astimezone(ET).date():
         return {}, {name: 'Historical slate: current reference not checked' for name in
-                    ('LineupExperts', 'FantasySportsEdge', 'Fantasy Team Advisors', 'MatchWiz', 'KeelStats')}
+                    NBA_REFERENCE_BOARDS}
     jobs = (
         ('LineupExperts', lambda: (lineupexperts_reference(slate, slate), None)),
         ('FantasySportsEdge', lambda: fantasysportsedge_reference(slate, as_of)),
         ('Fantasy Team Advisors', lambda: fta_nba_reference(slate, as_of, contest_games)),
         ('MatchWiz', lambda: (matchwiz_reference(slate, as_of), None)),
         ('KeelStats', lambda: keelstats_reference(slate, as_of)),
+        ('Edgehalla', lambda: edgehalla_slate_reference(slate, contest_games)),
     )
     boards, status = {}, {}
     with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
@@ -910,9 +1082,32 @@ def get_reference_research(slate, as_of, contest_games):
                     continue
                 boards[name] = result
                 status[name] = f'Reference checked: {len(result[0])} returned rows; not scoring evidence'
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
-                status[name] = 'Reference unavailable for this slate or source format changed'
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+                status[name] = 'Reference ' + public_source_failure(exc)
     return boards, status
+
+
+def public_source_failure(error):
+    """Safe diagnostic category; never expose raw exceptions or credentials."""
+    if isinstance(error, HTTPError):
+        if error.code in (401, 403):
+            return 'Unavailable: access denied'
+        if error.code == 429:
+            return 'Unavailable: rate limited'
+        if 500 <= error.code <= 599:
+            return 'Unavailable: provider server error'
+        return 'Unavailable: HTTP error'
+    if isinstance(error, (TimeoutError, ConnectionError, URLError, OSError)):
+        return 'Unavailable: transport error'
+    if isinstance(error, ValueError):
+        reason = str(error).lower()
+        if any(word in reason for word in ('stale', 'different slate', 'current slate', 'date does not match')):
+            return 'Unavailable: freshness or slate date mismatch'
+        if any(word in reason for word in ('timestamp', 'update time', 'publication', 'timezone-aware', 'slate date unavailable')):
+            return 'Unavailable: timestamp or date evidence missing'
+        if any(word in reason for word in ('no verifiable', 'table unavailable', 'no public')):
+            return 'Unavailable: no verifiable public rows'
+    return 'Unavailable: data or source format could not be validated'
 
 
 def get_public_research(slate, as_of):
@@ -929,29 +1124,39 @@ def get_public_research(slate, as_of):
         for (label, _, empty), future in zip(jobs, futures):
             try:
                 data, detail = future.result()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
-                data, detail = empty, 'Unavailable for this slate or source format changed'
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+                data, detail = empty, public_source_failure(error)
             results.append(data)
             status.append((label, detail))
     injuries, starters, projections, *additional = results
     for minutes, points in additional:
         starters.extend(minutes)
         projections.extend(points)
+    acquired = datetime.now(ET).isoformat()
+    projections = [dict(row, retrieved_at=row.get('retrieved_at') or acquired) for row in projections]
     return injuries + starters, projections, status
 
 
-def match_public(pool, records):
+def match_public(pool, records, *, slate=None):
+    """Require a unique roster match and consistent date/ID metadata when supplied."""
     identities = {}
     for row in pool.itertuples():
         for name in contest_player_keys(row.fanduel_name, row.fanduel_id):
-            key = (name, row.team, matchup_key(row.game))
-            identities.setdefault(key, []).append(row.fanduel_id)
+            key = nba_roster_key(name, row.team, row.game)
+            if key is not None:
+                identities.setdefault(key, []).append(row.fanduel_id)
+    day = slate.isoformat() if slate is not None else None
     matched = []
     for row in records:
-        key = (player_key(row['player']), row['team'], matchup_key(row['game']))
+        if day is not None and any(row.get(field) is not None and str(row[field]) != day
+                                   for field in ('slate_date', 'game_date')):
+            continue
+        key = nba_roster_key(player_key(row.get('player', '')), row.get('team'), row.get('game'))
         ids = identities.get(key, [])
-        if len(ids) == 1:
-            matched.append(dict(row, fanduel_id=ids[0]))
+        supplied = row.get('fanduel_id')
+        if len(ids) != 1 or (supplied is not None and (not isinstance(supplied, str) or supplied != ids[0])):
+            continue
+        matched.append(dict(row, fanduel_id=ids[0]))
     return matched
 
 
@@ -1015,8 +1220,9 @@ def historical_context(pool, verified, rotations, slate):
             records.append(dict(player=player.fanduel_name, season_mpg=None, last5_mpg=None, last10_mpg=None,
                                 history_games=len(samples), history_latest=dates[-1].isoformat(),
                                 history_source=' + '.join(sources), recent_starts=sum(row['started'] is True for row in logs)
-                                if any(row['started'] is not None for row in logs) else None, recent_mpg=mean))
-    return pd.DataFrame(records, columns=HISTORY_COLUMNS + ['recent_mpg'])
+                                if any(row['started'] is not None for row in logs) else None, recent_mpg=mean,
+                                fallback_rate_history_json=official_rate_samples(logs)))
+    return pd.DataFrame(records, columns=HISTORY_COLUMNS + ['recent_mpg', 'fallback_rate_history_json'])
 
 
 POINT_SOURCE_GROUPS = {
@@ -1025,35 +1231,42 @@ POINT_SOURCE_GROUPS = {
 }
 
 
-def points_consensus(projections, evidence, as_of):
+def points_consensus(projections, evidence, as_of, *, fallback=False):
     """Weight verified point estimates by recency and count each source family once."""
     frame = pd.DataFrame(projections)
+    columns = ['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json']
+    if fallback:
+        frame = dated_unconditional(frame, as_of)
+        if 'fallback_basis_attested' in frame:
+            frame = frame.loc[~frame.fallback_basis_attested.eq(False)]
     if frame.empty:
-        return pd.DataFrame(columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
+        return pd.DataFrame(columns=columns)
     frame['family'] = frame.source.map(POINT_SOURCE_GROUPS)
-    dated = frame.observed_at.astype('string').fillna('').str.strip()
-    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
-    frame['time'] = pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+    frame['time'] = publication_times(frame['published_at'] if 'published_at' in frame else frame.observed_at)
     frame['points'] = pd.to_numeric(frame.points, errors='coerce')
     # Minutes are paired only when supplied alongside the same provider's points.
     frame['paired_minutes'] = pd.to_numeric(frame.get('paired_minutes', pd.Series(index=frame.index, dtype=float)), errors='coerce')
     frame['paired_minutes'] = frame.paired_minutes.where(frame.paired_minutes.gt(0) & frame.paired_minutes.le(60))
     age = (pd.Timestamp(as_of) - frame.time).dt.total_seconds() / 3600
-    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150)].copy()
+    retrieval_ok = retrieval_review(frame, frame.time, as_of).eq('')
+    frame = frame.loc[frame.family.notna() & age.between(0, 6) & frame.points.between(0, 150)
+                      & unconditional_mask(frame) & retrieval_ok].copy()
     news = pd.DataFrame(evidence)
     if not news.empty:
-        affecting = news.loc[news.official.eq(True) & (
-            news.status.str.casefold().isin(OFFICIAL_STATUS) |
-            news.starter.isin(['starter', 'bench'])
-        )].copy()
-        affecting['time'] = pd.to_datetime(affecting.observed_at, utc=True, errors='coerce', format='mixed')
-        newest = affecting.loc[affecting.time.le(as_of)].groupby('fanduel_id').time.max()
+        news['observed_at'] = publication_times(news.observed_at)
+        affecting = official_changes(news.loc[news.observed_at.le(as_of)])
+        newest = affecting.groupby('fanduel_id').observed_at.max()
         if not newest.empty and not frame.empty:
             cutoff = frame.fanduel_id.map(newest)
             frame = frame.loc[cutoff.isna() | frame.time.ge(cutoff)].copy()
-    frame = frame.sort_values('time')
-    frame = frame.loc[~frame.duplicated(['fanduel_id', 'family', 'time'], keep=False)]
-    frame = frame.drop_duplicates(['fanduel_id', 'family'], keep='last')
+    keys = ['fanduel_id', 'family']
+    frame = frame.loc[frame.time.eq(frame.groupby(keys).time.transform('max'))]
+    # Identical replays are one vote. Conflicting latest evidence cannot revive an older row.
+    values = ['points', 'paired_minutes']
+    frame = frame.drop_duplicates(keys + values)
+    duplicates = frame.duplicated(keys, keep=False)
+    conflicts = set(frame.loc[duplicates, 'fanduel_id']) if fallback else set()
+    frame = frame.loc[~duplicates]
     # Relative recency weights are mathematically equivalent to absolute age weights.
     # Anchoring to each player's latest accepted estimate avoids clock-only score drift.
     relative_age = (frame.groupby('fanduel_id').time.transform('max') - frame.time).dt.total_seconds() / 3600
@@ -1079,26 +1292,84 @@ def points_consensus(projections, evidence, as_of):
                             observed_at=group.time.max().isoformat(), source=', '.join(group.source),
                             source_count=len(group), spread=group.points.max() - group.points.min(),
                             detail=' · '.join(f'{row.family} {row.points:.2f}' for row in group.itertuples()),
-                            inputs_json=group[['source', 'family', 'points', 'time', 'weight', 'paired_minutes']]
+                            inputs_json=group.reindex(columns=['source', 'family', 'points', 'time', 'weight', 'paired_minutes',
+                                                          'retrieved_at', 'projection_basis', 'forecast_statistic'])
                                 .rename(columns={'time': 'observed_at'})
                                 .to_json(orient='records', date_format='iso', double_precision=15))
-    return pd.DataFrame.from_dict(rows, orient='index', columns=['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json'])
+    result = pd.DataFrame.from_dict(rows, orient='index', columns=columns)
+    if fallback:
+        result = result.reindex(result.index.union(sorted(conflicts)))
+        result['conflicted'] = result.index.isin(conflicts)
+    return result
 
 
 def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None):
     """Keep DAILY as the baseline and apply only bounded, corroborated changes."""
+    from slate_execution import POLICY
+    weights = POLICY['NBA']
     pool = pool.copy()
     history = history.copy()
     if manual_history is not None:
+        manual_history = manual_history.drop(columns='fallback_rate_history_json', errors='ignore')
+        rate_samples = history.set_index('player')['fallback_rate_history_json'] if 'fallback_rate_history_json' in history else None
+        if rate_samples is not None and rate_samples.index.is_unique:
+            manual_history = manual_history.assign(fallback_rate_history_json=manual_history.player.map(rate_samples))
         existing = {norm(name) for name in manual_history.player}
         history = pd.concat([history.loc[~history.player.map(norm).isin(existing)], manual_history], ignore_index=True)
+    # Retrieval timestamps document acquisition. They cannot certify a numerical publication.
+    notes = []
+    for item in evidence:
+        row = dict(item)
+        if pd.notna(row.get('minutes')) and 'published_at' in row:
+            row['observed_at'] = row['published_at']
+        # Legacy notes without a basis retain their earlier contract; explicit
+        # conditional or unknown bases must survive to the numerical review.
+        row['explicit_numeric_basis'] = 'projection_basis' in row
+        row.setdefault('projection_basis', 'unconditional')
+        notes.append(row)
+    evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {
+        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing', 'explicit_numeric_basis'}))
+    reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
+    fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
+    changes = official_changes(fresh)
+    cutoff = changes.groupby('fanduel_id').observed_at.max()
+    if 'team' in pool:
+        teams = pool.set_index('fanduel_id').team
+        availability_loss = changes.state.map(
+            lambda values: bool(values.intersection({'out', 'inactive', 'suspended', 'doubtful'}))).astype(bool)
+        transitions = changes.loc[changes.transition | availability_loss]
+        team_cutoff = transitions.groupby(transitions.fanduel_id.map(teams)).observed_at.max()
+        # Reindex preserves the UTC dtype even when no team has changed.
+        by_player_team = team_cutoff.reindex(teams).set_axis(teams.index)
+        cutoff = pd.concat([cutoff, by_player_team], axis=1).max(axis=1).dropna()
+    if 'team' in pool and not cutoff.empty:
+        for frame in (reviewed, fresh):
+            boundary = frame.fanduel_id.map(cutoff)
+            old = ~frame.official & boundary.notna() & frame.observed_at.lt(boundary)
+            frame.loc[old, 'review'] = 'Predates official player or team change'
+        fresh = fresh.loc[fresh.review.eq('Reviewed')]
+        projections = [row for row in projections if row.get('fanduel_id') not in cutoff or
+                       publication_times(pd.Series([row.get('published_at', row.get('observed_at'))])).iloc[0]
+                       >= cutoff[row['fanduel_id']]]
+    manual_workload = []
+    if manual_minutes is not None:
+        if pd.Timestamp(as_of).tzinfo is None:
+            raise ValueError('Manual minutes require a timezone-aware as-of time')
+        manual_minutes = validate_sources(manual_minutes)
+        names = pool.fanduel_name.map(norm)
+        by_name = pool.set_index(names).loc[~names.duplicated(False).to_numpy(), 'fanduel_id']
+        usable = (manual_minutes.valid_minutes & manual_minutes.key.isin(by_name.index)
+                  & manual_minutes.source.astype('string').fillna('').str.strip().ne('')
+                  & manual_minutes.observed_at.between(pd.Timestamp(as_of) - pd.Timedelta(hours=6), as_of)
+                  & retrieval_review(manual_minutes, manual_minutes.observed_at, as_of).eq(''))
+        if not cutoff.empty:
+            gate = manual_minutes.key.map(by_name).map(cutoff)
+            usable &= gate.isna() | manual_minutes.observed_at.ge(gate)
+        manual_minutes = manual_minutes.loc[usable]
+        manual_workload = manual_minutes.assign(fanduel_id=manual_minutes.key.map(by_name)).to_dict('records')
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
         result['recent_mpg'] = None
-    # History alone is context. A moderate, same-direction discrepancy in an independent
-    # points model can support a small, explicitly provisional minutes adjustment.
-    reviewed = review_prelock_evidence(pool, pd.DataFrame(evidence, columns=sorted(REQUIRED)), as_of)
-    fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
     independent = points_consensus(projections, fresh.to_dict('records'), as_of)
     for target, field in {
         'independent_fd_points': 'points', 'independent_projection_at': 'observed_at',
@@ -1109,8 +1380,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     }.items():
         result[target] = result.fanduel_id.map(independent[field])
     result['projection_source_count'] = result.projection_source_count.fillna(0).astype(int)
-    result['projection_sources_json'] = result.projection_sources_json.fillna('[]')
-    result['propsims_distribution_json'] = result.propsims_distribution_json.fillna('[]')
+    for field in ('projection_sources_json', 'propsims_distribution_json'):
+        result[field] = result[field].astype('string').fillna('[]')
     result['fd_disagreement'] = result.independent_fd_points - result.projected_fd_points
     baseline, historical = result.projected_minutes, pd.to_numeric(result.recent_mpg, errors='coerce')
     minute_gap = historical - baseline
@@ -1121,9 +1392,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         {'out', 'inactive', 'suspended', 'doubtful', 'questionable'}), 'fanduel_id'])
     candidates = fresh.loc[fresh.source.isin({RW_MINUTES, PROPSIMS, ROTOGRINDERS, NBA_HOUSE})
                            & fresh.minutes.notna() & fresh.independent_group.ne('')].copy()
-    changes = fresh.loc[fresh.official & (fresh.status.str.casefold().isin(OFFICIAL_STATUS)
-                                         | fresh.starter.str.casefold().isin({'starter', 'bench'}))]
-    latest_news = changes.groupby('fanduel_id').observed_at.max()
+    latest_news = cutoff
     if not latest_news.empty and not candidates.empty:
         cutoff = candidates.fanduel_id.map(latest_news)
         candidates = candidates.loc[cutoff.isna() | candidates.observed_at.ge(cutoff)]
@@ -1135,7 +1404,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     candidates = candidates.loc[~conflicts].drop_duplicates(groups)
     by_id = candidates.groupby('fanduel_id').minutes.apply(list).to_dict()
     result['independent_minutes'] = result.fanduel_id.map(
-        {key: values[0] for key, values in by_id.items() if max(values) - min(values) <= 3}
+        # Use the same order-independent center regardless of provider return order.
+        {key: float(median(values)) for key, values in by_id.items() if max(values) - min(values) <= 3}
     )
     minutes_agree = ((result.independent_minutes - historical).abs().le(3)
                      & (result.independent_minutes - baseline).abs().between(2, 6))
@@ -1151,14 +1421,17 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     result.loc[corroborated, 'adjusted_fd_points'] = result.fppm * result.adjusted_minutes
     result.loc[corroborated, 'minutes_method'] = 'provisional_corroborated_rotation'
     result.loc[corroborated, 'projection_warning'] = 'Provisional adjustment based on recent rotations and independent estimates'
-    result, audit = apply_prelock(result, pd.DataFrame(evidence, columns=sorted(REQUIRED)), as_of)
+    result, _ = apply_prelock(result, fresh, as_of)
+    audit = reviewed
     uncertain = result.prelock_status.isin(['questionable', 'doubtful']) | result.injury_flag.isin(['Q', 'D', 'GTD'])
     # Verified minutes adjustments and official scratches have priority.
     use_blend = (result.eligible & ~uncertain & ~source_conflict
                  & result.minutes_method.eq('DAILY_only_unverified')
-                 & result.projection_source_count.ge(2) & result.projected_fd_points.gt(0)
-                 & result.fd_disagreement.abs().lt(5))
-    blend = .60 * result.projected_fd_points + .40 * result.independent_fd_points
+                 & result.projection_source_count.ge(weights['minimum_independent_point_families'])
+                 & result.projected_fd_points.gt(0)
+                 & result.fd_disagreement.abs().lt(weights['point_consensus_max_disagreement']))
+    blend = (weights['daily_point_weight'] * result.projected_fd_points
+             + weights['independent_point_weight'] * result.independent_fd_points)
     result['blended_fd_points'] = blend.where(use_blend)
     result.loc[use_blend, 'adjusted_fd_points'] = result.loc[use_blend, 'blended_fd_points']
     result['blend_status'] = 'Blend not verified'
@@ -1176,6 +1449,11 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         result.loc[mask, 'blend_status'] = label
     result['projection_method'] = 'DAILY with applicable minutes and status checks'
     result.loc[use_blend, 'projection_method'] = '60% DAILY / 40% independent blend'
+    verified_points = (points_consensus(projections, fresh.to_dict('records'), as_of, fallback=True)
+                       if not usable_daily(result).all() else pd.DataFrame())
+    workload_notes = fresh.loc[~fresh.official & fresh.explicit_numeric_basis.eq(True) & fresh.minutes.notna()]
+    result = apply_missing_baseline(result, verified_points, [*workload_notes.to_dict('records'), *manual_workload],
+                                    as_of, latest_news)
     disputes = (source_conflict | result.fd_disagreement.abs().ge(5) | minute_gap.abs().gt(5)
                 | (result.independent_minutes - baseline).abs().gt(5))
     result['research_attention'] = ''

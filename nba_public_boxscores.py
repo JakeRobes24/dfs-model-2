@@ -5,10 +5,12 @@ an independently retrieved secondary source, not FanDuel contest scoring.
 """
 import csv
 import json
+from math import isfinite
 import sys
 from urllib.request import Request, urlopen
 
 GAMES = {"BOS@GSW", "DAL@UTA", "DEN@CHI", "IND@NYK", "OKC@MIA", "ORL@WAS"}
+STAT_LABELS = dict(points='PTS', rebounds='REB', assists='AST', steals='STL', blocks='BLK', turnovers='TO')
 
 
 def fetch(url):
@@ -21,6 +23,21 @@ def minutes(value):
         m, s = value.split(":", 1)
         return round(float(m) + float(s) / 60, 3)
     return float(value)
+
+
+def played_stats(labels, values):
+    if len(labels) != len(values) or len(set(labels)) != len(labels):
+        raise ValueError('Incomplete or duplicate ESPN box labels')
+    row = dict(zip(labels, values))
+    minimum = {'MIN', *STAT_LABELS.values()}
+    if not minimum <= row.keys():
+        raise ValueError('Incomplete ESPN box statistics')
+    playing_time = minutes(row['MIN'])
+    fields = {key: float(row[label]) for key, label in STAT_LABELS.items()}
+    if not 0 < playing_time <= 60 or not all(isfinite(value) and value.is_integer() and value >= 0
+                                             for value in fields.values()):
+        raise ValueError('Invalid ESPN box statistics')
+    return playing_time, fields
 
 
 def export():
@@ -46,16 +63,16 @@ def export():
             for group in side["statistics"]:
                 labels = group.get("labels", [])
                 for item in group.get("athletes", []):
-                    vals = dict(zip(labels, item.get("stats", [])))
-                    if not item.get("didPlay", True) or "MIN" not in vals or "PTS" not in vals:
+                    if item.get('didPlay') is False and not item.get('stats'):
                         print("DNP|" + code + "|" + item["athlete"]["displayName"] + "|" + team, file=sys.stderr)
                         continue
                     try:
-                        fields = {key: float(vals.get(label, 0)) for key, label in
-                                  [("points", "PTS"), ("rebounds", "REB"), ("assists", "AST"),
-                                   ("steals", "STL"), ("blocks", "BLK"), ("turnovers", "TO")]}
-                        mins = minutes(vals["MIN"])
-                    except (ValueError, TypeError):
+                        if item.get('didPlay') is False:
+                            raise ValueError('Secondary DNP and statistics conflict')
+                        mins, fields = played_stats(labels, item.get('stats', []))
+                    except (ValueError, TypeError) as exc:
+                        print('UNRESOLVED', code, item['athlete']['displayName'], team, str(exc),
+                              sep='|', file=sys.stderr)
                         continue
                     fd = fields["points"] + 1.2 * fields["rebounds"] + 1.5 * fields["assists"] + 3 * fields["steals"] + 3 * fields["blocks"] - fields["turnovers"]
                     writer.writerow([code, item["athlete"]["displayName"], team, mins,
