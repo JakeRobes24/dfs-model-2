@@ -48,6 +48,13 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
         def now(cls, tz=None):
             return now.astimezone(tz) if tz else now.replace(tzinfo=None)
 
+    def unexpected_network(*args, **kwargs):
+        pytest.fail('The frozen upload and recovery fixture attempted a network connection.')
+
+    def unexpected_solve(*args, **kwargs):
+        pytest.fail('Continuing the saved checkpoint attempted to regenerate candidates.')
+
+    monkeypatch.setattr('socket.socket.connect', unexpected_network)
     monkeypatch.setattr('site_ui.datetime', Clock)
     monkeypatch.setattr('slate_execution_ui._model_revision', lambda: 'a' * 40)
     monkeypatch.setattr('site_ui.public_rotations', lambda day, games: ([], 'No fixture history'))
@@ -66,7 +73,9 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
                 for away, home in (game.split('@') for game in pool.game.unique())]
     monkeypatch.setattr('site_ui.public_slate_schedule', lambda day: schedule)
     path = str(Path(__file__).with_name('app_staging.py'))
-    first = AppTest.from_file(path).run()
+    # Streamlit's three-second default is shared with the UI's complete pool
+    # review and ZIP processing. Preserve the assertions on slower CI runners.
+    first = AppTest.from_file(path, default_timeout=15).run()
     first.file_uploader(key='slate_contest').upload('2026-11-30-contest.csv', contest, 'text/csv').run()
     assert 'nba_execution' not in first.session_state
     first.checkbox(key='slate_without_daily').check().run()
@@ -98,7 +107,8 @@ def test_site_requires_opt_in_and_restores_no_daily_mode_from_zip(monkeypatch, s
     else:
         assert scored.adjusted_fd_points.isna().all()
 
-    fresh = AppTest.from_file(path).run()
+    monkeypatch.setattr('site_ui.generate_and_challenge', unexpected_solve)
+    fresh = AppTest.from_file(path, default_timeout=15).run()
     fresh.file_uploader(key='nba_checkpoint_upload').upload('checkpoint.zip', pack(state), 'application/zip').run()
     fresh.button(key='nba_checkpoint_recover').click().run()
     fresh.button(key='nba_checkpoint_continue').click().run()
