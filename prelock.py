@@ -64,6 +64,16 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
     return notes
 
 
+def official_state_history(reviewed, as_of):
+    """Retain valid stale official observations only for transition detection.
+
+    They cannot supply current status, role, minutes or eligibility. A report
+    aging out must not turn a later unchanged report into a new transition.
+    """
+    return reviewed.loc[reviewed.official & reviewed.review.isin(['Reviewed', 'Stale'])
+                        & retrieval_review(reviewed, reviewed.observed_at, as_of).eq('')].copy()
+
+
 def apply_prelock(pool, evidence, as_of, max_age_hours=6):
     notes = review_prelock_evidence(pool, evidence, as_of, max_age_hours)
     result = pool.copy()
@@ -75,6 +85,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
     result['prelock_sources'] = ''
     reviewed = notes.loc[notes.review.eq('Reviewed')].sort_values('observed_at')
     by_id = dict(tuple(reviewed.groupby('fanduel_id')))
+    state_by_id = dict(tuple(official_state_history(notes, as_of).groupby('fanduel_id')))
     for idx, player in result.iterrows():
         entries = by_id.get(player.fanduel_id)
         if entries is None:
@@ -128,7 +139,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
             estimates = entries[entries.minutes.notna() & entries.independent_group.ne('')]
             # Estimates predating a reviewed official role/status change
             # cannot confirm the player's current minutes.
-            changes = official_changes(official)
+            changes = official_changes(state_by_id.get(player.fanduel_id, official))
             if not changes.empty:
                 estimates = estimates.loc[estimates.observed_at.ge(changes.observed_at.max())]
             latest = estimates.loc[estimates.observed_at.eq(

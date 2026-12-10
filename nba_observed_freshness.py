@@ -7,7 +7,7 @@ import re
 
 from evidence import source_family
 from nba_distribution_review import bounded, timestamp
-from prelock import official_changes
+from prelock import official_changes, official_state_history
 from slate_import import matchup_key, team_code
 from slate_research import DFF, ET, NBA_HOUSE, PROPSIMS, ROTOGRINDERS, RW_MINUTES, match_public
 
@@ -20,10 +20,68 @@ ASSUMPTIONS = ('basis', 'basis_attested', 'forecast_statistic', 'role', 'conditi
                'play_probability')
 
 
-def scoring_observations(records):
-    """Keep the existing basis filter and remove the shadow response metadata."""
-    return ({key: value for key, value in row.items() if key != 'numerical_capture'}
-            for row in records if row.get('fallback_basis_attested') is not False)
+def scoring_observations(records, *, slate=None, as_of=None):
+    """Keep normal admissions; admit explicitly reviewed ordinary point pairs.
+
+    A review is not provider attestation. The original false attestation is
+    retained, so missing-baseline fallback still rejects these observations.
+    No timestamp is supplied by the review. Native news/identity/freshness
+    checks and the pinned blend weights still apply after this step.
+    """
+    records = list(records)
+    approved = set()
+    if slate is not None and as_of is not None:
+        cutoff = timestamp(as_of)
+        groups = {}
+        for index, row in enumerate(records):
+            review = row.get('operator_consensus_review')
+            capture = row.get('numerical_capture')
+            if (not isinstance(review, dict) or not isinstance(capture, dict)
+                    or row.get('fallback_basis_attested') is not False
+                    or (row.get('source') not in SOURCES['points'] and not row.get('registered_review_family'))
+                    or row.get('projection_basis') != 'unconditional'
+                    or row.get('conditional_on_playing') not in (None, False)
+                    or review.get('decision') != 'reviewed_ordinary_fd_points'
+                    or review.get('slate_date') != slate.isoformat()
+                    or review.get('fanduel_id') != row.get('fanduel_id')
+                    or review.get('source') != row.get('source')
+                    or review.get('capture_sha256') != capture.get('sha256')
+                    or review.get('points') != row.get('points')
+                    or not str(review.get('reason') or '').strip()
+                    or capture.get('slate_date') != slate.isoformat()
+                    or capture.get('url') != row.get('source')
+                    or not re.fullmatch(r'[a-f0-9]{64}', str(capture.get('sha256', '')))):
+                continue
+            from nba_snapshot_windows import point_time
+            published = timestamp(point_time(row))
+            retrieved = timestamp(capture.get('retrieved_at'))
+            point = bounded(row.get('points'), 0, 150)
+            family = source_family(row['source'])
+            if row.get('registered_review_family'):
+                from nba_registered_provider import family_for_provider_url
+                if family_for_provider_url(row['source']) != row['registered_review_family']:
+                    continue
+                family = row['registered_review_family']
+            if (cutoff is None or published is None or retrieved is None or point is None
+                    or family is None or not cutoff - WINDOW <= published <= retrieved <= cutoff
+                    or retrieved.tz_convert(ET).date() != slate):
+                continue
+            key = (row.get('fanduel_id'), row.get('player'), row.get('team'), matchup_key(row.get('game', '')))
+            if not all(key):
+                continue
+            groups.setdefault(key, []).append((index, family, point))
+        for group in groups.values():
+            families = {item[1] for item in group}
+            values = [item[2] for item in group]
+            if len(families) >= 2 and len(families) == len(group) and max(values)-min(values) <= 4:
+                approved.update(item[0] for item in group)
+    for index, row in enumerate(records):
+        if row.get('fallback_basis_attested') is not False or index in approved:
+            result = {key: value for key, value in row.items() if key != 'numerical_capture'}
+            if index in approved:
+                result['retrieved_at'] = row['numerical_capture']['retrieved_at']
+                result['reviewed_capture'] = dict(row['numerical_capture'])
+            yield result
 
 
 def _game_windows(schedule, slate):
@@ -108,10 +166,10 @@ def _load_prior(raw, scope, cutoff):
         return {}
 
 
-def _latest_news(pool, audit):
+def _latest_news(pool, audit, cutoff):
     if audit.empty:
         return {}, {}
-    events = official_changes(audit.loc[audit.review.eq('Reviewed')])
+    events = official_changes(official_state_history(audit, cutoff))
     team = pool.set_index('fanduel_id').team
     loss = events.state.map(lambda state: bool(state & {'out', 'inactive', 'suspended', 'doubtful'})).astype(bool)
     team_events = events.loc[events.transition | loss]
@@ -161,7 +219,7 @@ def observed_freshness(pool, slate, contest, as_of, schedule, notes, points, aud
     current = _collect(pool, slate, cutoff, schedule, notes, points)
     if not saved and not current:
         return None
-    individual_news, team_news = _latest_news(pool, audit)
+    individual_news, team_news = _latest_news(pool, audit, cutoff)
     for key, capture in current.items():
         before = saved.get(key, {}).get('capture')
         if before is None:

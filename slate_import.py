@@ -102,7 +102,10 @@ VERIFIED_SUFFIX_ALIASES = {
 
 def contest_player_key(name, fanduel_id):
     key = player_key(name)
-    alias = VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1])
+    # December 7 exact original contest/DAILY pair; not a global player alias.
+    scoped = {'137688-157847': ('treymurphy', 'treymurphyiii'),
+              '137658-248954': ('dariusacuff', 'dariusacuffjr')}
+    alias = scoped.get(fanduel_id, VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1]))
     return alias[1] if alias and key == alias[0] else key
 
 

@@ -635,7 +635,7 @@ def render_slate(history_slot):
     if prelock is not None:
         matched_notes += prelock.to_dict('records')
     historical = historical_context(pool, history, rotations, slate)
-    matched_points = match_public(pool, scoring_observations(projections), slate=slate)
+    matched_points = match_public(pool, scoring_observations(projections, slate=slate, as_of=now), slate=slate)
     reference_only = sum(row.get('fallback_basis_attested') is False for row in projections)
     if reference_only:
         st.caption(f'{reference_only} returned point estimates have an unverified forecast basis and are held for reference.')

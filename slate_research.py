@@ -19,7 +19,7 @@ import pdfplumber
 from cross_slate_identity import nba_roster_key
 from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
-from prelock import official_changes, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
+from prelock import official_changes, official_state_history, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
 from nba_official_box import confirmed_dnp, played_minutes, validate_final_box
 from nba_missing_baseline import apply_missing_baseline, dated_unconditional, official_rate_samples, usable_daily
@@ -52,6 +52,17 @@ def _numerical_capture(raw, url, slate):
     """Record the actual response read for shadow comparison, including cache reuse."""
     return dict(url=url, sha256=sha256(raw).hexdigest(), slate_date=slate.isoformat(),
                 retrieved_at=datetime.now(ET).isoformat())
+
+
+def archive_reference_rows(raw, url, slate, records, capture_sink=None, *, published=None, basis='unknown', capture=None):
+    """Preserve exact response bytes and parsed observations; never grant scoring status."""
+    from base64 import b64encode
+    capture = capture or _numerical_capture(raw, url, slate)
+    if capture_sink is not None:
+        capture_sink[capture['sha256']] = dict(capture, payload_b64=b64encode(raw).decode('ascii'))
+    return [dict(row, source=url, slate_date=slate.isoformat(), numerical_capture=capture,
+                 retrieved_at=capture['retrieved_at'], published_at=published.isoformat() if published is not None else None,
+                 projection_basis=basis) for row in records]
 
 
 def fetch_paired_provider(url):
@@ -672,11 +683,19 @@ def nba_house_minutes(slate, as_of):
 LINEUPEXPERTS_TODAY = 'https://www.lineupexperts.com/basketball/projections?flt_pos=Utility&flt_proj_time_period=Today'
 
 
-def lineupexperts_reference(slate, today):
+def lineupexperts_reference(slate, today, *, capture_sink=None):
     """Read public reference estimates without treating the page as a dated feed."""
     if slate != today:
         return []
-    soup = BeautifulSoup(fetch(LINEUPEXPERTS_TODAY), 'html.parser')
+    raw = fetch(LINEUPEXPERTS_TODAY)
+    capture = _numerical_capture(raw, LINEUPEXPERTS_TODAY, slate)
+    records = parse_lineupexperts_reference(raw, slate)
+    return archive_reference_rows(raw, LINEUPEXPERTS_TODAY, slate, records, capture_sink, capture=capture)
+
+
+def parse_lineupexperts_reference(raw, slate):
+    """Reproduce the exact FanDuel stat conversion from preserved response bytes."""
+    soup = BeautifulSoup(raw, 'html.parser')
     if not soup.title or not soup.title.get_text(strip=True).lower().endswith('for today'):
         raise ValueError('LineupExperts Today view unavailable')
     # The relative Today heading alone can describe yesterday near midnight.
@@ -718,8 +737,10 @@ def lineupexperts_reference(slate, today):
 FANTASY_SPORTS_EDGE = 'https://fantasysportsedge.com/nba/projections'
 
 
-def fantasysportsedge_reference(slate, as_of):
-    soup = BeautifulSoup(fetch(FANTASY_SPORTS_EDGE), 'html.parser')
+def fantasysportsedge_reference(slate, as_of, *, capture_sink=None):
+    raw = fetch(FANTASY_SPORTS_EDGE)
+    capture = _numerical_capture(raw, FANTASY_SPORTS_EDGE, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     match = re.search(r'Projections updated ([A-Za-z]+ \d{1,2}, \d{4}) at (\d{1,2}:\d{2} [AP]M) (E[DS]T)',
                       soup.get_text(' ', strip=True))
     if not match:
@@ -757,7 +778,7 @@ def fantasysportsedge_reference(slate, as_of):
                 records.append(record)
     if not records:
         raise ValueError('FantasySportsEdge public projection table unavailable')
-    return records, stamp
+    return archive_reference_rows(raw, FANTASY_SPORTS_EDGE, slate, records, capture_sink, published=stamp, capture=capture), stamp
 
 
 FTA_NBA_BOARD = 'https://fantasyteamadvisors.com/nba-dfs-draftkings-projections/?site=fd'
@@ -767,9 +788,19 @@ FTA_NBA_PREVIEW = (
 )
 
 
-def fta_nba_reference(slate, as_of, contest_games):
+def fta_nba_reference(slate, as_of, contest_games, *, capture_sink=None):
     """Read the same public preview as the NBA board and require an exact game set."""
-    data = json.loads(fetch(FTA_NBA_PREVIEW))
+    raw = fetch(FTA_NBA_PREVIEW)
+    capture = _numerical_capture(raw, FTA_NBA_PREVIEW, slate)
+    result = parse_fta_nba_capture(raw, slate, as_of, contest_games, capture)
+    if capture_sink is not None:
+        from base64 import b64encode
+        capture_sink[capture['sha256']] = dict(capture, payload_b64=b64encode(raw).decode('ascii'))
+    return result
+
+
+def parse_fta_nba_capture(raw, slate, as_of, contest_games, capture):
+    data = json.loads(raw)
     if data.get('date') != slate.isoformat() or data.get('preview') is not True:
         raise ValueError('Fantasy Team Advisors public preview is unavailable for this date')
     prefix = f'{slate:%b} {slate.day}, '
@@ -807,7 +838,10 @@ def fta_nba_reference(slate, as_of, contest_games):
                             reference_salary=bounded('sal', 60000), reference_points=bounded('proj', 150),
                             reference_minutes=bounded('min', 60),
                             reference_ownership=bounded('own', 100) if board.get('hasOwn') is True else None,
-                            reference_ceiling=bounded('p85', 200)))
+                            reference_ceiling=bounded('p85', 200),
+                            provider='Fantasy Team Advisors', platform='FanDuel',
+                            ceiling_percentile=85, published_at=stamp.isoformat(),
+                            slate_date=slate.isoformat(), numerical_capture=capture))
     return records, stamp, board['label'], board.get('total', len(records))
 
 
@@ -958,9 +992,11 @@ def reference_review_queue(scored, boards, as_of):
 KEELSTATS = 'https://keelstats.com/nba/usage'
 
 
-def keelstats_reference(slate, as_of):
+def keelstats_reference(slate, as_of, *, capture_sink=None):
     """Dated minutes reference only; returning-player impact is not modeled."""
-    soup = BeautifulSoup(fetch(KEELSTATS), 'html.parser')
+    raw = fetch(KEELSTATS)
+    capture = _numerical_capture(raw, KEELSTATS, slate)
+    soup = BeautifulSoup(raw, 'html.parser')
     page = soup.get_text(' ', strip=True)
     if slate != as_of.astimezone(ET).date() or f'{slate:%A, %B} {slate.day}' not in page:
         raise ValueError('KeelStats slate date unavailable')
@@ -1005,7 +1041,7 @@ def keelstats_reference(slate, as_of):
                                 reference_usage=fields['USG%'], reference_starts=fields['GS']))
     if not records:
         raise ValueError('KeelStats minutes table unavailable')
-    return records, stamp
+    return archive_reference_rows(raw, KEELSTATS, slate, records, capture_sink, published=stamp, capture=capture), stamp
 
 
 def compare_keelstats(scored, records):
@@ -1033,7 +1069,7 @@ def compare_keelstats(scored, records):
     return compared.sort_values('minutes_gap',key=lambda col:col.abs(),ascending=False)
 
 
-def edgehalla_slate_reference(slate, contest_games):
+def edgehalla_slate_reference(slate, contest_games, *, capture_sink=None):
     """Capture conditional minutes for the upcoming games on this contest."""
     from nba_edgehalla_reference import URL, conditional_fd_points, edgehalla_reference
 
@@ -1046,16 +1082,17 @@ def edgehalla_slate_reference(slate, contest_games):
     if observed_at.date() != slate:
         raise ValueError('Edgehalla reference observation date does not match the contest')
     forecasts = edgehalla_reference(raw, slate, observed_at, schedule)
-    return ([dict(player=row['player'], team=row['team'], game=row['game'],
+    records = [dict(player=row['player'], team=row['team'], game=row['game'],
                   reference_minutes=row['minutes'], reference_points=conditional_fd_points(row),
                   retrieved_at=row['observed_at'],
                   slate_date=slate.isoformat(), conditional_on_playing=True,
                   reference_pts=row['points'],
                   **{'reference_'+k: row[k] for k in ('rebounds','assists','steals','blocks','turnovers')})
-             for row in forecasts], None)
+             for row in forecasts]
+    return archive_reference_rows(raw, URL, slate, records, capture_sink, basis='conditional_on_playing'), None
 
 
-def get_reference_research(slate, as_of, contest_games):
+def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, include_lineupexperts=True, permitted_providers=None):
     """Refresh public reference boards independently, without accepting scoring inputs."""
     from matchwiz_reference import matchwiz_reference
     from research_source_registry import NBA_REFERENCE_BOARDS
@@ -1063,15 +1100,29 @@ def get_reference_research(slate, as_of, contest_games):
     if slate != as_of.astimezone(ET).date():
         return {}, {name: 'Historical slate: current reference not checked' for name in
                     NBA_REFERENCE_BOARDS}
+    kwargs = {'capture_sink': capture_sink} if capture_sink is not None else {}
     jobs = (
-        ('LineupExperts', lambda: (lineupexperts_reference(slate, slate), None)),
-        ('FantasySportsEdge', lambda: fantasysportsedge_reference(slate, as_of)),
-        ('Fantasy Team Advisors', lambda: fta_nba_reference(slate, as_of, contest_games)),
-        ('MatchWiz', lambda: (matchwiz_reference(slate, as_of), None)),
-        ('KeelStats', lambda: keelstats_reference(slate, as_of)),
-        ('Edgehalla', lambda: edgehalla_slate_reference(slate, contest_games)),
+        ('LineupExperts', lambda: (lineupexperts_reference(slate, slate, **kwargs), None)),
+        ('FantasySportsEdge', lambda: fantasysportsedge_reference(slate, as_of, **kwargs)),
+        ('Fantasy Team Advisors', lambda: fta_nba_reference(slate, as_of, contest_games, **({'capture_sink':capture_sink} if capture_sink is not None else {}))),
+        ('MatchWiz', lambda: (matchwiz_reference(slate, as_of, **kwargs), None)),
+        ('KeelStats', lambda: keelstats_reference(slate, as_of, **kwargs)),
+        ('Edgehalla', lambda: edgehalla_slate_reference(slate, contest_games, **kwargs)),
     )
     boards, status = {}, {}
+    if not include_lineupexperts:
+        jobs=tuple(job for job in jobs if job[0]!='LineupExperts')
+        status['LineupExperts']='Unavailable: automated collection not permitted by current public website terms; permitted reviewed import only'
+    if permitted_providers is not None:
+        permitted = set(permitted_providers)
+        if not permitted <= set(NBA_REFERENCE_BOARDS):
+            raise ValueError('Unknown permitted reference provider')
+        for name, _ in jobs:
+            if name not in permitted:
+                status[name] = 'Unavailable: automated board collection not authorized for this run; permitted reference import only'
+        jobs = tuple(job for job in jobs if job[0] in permitted)
+    if not jobs:
+        return boards, status
     with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
         futures = [workers.submit(job) for _, job in jobs]
         for (name, _), future in zip(jobs, futures):
@@ -1110,7 +1161,7 @@ def public_source_failure(error):
     return 'Unavailable: data or source format could not be validated'
 
 
-def get_public_research(slate, as_of):
+def get_public_research(slate, as_of, *, include_house=True):
     """Return evidence plus report-level status. Never infer an injury from an absent row."""
     jobs = [('NBA injury report', lambda: league_injuries(slate, as_of), []),
             ('RotoWire starters and minutes', lambda: rotowire_research(slate, as_of), []),
@@ -1118,6 +1169,8 @@ def get_public_research(slate, as_of):
             ('PropSims', lambda: propsims_research(slate, as_of), ([], [])),
             ('RotoGrinders', lambda: rotogrinders_research(slate, as_of), ([], [])),
             ('NBA House projected minutes', lambda: nba_house_minutes(slate, as_of), ([], []))]
+    if not include_house:
+        jobs = jobs[:-1]
     results, status = [], []
     with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
         futures = [workers.submit(job) for _, job, _ in jobs]
@@ -1132,6 +1185,8 @@ def get_public_research(slate, as_of):
     for minutes, points in additional:
         starters.extend(minutes)
         projections.extend(points)
+    if not include_house:
+        status.append(('NBA House projected minutes', 'Unavailable: automatic access not established; manual authorized review required'))
     acquired = datetime.now(ET).isoformat()
     projections = [dict(row, retrieved_at=row.get('retrieved_at') or acquired) for row in projections]
     return injuries + starters, projections, status
@@ -1170,7 +1225,8 @@ def public_coverage(pool, notes, projections):
         ('Minutes', [row for row in notes if row.get('minutes') is not None],
          (RW_MINUTES, NBA_HOUSE, PROPSIMS, ROTOGRINDERS)),
     ):
-        for source in providers:
+        extra=sorted({r.get('source') for r in records if r.get('registered_review_family') and r.get('source')} - set(providers))
+        for source in (*providers,*extra):
             raw = [row for row in records if row.get('source') == source]
             matched = match_public(pool, raw)
             ids = {row['fanduel_id'] for row in matched}
@@ -1242,7 +1298,16 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
     if frame.empty:
         return pd.DataFrame(columns=columns)
     frame['family'] = frame.source.map(POINT_SOURCE_GROUPS)
+    if not fallback and 'registered_review_family' in frame:
+        from nba_registered_provider import family_for_provider_url
+        additional = frame.registered_review_family.eq(frame.source.map(family_for_provider_url)) & frame.get('reviewed_capture',pd.Series(None,index=frame.index)).map(lambda x:isinstance(x,dict))
+        frame.loc[additional,'family'] = frame.loc[additional,'registered_review_family']
+    from nba_snapshot_windows import point_time
     frame['time'] = publication_times(frame['published_at'] if 'published_at' in frame else frame.observed_at)
+    if not fallback and 'timing_basis' in frame:
+        mask=frame.timing_basis.eq('observed_change_window')
+        if mask.any():
+            frame.loc[mask,'time']=publication_times(frame.loc[mask].apply(lambda r:point_time(r.to_dict()),axis=1))
     frame['points'] = pd.to_numeric(frame.points, errors='coerce')
     # Minutes are paired only when supplied alongside the same provider's points.
     frame['paired_minutes'] = pd.to_numeric(frame.get('paired_minutes', pd.Series(index=frame.index, dtype=float)), errors='coerce')
@@ -1293,7 +1358,7 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
                             source_count=len(group), spread=group.points.max() - group.points.min(),
                             detail=' · '.join(f'{row.family} {row.points:.2f}' for row in group.itertuples()),
                             inputs_json=group.reindex(columns=['source', 'family', 'points', 'time', 'weight', 'paired_minutes',
-                                                          'retrieved_at', 'projection_basis', 'forecast_statistic'])
+                                                          'retrieved_at', 'projection_basis', 'forecast_statistic', 'timing_basis', 'published_at', 'snapshot_window'])
                                 .rename(columns={'time': 'observed_at'})
                                 .to_json(orient='records', date_format='iso', double_precision=15))
     result = pd.DataFrame.from_dict(rows, orient='index', columns=columns)
@@ -1331,7 +1396,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing', 'explicit_numeric_basis'}))
     reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
     fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
-    changes = official_changes(fresh)
+    state_history = official_state_history(reviewed, as_of)
+    changes = official_changes(state_history)
     cutoff = changes.groupby('fanduel_id').observed_at.max()
     if 'team' in pool:
         teams = pool.set_index('fanduel_id').team
@@ -1348,8 +1414,9 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
             old = ~frame.official & boundary.notna() & frame.observed_at.lt(boundary)
             frame.loc[old, 'review'] = 'Predates official player or team change'
         fresh = fresh.loc[fresh.review.eq('Reviewed')]
+        from nba_snapshot_windows import point_time
         projections = [row for row in projections if row.get('fanduel_id') not in cutoff or
-                       publication_times(pd.Series([row.get('published_at', row.get('observed_at'))])).iloc[0]
+                       publication_times(pd.Series([point_time(row)])).iloc[0]
                        >= cutoff[row['fanduel_id']]]
     manual_workload = []
     if manual_minutes is not None:
@@ -1365,12 +1432,52 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         if not cutoff.empty:
             gate = manual_minutes.key.map(by_name).map(cutoff)
             usable &= gate.isna() | manual_minutes.observed_at.ge(gate)
-        manual_minutes = manual_minutes.loc[usable]
-        manual_workload = manual_minutes.assign(fanduel_id=manual_minutes.key.map(by_name)).to_dict('records')
+        manual_minutes = manual_minutes.loc[usable].copy()
+        # Explicit operator-reviewed expected minutes are a separate, existing-
+        # baseline-only route. The recorded review time is NOT a provider
+        # publication time. Reject the entire reviewed group on missing identity,
+        # unknown role-change boundary, duplicate family or wider disagreement.
+        if 'timing_basis' in manual_minutes:
+            ordinary = manual_minutes.timing_basis.fillna('').eq('')
+            reviewed_manual = manual_minutes.loc[manual_minutes.timing_basis.eq('operator_review_cutoff')].copy()
+            required = {'fanduel_id', 'team', 'game', 'slate_date', 'review_status_cutoff', 'review_evidence_sha256', 'review_reason'}
+            accepted = []
+            if required <= set(reviewed_manual):
+                ids = pool.set_index('fanduel_id')
+                for pid, group in reviewed_manual.groupby('fanduel_id'):
+                    if pid not in ids.index:
+                        continue
+                    row = ids.loc[pid]
+                    boundary = publication_times(group.review_status_cutoff)
+                    role_boundary = cutoff.get(pid, pd.NaT)
+                    if (not group.key.eq(norm(row.fanduel_name)).all()
+                            or not group.team.eq(row.team).all()
+                            or not group.game.map(matchup_key).eq(matchup_key(row.game)).all()
+                            or not group.slate_date.eq(pd.Timestamp(as_of).tz_convert(ET).date().isoformat()).all()
+                            or not group.source.isin({RW_MINUTES, NBA_HOUSE}).all()
+                            or group.independent_group.nunique() < 2
+                            or group.independent_group.duplicated().any()
+                            or group.minutes.max() - group.minutes.min() > 4
+                            or boundary.isna().any()
+                            or not boundary.between(pd.Timestamp(as_of)-pd.Timedelta(hours=6), group.observed_at).all()
+                            or (pd.notna(role_boundary) and boundary.lt(role_boundary).any())
+                            or not group.review_evidence_sha256.astype(str).str.fullmatch(r'[a-f0-9]{64}').all()
+                            or not group.review_reason.fillna('').str.strip().ne('').all()
+                            or not (pd.notna(row.projected_fd_points) and row.projected_fd_points > 0
+                                    and pd.notna(row.projected_minutes) and row.projected_minutes > 0)
+                            or str(row.injury_flag).upper() in {'O', 'OUT', 'Q', 'D', 'GTD'}):
+                        continue
+                    accepted.extend(group.index)
+            manual_minutes = manual_minutes.loc[ordinary | manual_minutes.index.isin(accepted)]
+            # Review-only timing may not certify an independent fallback forecast.
+            fallback_minutes = manual_minutes.loc[manual_minutes.timing_basis.fillna('').eq('')]
+        else:
+            fallback_minutes = manual_minutes
+        manual_workload = fallback_minutes.assign(fanduel_id=fallback_minutes.key.map(by_name)).to_dict('records')
     result = consensus(pool, manual_minutes, history)
     if 'recent_mpg' not in result:
         result['recent_mpg'] = None
-    independent = points_consensus(projections, fresh.to_dict('records'), as_of)
+    independent = points_consensus(projections, state_history.to_dict('records'), as_of)
     for target, field in {
         'independent_fd_points': 'points', 'independent_projection_at': 'observed_at',
         'independent_projection_source': 'source', 'projection_source_spread': 'spread',
@@ -1421,7 +1528,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     result.loc[corroborated, 'adjusted_fd_points'] = result.fppm * result.adjusted_minutes
     result.loc[corroborated, 'minutes_method'] = 'provisional_corroborated_rotation'
     result.loc[corroborated, 'projection_warning'] = 'Provisional adjustment based on recent rotations and independent estimates'
-    result, _ = apply_prelock(result, fresh, as_of)
+    stale_state = state_history.loc[state_history.review.eq('Stale')]
+    result, _ = apply_prelock(result, pd.concat([fresh, stale_state], ignore_index=True), as_of)
     audit = reviewed
     uncertain = result.prelock_status.isin(['questionable', 'doubtful']) | result.injury_flag.isin(['Q', 'D', 'GTD'])
     # Verified minutes adjustments and official scratches have priority.
@@ -1449,7 +1557,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         result.loc[mask, 'blend_status'] = label
     result['projection_method'] = 'DAILY with applicable minutes and status checks'
     result.loc[use_blend, 'projection_method'] = '60% DAILY / 40% independent blend'
-    verified_points = (points_consensus(projections, fresh.to_dict('records'), as_of, fallback=True)
+    verified_points = (points_consensus(projections, state_history.to_dict('records'), as_of, fallback=True)
                        if not usable_daily(result).all() else pd.DataFrame())
     workload_notes = fresh.loc[~fresh.official & fresh.explicit_numeric_basis.eq(True) & fresh.minutes.notna()]
     result = apply_missing_baseline(result, verified_points, [*workload_notes.to_dict('records'), *manual_workload],
