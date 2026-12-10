@@ -176,6 +176,12 @@ def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch
     for row in swap.itertuples():
         assert row.slot in allowed_slots(final_pool.at[row.fanduel_id, 'roster_eligibility'])
     assert json.loads(files['nba_swap_actions.json'])
+    assert any('ordered replacements' in item.value for item in app.caption)
+
+    app.file_uploader(key='nba_swap_peer_entries').upload('invalid-peers.csv', b'entry\nother\n', 'text/csv').run()
+    assert app.button(key='slate_late_swap_run').disabled
+    assert not any('ordered replacements' in item.value for item in app.caption)
+    assert any('Other entries could not be reconciled' in item.value for item in app.error)
 
     now[0] = FIRST + timedelta(hours=1, minutes=1)
     app.run()

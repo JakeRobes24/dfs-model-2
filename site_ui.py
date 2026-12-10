@@ -1390,7 +1390,7 @@ def render_slate(history_slot):
                 except (ValueError, TypeError) as exc:
                     peer_ok = False
                     st.error(f'Other entries could not be reconciled. {exc}')
-                swap_key = (prepared_key, signature, roster_hash, tuple(sorted(started)), json.dumps(peer_rows))
+                swap_key = (prepared_key, signature, roster_hash, tuple(sorted(started)), peer_ok, json.dumps(peer_rows))
                 st.caption('Late-swap objective: 75/25 reviewed GPP upside.' if objective == 'gpp_objective'
                            else 'Late-swap objective: reviewed mean FanDuel points.')
                 from nba_swap_execution import LABELS, direct_replacement_options
@@ -1400,7 +1400,9 @@ def render_slate(history_slot):
                     try:
                         options = direct_replacement_options(scored, roster, target_slot, locked_ids,
                                                              exclude_uncertain=exclude)
-                        for peer in peers if not options.empty else ():
+                        for peer in peers:
+                            if options.empty:
+                                break
                             other = set(peer.fanduel_id)
                             options = options.loc[options.apply(lambda row: len(other & (
                                 set(roster.fanduel_id) - {row.out_id} | {row.in_id})) <= overlap, axis=1).astype(bool)]
