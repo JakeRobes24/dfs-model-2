@@ -101,6 +101,8 @@ def optimizer_pool_report(pool, *, exclude_uncertain=False):
     usable = reason.eq('selectable')
     valid_slots = pool.roster_eligibility.map(lambda slots: bool(allowed_slots(slots) & set(SLOTS)))
     reason.loc[usable & ~valid_slots] = 'no_allowed_roster_slot'
+    if 'ceiling_delivery_hold' in pool:
+        reason.loc[reason.eq('selectable') & pool.ceiling_delivery_hold.eq(True)] = 'reviewed_fringe_ceiling_hold'
     return pool[[k for k in ('fanduel_id','fanduel_name','team','game','salary','roster_eligibility',
                               'eligible','injury_flag','prelock_status','import_issue','confidence',
                               'adjusted_fd_points','fallback_projection_applied','fallback_fd_points',
@@ -110,7 +112,7 @@ def optimizer_pool_report(pool, *, exclude_uncertain=False):
 def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pairs=(), *,
              exclude_rosters=(), objective_column="adjusted_fd_points", fixed_slots=None, closed_players=(),
              time_budget_seconds=None, required_players=(), excluded_players=(),
-             minimum_premium_count=0, premium_salary=9000):
+             minimum_premium_count=0, premium_salary=9000, portfolio_rosters=()):
     """Optimize the defensibly projected pool; optional pre-tip challenger constraints never change scores."""
     if (isinstance(required_players, str) or isinstance(excluded_players, str)):
         raise ValueError('Challenger player constraints require collections of exact FanDuel IDs.')
@@ -126,6 +128,11 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         raise ValueError('Challenger IDs must exist in the contest and cannot be both required and excluded.')
     if len(required) > len(SLOTS):
         raise ValueError('Too many required challenger players.')
+    peers = [set(roster) for roster in portfolio_rosters]
+    if peers and (isinstance(max_overlap, (bool, np.bool_))
+                  or not isinstance(max_overlap, (int, np.integer)) or not 0 <= max_overlap < len(SLOTS)
+                  or any(len(peer) != len(SLOTS) or not peer <= set(pool.fanduel_id) for peer in peers)):
+        raise ValueError('Portfolio overlap requires exact nine-player contest rosters and a valid cap.')
     if (required or forbidden or minimum_premium_count) and (fixed_slots or closed_players):
         raise ValueError('Challenger constraints are pre-tip only; use the existing late-swap path.')
     if time_budget_seconds is not None and (isinstance(time_budget_seconds, bool)
@@ -156,7 +163,8 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
     truly_closed = pinned.fanduel_id.isin(set(closed_players))
     invalid_open = pinned.loc[~truly_closed]
     held_ids = set(eligibility_report.loc[eligibility_report.solver_decision.isin(
-        ['official_doubtful_hold', 'daily_salary_review', 'questionable_scenario_hold']), 'fanduel_id'])
+        ['official_doubtful_hold', 'daily_salary_review', 'questionable_scenario_hold',
+         'reviewed_fringe_ceiling_hold']), 'fanduel_id'])
     if (invalid_open.fanduel_id.isin(held_ids).any() or not invalid_open.eligible.all() or invalid_open.adjusted_fd_points.isna().any()
             or not np.isfinite(invalid_open.adjusted_fd_points).all()
             or (invalid_open.adjusted_fd_points <= 0).any()):
@@ -237,6 +245,10 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         mat=A.tocsr();lo=low.copy();hi=high.copy();extra=[];elow=[];ehigh=[]
         for s in sets:
             extra.append(np.isin(player_index,list(s)).astype(int));elow.append(0);ehigh.append(max_overlap)
+        for peer in peers:
+            extra.append(np.isin(player_ids[player_index], list(peer)).astype(int))
+            elow.append(0)
+            ehigh.append(max_overlap)
         for roster in excluded:
             extra.append(np.isin(player_ids[player_index],list(roster)).astype(int))
             elow.append(0)
@@ -258,6 +270,8 @@ def optimize(pool, number=4, max_overlap=7, exclude_uncertain=False, blocked_pai
         assert len(selected)==9 and len({r.fanduel_id for _,r in selected})==9
         assert Counter(slot for slot, _ in selected) == Counter(SLOTS)
         assert sum(int(r.salary) for _,r in selected)<=60000
+        if any(len(peer & {r.fanduel_id for _, r in selected}) > max_overlap for peer in peers):
+            raise ValueError('Solver returned a roster violating submitted-portfolio overlap.')
         if (not required <= {r.fanduel_id for _, r in selected}
                 or forbidden & {r.fanduel_id for _, r in selected}
                 or sum(r.salary >= premium_salary for _, r in selected) < minimum_premium_count):
@@ -309,15 +323,20 @@ def reconcile_entered_lineup(pool, lineup):
     return entries.assign(salary=salaries.astype(int))
 
 
-def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None):
+def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False, time_budget_seconds=None,
+                       objective_column='adjusted_fd_points', peer_rosters=(), max_overlap=7):
     """Rebuild one entered lineup with started players fixed in their original slots."""
+    if objective_column not in ('adjusted_fd_points', 'gpp_objective') or objective_column not in pool:
+        raise ValueError('Late swap requires the active reviewed projection objective.')
     entries = reconcile_entered_lineup(pool, lineup)
+    peers = [reconcile_entered_lineup(pool, roster).fanduel_id.tolist() for roster in peer_rosters]
     closed_players = set(closed_players)
     if not closed_players:
         raise ValueError('Late swap requires at least one closed contest game.')
     fixed = entries.loc[entries.fanduel_id.isin(closed_players), 'fanduel_id'].to_dict()
     replacement = optimize(pool, number=1, fixed_slots=fixed, closed_players=closed_players,
-                           exclude_uncertain=exclude_uncertain, time_budget_seconds=time_budget_seconds)
+                           exclude_uncertain=exclude_uncertain, time_budget_seconds=time_budget_seconds,
+                           objective_column=objective_column, max_overlap=max_overlap, portfolio_rosters=peers)
     if replacement.empty:
         raise ValueError('No legal late-swap lineup fits the locked slots and remaining projected pool.')
     from nba_swap_execution import find_executable_layout, LABELS
@@ -339,8 +358,18 @@ def optimize_late_swap(pool, lineup, closed_players, *, exclude_uncertain=False,
     changed = replacement.fanduel_id.ne(entries.fanduel_id)
     original_points = entries.adjusted_fd_points.round(2)
     points_delta = (replacement.adjusted_fd_points - original_points).round(2)
-    return replacement.assign(
+    result = replacement.assign(
         locked=locked, changed=changed, entered_player=entries.fanduel_name,
         entered_fanduel_id=entries.fanduel_id, entered_salary=entries.salary, entered_fd_points=original_points,
         fd_points_delta=points_delta.where(changed, 0),
     )
+    if objective_column != 'adjusted_fd_points' or peers:
+        scores = pool.set_index('fanduel_id')[objective_column]
+        result['objective_column'] = objective_column
+        result['objective_value'] = result.fanduel_id.map(scores)
+        result['entered_objective_value'] = entries.fanduel_id.map(scores)
+        result['objective_delta'] = (result.objective_value - result.entered_objective_value).where(changed, 0)
+        if peers:
+            result['max_peer_overlap'] = max(len(set(roster).intersection(peer)) for peer in peers)
+            result['peer_overlap_cap'] = max_overlap
+    return result
