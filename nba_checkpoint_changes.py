@@ -77,7 +77,7 @@ def candidate_fingerprint(pool, scope, overlap, exclude, objective):
     fields = list(dict.fromkeys((*CANDIDATE_FIELDS, objective)))
     # Optional solver gates must also invalidate saved candidates. Preserve
     # the distinction between an absent field and a present, false/blank one.
-    for field in ('ceiling_fd_points', 'questionable_hold', 'daily_salary_state', 'daily_salary'):
+    for field in ('ceiling_fd_points', 'ceiling_delivery_hold', 'questionable_hold', 'daily_salary_state', 'daily_salary'):
         if field in pool and field not in fields:
             fields.append(field)
     if 'fallback_projection_applied' in pool and pool.fallback_projection_applied.eq(True).any():

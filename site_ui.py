@@ -1195,6 +1195,7 @@ def render_slate(history_slot):
 
     st.header('3. Challenge and optimize')
     objective = 'adjusted_fd_points'
+    ceiling_delivery = None
     if 'ceiling_fd_points' in scored:
         covered = scored.eligible & scored.adjusted_fd_points.gt(0)
         if exclude:
@@ -1207,7 +1208,37 @@ def render_slate(history_slot):
                                            + settings['reviewed_ceiling_weight'] * scored.ceiling_fd_points)
                 objective = 'gpp_objective'
         else:
-            st.warning('Ceilings must cover the usable pool and be at least the adjusted projection for each player.')
+            from nba_delivery_ceilings import fringe_review, snapshot_key
+
+            st.warning('Strict GPP ceiling coverage is incomplete. Mean-only delivery uses the full selectable pool.')
+            scope_key = snapshot_key(scored, checkpoint_key)
+            selectable_ids = set(solver_pool.loc[solver_pool.solver_decision.eq('selectable'), 'fanduel_id'])
+            with st.expander('Review missing ceilings for minimum-salary players'):
+                st.caption('Add a review note only after checking the player has no positive role or conflicting independent evidence. The review belongs to this exact scored snapshot.')
+                fringe_file = st.file_uploader('Snapshot-bound fringe reviews CSV', type='csv', key='nba_fringe_' + manual_suffix)
+                try:
+                    reviews = read_optional(fringe_file, {'fanduel_id', 'snapshot_sha256', 'review_note'}, id_column='fanduel_id')
+                    ceiling_delivery = fringe_review(scored, selectable_ids, scope_key, reviews)
+                    malformed = ceiling.ceiling_fd_points.astype('string').fillna('').str.strip().ne('') & numeric.isna()
+                    if set(ceiling.loc[malformed, 'fanduel_id']) & set(ceiling_delivery['held_ids']):
+                        ceiling_delivery = fringe_review(scored, selectable_ids, scope_key)
+                except (ValueError, TypeError, AttributeError) as exc:
+                    st.warning(f'Fringe reviews could not be used. {exc}')
+                    ceiling_delivery = fringe_review(scored, selectable_ids, scope_key)
+                review_table = pd.DataFrame(ceiling_delivery['review_rows'])
+                if not review_table.empty:
+                    st.dataframe(review_table, hide_index=True)
+                    st.download_button('Download fringe review template', review_table.to_csv(index=False),
+                                       'nba_fringe_review.csv', 'text/csv', on_click='ignore')
+                if ceiling_delivery['held_ids'] and st.checkbox('Use 75/25 delivery with these reviewed fringe holds',
+                                                               key='nba_fringe_weighted_' + scope_key):
+                    scored = scored.assign(ceiling_delivery_hold=scored.fanduel_id.isin(ceiling_delivery['held_ids']))
+                    settings = POLICY['NBA']
+                    scored['gpp_objective'] = (settings['mean_points_weight'] * scored.adjusted_fd_points
+                                               + settings['reviewed_ceiling_weight'] * scored.ceiling_fd_points)
+                    objective = 'gpp_objective'
+                    st.caption(f"{len(ceiling_delivery['held_ids'])} exact-snapshot holds apply to weighted delivery.")
+                ceiling_delivery['mode'] = 'weighted_fringe_holds' if objective == 'gpp_objective' else 'mean_only'
     if objective == 'adjusted_fd_points':
         st.caption('Ranks by adjusted FanDuel points. Review ceiling, correlation and ownership as GPP inputs become available.')
     else:
@@ -1228,12 +1259,13 @@ def render_slate(history_slot):
         elif not complete:
             st.info('NBA tip times could not be verified for every contest game. Confirm the contest lock in FanDuel.')
     direct_artifacts = ('nba_direct_swap_options.csv', 'nba_direct_swap_receipt.json')
+    swap_artifacts = ('nba_entered_swap.csv', 'nba_swap_actions.json', 'nba_late_swap_objective.json')
     swap_archives = ('nba_saved_direct_swap_review.json', 'nba_saved_late_swap_review.json')
     save_stage('NBA','lock_and_swaps','partial',
                {'nba_game_locks.json':json.dumps(dict(schedule=schedule, started=sorted(started),
                                                      verified_league_schedule=complete)).encode()},
                'League tip times recorded when available. Operator contest lock and entered slots require review.',
-               retain=('nba_contingencies.json','nba_entered_swap.csv','nba_swap_actions.json', *direct_artifacts))
+               retain=('nba_contingencies.json', *swap_artifacts, *direct_artifacts))
     tips = []
     if complete:
         scoped = set(pool.game.map(matchup_key))
@@ -1340,14 +1372,42 @@ def render_slate(history_slot):
                     roster = pd.DataFrame({'slot': SLOTS, 'fanduel_id': choices})
             if roster is not None:
                 roster_hash = sha256(roster[['slot', 'fanduel_id']].to_csv(index=False).encode()).hexdigest()
-                swap_key = (prepared_key, signature, roster_hash, tuple(sorted(started)))
+                peer_upload = st.file_uploader('Other submitted model entries CSV', type='csv', key='nba_swap_peer_entries')
+                st.caption('For portfolio overlap checks, include entry, slot and fanduel_id for each other submitted model entry.')
+                peers = ()
+                peer_rows = []
+                peer_ok = True
+                try:
+                    peer_csv = read_optional(peer_upload, {'entry', 'slot', 'fanduel_id'}, id_column='fanduel_id')
+                    if peer_csv is not None:
+                        from model import reconcile_entered_lineup
+
+                        groups = peer_csv.entry.astype('string').str.strip().fillna('')
+                        if not 1 <= groups.nunique() <= 3 or groups.eq('').any():
+                            raise ValueError('Provide one to three exact peer entry IDs.')
+                        peers = tuple(reconcile_entered_lineup(scored, group) for _, group in peer_csv.groupby(groups, sort=True))
+                        peer_rows = [peer[['slot', 'fanduel_id']].to_dict('records') for peer in peers]
+                except (ValueError, TypeError) as exc:
+                    peer_ok = False
+                    st.error(f'Other entries could not be reconciled. {exc}')
+                swap_key = (prepared_key, signature, roster_hash, tuple(sorted(started)), json.dumps(peer_rows))
+                st.caption('Late-swap objective: 75/25 reviewed GPP upside.' if objective == 'gpp_objective'
+                           else 'Late-swap objective: reviewed mean FanDuel points.')
                 from nba_swap_execution import LABELS, direct_replacement_options
                 target_slot = st.selectbox('Entered slot to replace', LABELS, index=None, key='nba_direct_swap_slot')
-                if st.button('Compare direct replacements', key='nba_direct_swap_run', disabled=target_slot is None):
+                if st.button('Compare direct replacements', key='nba_direct_swap_run', disabled=target_slot is None or not peer_ok):
                     st.session_state.pop('nba_direct_swap_result', None)
                     try:
                         options = direct_replacement_options(scored, roster, target_slot, locked_ids,
                                                              exclude_uncertain=exclude)
+                        for peer in peers if not options.empty else ():
+                            other = set(peer.fanduel_id)
+                            options = options.loc[options.apply(lambda row: len(other & (
+                                set(roster.fanduel_id) - {row.out_id} | {row.in_id})) <= overlap, axis=1).astype(bool)]
+                        if objective == 'gpp_objective' and not options.empty:
+                            values = scored.set_index('fanduel_id')[objective]
+                            options = options.assign(objective_delta=options.in_id.map(values) - options.out_id.map(values))
+                            options = options.sort_values(['objective_delta', 'in_id'], ascending=[False, True], kind='stable')
                         checked_schedule = public_slate_schedule(slate)
                         checked = datetime.now(ET)
                         checked_started, checked_complete = started_contest_games(
@@ -1364,13 +1424,13 @@ def render_slate(history_slot):
                                 'reviewed_at': checked.isoformat(), 'slot': target_slot,
                                 'entered_lineup': roster[['slot', 'fanduel_id']].to_dict('records'),
                                 'review_signature': signature, 'started_games': sorted(started),
-                                'options': len(options),
+                                'options': len(options), 'objective': objective, 'max_overlap': overlap,
+                                'peer_entries': peer_rows,
                             }).encode(),
                         }
                         save_stage('NBA', 'lock_and_swaps', 'partial', direct_evidence,
                                    'Direct replacements reviewed with exact entered slots, current lock checks and contest salaries.',
-                                   retain=('nba_game_locks.json','nba_contingencies.json',
-                                           'nba_entered_swap.csv','nba_swap_actions.json'))
+                                   retain=('nba_game_locks.json','nba_contingencies.json', *swap_artifacts))
                         archive_swap_review(swap_archives[0], checked, direct_evidence)
                 direct = st.session_state.get('nba_direct_swap_result')
                 if direct is not None and direct[:2] == (swap_key, target_slot):
@@ -1379,7 +1439,7 @@ def render_slate(history_slot):
                     else:
                         st.caption(f'Salary and reviewed points as of {direct[3]:%I:%M:%S %p ET}. Verify FanDuel locks before editing.')
                         st.dataframe(direct[2], hide_index=True)
-                if started and st.button('Find strongest legal lineup', key='slate_late_swap_run'):
+                if started and st.button('Find strongest legal lineup', key='slate_late_swap_run', disabled=not peer_ok):
                     st.session_state.pop('late_swap_result', None)
                     try:
                         current = datetime.now(ET)
@@ -1403,13 +1463,21 @@ def render_slate(history_slot):
                         if budget <= 0:
                             raise ValueError('Too close to the next game lock for a new late-swap solve.')
                         swap = optimize_late_swap(scored, roster, locked_ids, exclude_uncertain=exclude,
-                                                  time_budget_seconds=budget)
+                                                  time_budget_seconds=budget, objective_column=objective,
+                                                  peer_rosters=peers, max_overlap=overlap)
                         fresh_started, fresh_complete = started_contest_games(
                             public_slate_schedule(slate), pool.game, datetime.now(ET))
                         if not fresh_complete or fresh_started != started:
                             raise ValueError('Game locks changed during optimization; refresh before applying any swaps.')
                     except ValueError as exc:
                         st.error(str(exc))
+                        blocked = dict(status='blocked', reason=str(exc), objective=objective,
+                                       max_overlap=overlap, peer_entries=peer_rows,
+                                       entered_lineup=roster[['slot', 'fanduel_id']].to_dict('records'),
+                                       started_games=sorted(started), review_signature=signature)
+                        save_stage('NBA', 'lock_and_swaps', 'partial', {swap_artifacts[2]:json.dumps(blocked).encode()},
+                                   'Late swap blocked for the entered lineup. Check current locks and the reviewed pool.',
+                                   retain=('nba_game_locks.json', 'nba_contingencies.json', *direct_artifacts))
                     else:
                         st.session_state['late_swap_result'] = (swap_key, swap)
                 saved_swap = st.session_state.get('late_swap_result')
@@ -1435,8 +1503,12 @@ def render_slate(history_slot):
                     if steps is None:
                         st.warning('No verified direct replacement sequence found within the search limit. Keep your current entry.')
                     else:
-                        swap_evidence = {'nba_entered_swap.csv': swap.to_csv(index=False).encode(),
-                                         'nba_swap_actions.json': json.dumps(steps, default=str).encode()}
+                        swap_evidence = {swap_artifacts[0]:swap.to_csv(index=False).encode(),
+                                         swap_artifacts[1]:json.dumps(steps, default=str).encode(),
+                                         swap_artifacts[2]:json.dumps(dict(
+                                             objective=objective, max_overlap=overlap, peer_entries=peer_rows,
+                                             status='reviewed_alternative' if steps else 'no_change',
+                                             started_games=sorted(started), review_signature=signature)).encode()}
                         save_stage('NBA','lock_and_swaps','partial', swap_evidence,
                                    'Entered roster, locked slots and an executable late-swap sequence were checked.',
                                    retain=('nba_game_locks.json','nba_contingencies.json', *direct_artifacts))
@@ -1530,7 +1602,11 @@ def render_slate(history_slot):
                     save_stage('NBA','optimization','passed' if reusable and projection_ready else 'partial',
                                {'nba_candidates.csv':result[0].to_csv(index=False).encode(),
                                 'nba_fanduel_upload.csv':fanduel_upload_csv(result[0]),
-                                'nba_solver_settings.json':json.dumps(st.session_state['slate_optimizer_execution'][1]).encode()},
+                                'nba_solver_settings.json':json.dumps(st.session_state['slate_optimizer_execution'][1]).encode(),
+                                **({'nba_ceiling_delivery_review.json':json.dumps(ceiling_delivery).encode(),
+                                    'nba_delivery_solver_pool.csv':optimizer_pool_report(
+                                         scored, exclude_uncertain=exclude).to_csv(index=False).encode()}
+                                   if ceiling_delivery is not None else {})},
                                'Generated legal candidates on the documented selectable pool.')
                     save_stage('NBA','challengers','partial',
                                {'nba_alternative.csv':result[2].to_csv(index=False).encode() or b'\n',
@@ -1927,8 +2003,7 @@ def render_slate(history_slot):
                                    {'nba_contingencies.json':json.dumps(
                                        {**report,'scenarios':frozen_scenarios},default=str).encode()},
                                    'Conditional scratch alternatives saved. Verify operator lock and entered slots before swapping.',
-                                   retain=('nba_game_locks.json','nba_entered_swap.csv','nba_swap_actions.json',
-                                           *direct_artifacts))
+                                   retain=('nba_game_locks.json', *swap_artifacts, *direct_artifacts))
                     except (ValueError, KeyError) as exc:
                         st.warning(str(exc))
                 saved = st.session_state.get('slate_contingencies_result')
