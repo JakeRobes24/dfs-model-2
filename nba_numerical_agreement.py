@@ -1,0 +1,195 @@
+"""Bounded experimental agreement for DAILY-backed NBA forecasts."""
+from collections import defaultdict
+from math import isfinite
+from statistics import median
+import json
+import re
+
+import pandas as pd
+
+from evidence import publication_times
+from nba_missing_baseline import usable_daily
+
+
+STRONG = 0.40
+REASONABLE = 0.20
+UNDOCUMENTED = 0.10
+UNCERTAIN = {'o', 'out', 'd', 'doubtful', 'q', 'questionable', 'gtd', 'inactive', 'suspended'}
+UNKNOWN = {'', 'unknown', 'unspecified', 'unverified', 'undocumented'}
+EXPECTATION = {'mean', 'expected_value', 'expected_points', 'expected_minutes', 'average'}
+
+
+def _tag(value):
+    return str(value).strip().casefold().replace(' ', '_') if value is not None else ''
+
+
+def _number(value):
+    try:
+        return float(value) if not isinstance(value, bool) else float('nan')
+    except (TypeError, ValueError, OverflowError):
+        return float('nan')
+
+
+def _vote(row, channel, family, as_of, news):
+    supplied_capture = row.get('numerical_capture')
+    capture = supplied_capture if isinstance(supplied_capture, dict) else {}
+    value = _number(row.get(channel))
+    basis = _tag(row.get('projection_basis') or capture.get('projection_basis'))
+    statistic = _tag(row.get('forecast_statistic') or capture.get('forecast_statistic'))
+    explicit_publication = row.get('published_at')
+    captured_publication = capture.get('published_at')
+    published, retrieved, capture_time, direct_clock, captured_clock = publication_times(pd.Series([
+        explicit_publication or captured_publication, row.get('retrieved_at') or capture.get('retrieved_at'),
+        capture.get('retrieved_at'), explicit_publication, captured_publication,
+    ]))
+    # Legacy DFF/RotoGrinders rows carried an unconditional label together
+    # with a false attestation. The label never upgrades the documentation.
+    verified = (basis == 'unconditional' and row.get('fallback_basis_attested') is not False
+                and statistic in EXPECTATION)
+    probability = _number(row.get('play_probability'))
+    witness = (channel == 'points' and family == 'propsims' and statistic == 'overall_median'
+               and basis == 'unconditional' and row.get('fallback_basis_attested') is not False
+               and 0.95 <= probability <= 1)
+    report = dict(source=row['source'], family=family, value=float(value) if isfinite(value) else None,
+                  published_at=published.isoformat() if pd.notna(published) else None,
+                  retrieved_at=retrieved.isoformat() if pd.notna(retrieved) else None,
+                  capture_sha256=capture.get('sha256'), basis=basis or 'undocumented',
+                  statistic=statistic or 'undocumented', documented_expectation=verified,
+                  play_probability=float(probability) if isfinite(probability) else None,
+                  role='corroboration_only' if witness else 'estimate')
+    expected_url = (f"{row['source']}/{as_of.date().isoformat()}" if family == 'nba-house' else row['source'])
+    if supplied_capture is not None and (not isinstance(supplied_capture, dict)
+            or capture.get('url') != expected_url
+            or not re.fullmatch(r'[a-fA-F0-9]{64}', str(capture.get('sha256', '')))):
+        reason = 'Malformed source capture'
+    elif capture.get('slate_date') not in (None, as_of.date().isoformat()):
+        reason = 'Capture is for a different slate'
+    elif captured_publication is not None and (pd.isna(captured_clock)
+            or explicit_publication is not None and direct_clock != captured_clock):
+        reason = 'Contradictory publisher clocks'
+    elif (pd.isna(published) or pd.isna(retrieved) or not published <= retrieved <= as_of
+          or pd.notna(capture_time) and not published <= capture_time <= as_of):
+        reason = 'Missing or incompatible publication and retrieval times'
+    elif published < as_of - pd.Timedelta(hours=6):
+        reason = 'Stale publication'
+    elif pd.notna(news) and published < news:
+        reason = 'Predates reviewed player or team change'
+    elif (_tag(row.get('conditional_on_playing')) in {'true', '1', '1.0', 'yes'}
+          or _tag(row.get('evidence_status')) in {'unreliable', 'incompatible', 'rejected', 'conflicted'}
+          or row.get('reliable') is False or basis not in UNKNOWN | {'unconditional'}):
+        reason = 'Explicitly conditional, unreliable or incompatible evidence'
+    elif channel == 'points' and statistic not in EXPECTATION | UNKNOWN and not witness:
+        reason = 'Non-mean statistic is incompatible with a direct FD adjustment'
+    elif channel == 'minutes' and statistic not in EXPECTATION | UNKNOWN | {'overall_median'}:
+        reason = 'Incompatible workload statistic'
+    elif (row.get('official') is True or report['value'] is None
+          or not 0 < value <= (150 if channel == 'points' else 48)):
+        reason = 'Outside supported numerical range'
+    elif _tag(row.get('status')) in UNCERTAIN or (row.get('play_probability') is not None
+                                                  and not 0.90 <= probability <= 1):
+        reason = 'Source indicates availability risk'
+    elif witness:
+        reason = 'Eligible high-participation median for corroboration only'
+    else:
+        reason = 'Eligible vote' if verified else 'Eligible conservative reference with limited documentation'
+    return dict(report, reason=reason)
+
+
+def _review(rows, baseline, max_gap):
+    by_family = defaultdict(list)
+    for row in rows:
+        by_family[row['family']].append(row)
+    votes = []
+    for rows in by_family.values():
+        latest = max((row['published_at'] for row in rows if row['published_at']), default=None)
+        current = [row for row in rows if row['published_at'] == latest]
+        eligible = [row for row in current if row['reason'].startswith('Eligible')]
+        # An incompatible or conflicting latest snapshot cannot revive an older vote.
+        if len(eligible) != len(current) or len({(row['value'], row['role']) for row in eligible}) != 1:
+            if eligible:
+                return None, 'Conflicting latest evidence from one source family'
+            continue
+        votes.append(min(eligible, key=lambda row: row['documented_expectation']))
+    targets = [row for row in votes if row['role'] == 'estimate']
+    if len(targets) >= 2:
+        votes = targets
+    if not targets or len(votes) < 2:
+        return None, 'Fewer than two fresh eligible source families'
+    values = [row['value'] for row in votes]
+    spread = max(values) - min(values)
+    if spread > 3 + 1e-9:
+        return None, 'Source spread exceeds three and requires review'
+    estimate = float(median(row['value'] for row in targets))
+    if abs(estimate - baseline) >= max_gap:
+        return None, 'Consensus differs materially from DAILY and requires review'
+    weight = STRONG if spread <= 2 + 1e-9 else REASONABLE
+    if not all(row['documented_expectation'] for row in votes):
+        weight = min(weight, UNDOCUMENTED)
+    return dict(estimate=estimate, weight=weight, spread=spread, votes=votes), ''
+
+
+def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap):
+    """Select one adjustment lane and preserve strict outputs and the evidence trail."""
+    as_of = pd.Timestamp(as_of)
+    checked = {'points': defaultdict(list), 'minutes': defaultdict(list)}
+    for channel, rows in [('points', projections), ('minutes', evidence)]:
+        for row in rows:
+            family = families[channel].get(row.get('source'))
+            if family is None or row.get(channel) is None:
+                continue
+            pid = row['fanduel_id']
+            checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid)))
+
+    result = scored.copy()
+    result['agreement_strict_fd_points'] = result.adjusted_fd_points
+    result['agreement_strict_minutes'] = result.adjusted_minutes
+    result['agreement_channel'] = ''
+    result['agreement_reason'] = ''
+    result['agreement_weight'] = 0.0
+    result['agreement_evidence_json'] = '[]'
+    eligible_baseline = usable_daily(result)
+    for i, player in result.iterrows():
+        observations = {key: ledger.get(player.fanduel_id, []) for key, ledger in checked.items()}
+        reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap),
+                   'minutes': _review(observations['minutes'], player.projected_minutes, 6)} if eligible_baseline.at[i] else {}
+        result.at[i, 'agreement_evidence_json'] = json.dumps(
+            {'observations': observations, 'lanes': reviews}, sort_keys=True)
+        if not bool(player.eligible) or {_tag(player.injury_flag), _tag(player.prelock_status)} & UNCERTAIN:
+            reason = 'Availability or eligibility hold'
+        elif not eligible_baseline.at[i]:
+            reason = 'No usable DAILY baseline'
+        elif player.minutes_method != 'DAILY_only_unverified':
+            reason = 'Existing minutes or status adjustment takes priority'
+        else:
+            choices = {channel: review for channel, (review, _) in reviews.items() if review is not None}
+            if {'points', 'minutes'} <= set(choices) and (
+                    (choices['points']['estimate'] - player.projected_fd_points)
+                    * (choices['minutes']['estimate'] - player.projected_minutes) < 0):
+                reason = 'Point and minute lanes imply opposing adjustments and require review'
+            elif not choices:
+                reason = ' | '.join(f'{channel}: {note}' for channel, (_, note) in reviews.items())
+            else:
+                channel = max(choices, key=lambda key: (choices[key]['weight'], key == 'minutes'))
+                chosen = choices[channel]
+                estimate, weight = chosen['estimate'], chosen['weight']
+                if channel == 'minutes':
+                    minutes = (1 - weight) * player.projected_minutes + weight * estimate
+                    points = player.fppm * minutes
+                    result.at[i, 'adjusted_minutes'] = minutes
+                    result.at[i, 'minutes_method'] = 'experimental_minutes_agreement'
+                else:
+                    points = (1 - weight) * player.projected_fd_points + weight * estimate
+                result.at[i, 'adjusted_fd_points'] = points
+                result.at[i, 'blended_fd_points'] = points if channel == 'points' else float('nan')
+                result.at[i, 'blend_status'] = f'Experimental {channel} agreement applied'
+                result.at[i, 'projection_method'] = f'{1 - weight:.0%} DAILY / {weight:.0%} experimental {channel} agreement'
+                result.at[i, 'agreement_channel'] = channel
+                result.at[i, 'agreement_weight'] = weight
+                tier = 'Strong' if chosen['spread'] <= 2 + 1e-9 else 'Reasonable'
+                reason = f'{tier} agreement from {len(chosen["votes"])} families at {weight:.0%} weight'
+                if weight == UNDOCUMENTED:
+                    reason += ' with a documentation cap'
+                if any(vote['role'] == 'corroboration_only' for vote in chosen['votes']):
+                    reason += '. High-participation median used only to corroborate'
+        result.at[i, 'agreement_reason'] = reason
+    return result

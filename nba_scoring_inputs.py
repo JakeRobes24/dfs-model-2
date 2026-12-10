@@ -25,6 +25,18 @@ NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD)
 MAX_BYTES = 8 * 1024 * 1024
 
 
+def agreement_widget_key(slate, contest, daily):
+    return f'nba_agreement_{slate}_{sha256(contest).hexdigest()}_{sha256(daily).hexdigest()}'
+
+
+def agreement_options(policy, points=None, minutes=None):
+    if policy == 'strict':
+        return {}
+    if policy != 'agreement':
+        raise ValueError('Unknown NBA numerical research policy.')
+    return dict(numerical_policy=policy, agreement_points=points or [], agreement_minutes=minutes or [])
+
+
 def _scalar(value):
     if value is None or value is pd.NA or value is pd.NaT:
         return None
@@ -63,7 +75,8 @@ def _restore_frame(data):
 
 def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points, *,
                            manual_minutes=None, manual_history=None,
-                           include_questionable=False, model_revision=None):
+                           include_questionable=False, model_revision=None,
+                           numerical_policy='strict', agreement_points=None, agreement_minutes=None):
     stamp = pd.Timestamp(as_of)
     if pd.isna(stamp) or stamp.tzinfo is None:
         raise ValueError('Scoring receipt needs an aware original review cutoff.')
@@ -76,7 +89,8 @@ def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points,
                    model_revision=model_revision, include_questionable=include_questionable,
                    history=_frame(history), notes=_scalar(notes), points=_scalar(points),
                    manual_minutes=_frame(manual_minutes), manual_history=_frame(manual_history),
-                   scope='offline score reproduction only; source truth and pre-tip timing not certified')
+                   scope='offline score reproduction only; source truth and pre-tip timing not certified',
+                   **_scalar(agreement_options(numerical_policy, agreement_points, agreement_minutes)))
     raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
     if len(raw) > MAX_BYTES:
         raise ValueError('Scoring input receipt exceeds 8 MiB.')
@@ -102,5 +116,7 @@ def replay_scoring_inputs(raw, contest, daily, slate, *, expected_model_revision
     scored, audit = score_slate(pool, _restore_frame(data['history']), data['notes'],
                                data['points'], stamp,
                                manual_minutes=_restore_frame(data['manual_minutes']),
-                               manual_history=_restore_frame(data['manual_history']))
+                               manual_history=_restore_frame(data['manual_history']),
+                               **agreement_options(data.get('numerical_policy', 'strict'), data.get('agreement_points'),
+                                                   data.get('agreement_minutes')))
     return mark_conditional_pool(scored, data['include_questionable']), audit

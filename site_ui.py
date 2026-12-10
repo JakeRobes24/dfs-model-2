@@ -676,19 +676,27 @@ def render_slate(history_slot):
             return
     now = datetime.now(ET)
     scoring_as_of = now
+    from nba_scoring_inputs import (ARTIFACT as SCORING_INPUTS, agreement_options, agreement_widget_key,
+                                    capture_scoring_inputs)
+
+    experiment = st.checkbox('Use experimental numerical agreement', value=False,
+                             key=agreement_widget_key(slate, contest_bytes, daily_bytes),
+                             help='Test bounded independent point or minutes agreement with a positive DAILY baseline.')
+    numerical = agreement_options('agreement' if experiment else 'strict',
+                                  match_public(pool, [*projections, *saved_points], slate=slate) if experiment else None,
+                                  match_public(pool, [*notes, *saved_notes], slate=slate) if experiment else None)
     scored, audit = score_slate(pool, historical, matched_notes, matched_points, scoring_as_of,
-                              manual_minutes=minutes, manual_history=minutes_history)
+                              manual_minutes=minutes, manual_history=minutes_history, **numerical)
     include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
                                        value=False, key='slate_conditional_' + binding[0])
     scored = mark_conditional_pool(scored, include_questionable)
-    from nba_scoring_inputs import ARTIFACT as SCORING_INPUTS, capture_scoring_inputs
     scoring_receipt = None
     try:
         scoring_receipt = capture_scoring_inputs(
             contest_bytes, daily_bytes, slate, scoring_as_of, historical, matched_notes, matched_points,
             manual_minutes=minutes, manual_history=minutes_history,
             include_questionable=include_questionable,
-            model_revision=st.session_state['nba_execution'][0]['model_version'])
+            model_revision=st.session_state['nba_execution'][0]['model_version'], **numerical)
     except (ValueError, TypeError, KeyError) as exc:
         st.warning(f'Scoring input receipt unavailable: {exc}')
     if frozen_review is not None:
@@ -721,14 +729,28 @@ def render_slate(history_slot):
     st.session_state['slate_reviewed_checkpoint'] = (checkpoint_key, scored.copy(deep=True))
     solver_pool = optimizer_pool_report(scored, exclude_uncertain=exclude)
     selectable = int(solver_pool.solver_decision.eq('selectable').sum())
+    agreement_files = {}
+    if experiment:
+        fields = ['fanduel_id', 'fanduel_name', 'team', 'game', 'projected_minutes', 'projected_fd_points',
+                  'adjusted_minutes', 'adjusted_fd_points', *(field for field in scored if field.startswith('agreement_'))]
+        agreement_review = scored[fields]
+        agreement_files['nba_agreement_review.csv'] = agreement_review.to_csv(index=False).encode()
+        changed = scored.adjusted_fd_points.ne(scored.agreement_strict_fd_points) & scored.agreement_weight.gt(0)
+        st.caption(f'Experimental agreement changed {int(changed.sum())} projections compared with the strict review.')
+        with st.expander('Compare experimental agreement with strict projections'):
+            st.dataframe(agreement_review, hide_index=True)
+            st.download_button('Download full agreement review', agreement_files['nba_agreement_review.csv'],
+                               'nba_agreement_review.csv', 'text/csv', on_click='ignore')
     save_stage('NBA','eligibility','passed',{'nba_solver_pool.csv':solver_pool.to_csv(index=False).encode()},
                f'{selectable}/{len(solver_pool)} original rows selectable. Each other row has a reason.')
     save_stage('NBA','projection_review','partial' if missing else 'passed',
                {'nba_reviewed_scores.csv':scored.to_csv(index=False).encode(),
                 'nba_reviewed_news.csv':audit.to_csv(index=False).encode(),
                 'nba_review_settings.json':json.dumps({'max_overlap':overlap, 'exclude_low_confidence':exclude,
-                        'include_questionable_scenario':include_questionable}).encode(),
-                **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {}), **numerical_uploads},
+                        'include_questionable_scenario':include_questionable,
+                        **({'numerical_policy': 'agreement'} if experiment else {})}).encode(),
+                **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {}), **numerical_uploads,
+                **agreement_files},
                f'{missing} eligible players have no positive usable forecast. DAILY and source decisions retained.')
     st.caption(f'{selectable}/{len(solver_pool)} contest rows selectable under the current settings.')
     needs_baseline = scored.loc[~scored.daily_baseline_usable]
@@ -1324,6 +1346,8 @@ def render_slate(history_slot):
                                               overlap, exclude, objective)
     except ValueError:
         candidate_key = signature
+    if experiment:
+        candidate_key = sha256(f'{candidate_key}:numerical-agreement-v1'.encode()).hexdigest()
     near_first_tip = bool(tips) and min(map(pd.Timestamp, tips)) - now <= timedelta(
         minutes=POLICY['minutes_before_first_lock']['late_news_only'])
 
@@ -1599,6 +1623,7 @@ def render_slate(history_slot):
                         'slots': SLOTS, 'optimized_at_utc': datetime.now(timezone.utc).isoformat(),
                         'input_signature': signature,
                         'solver_proven': reusable,
+                        **({'numerical_policy': 'agreement'} if experiment else {}),
                     })
                     projection_ready = st.session_state['nba_execution'][0]['stages']['projection_review']['status']=='passed'
                     save_stage('NBA','optimization','passed' if reusable and projection_ready else 'partial',

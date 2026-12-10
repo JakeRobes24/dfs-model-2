@@ -164,9 +164,15 @@ def restore_controls(sport, *, on_continue=None):
                     st.session_state[f'{name}_save_receipt'] = {
                         'scope':scope,'revision':revision,'status':'verified','checked_at':_now()}
                 if sport=='NBA':
+                    from datetime import date
+                    from nba_scoring_inputs import agreement_widget_key
+
                     st.session_state.pop('nba_saved_research', None)
                     binding = tuple(sha256(files[n]).hexdigest() for n in ('contest.csv', 'daily.csv'))
                     st.session_state['slate_conditional_' + binding[0]] = settings.get('include_questionable_scenario') is True
+                    agreement_key = agreement_widget_key(date.fromisoformat(manifest['slate_date']),
+                                                        files['contest.csv'], files['daily.csv'])
+                    st.session_state[agreement_key] = settings.get('numerical_policy') == 'agreement'
                     if 'nba_frozen_research.json' in files:
                         st.session_state['nba_saved_research'] = (binding, files['nba_frozen_research.json'])
                     st.session_state['nba_recovered_candidate_execution'] = (

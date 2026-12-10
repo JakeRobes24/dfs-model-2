@@ -1368,9 +1368,14 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
     return result
 
 
-def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None):
+def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None,
+                numerical_policy='strict', agreement_points=None, agreement_minutes=None):
     """Keep DAILY as the baseline and apply only bounded, corroborated changes."""
     from slate_execution import POLICY
+    if numerical_policy not in {'strict', 'agreement'}:
+        raise ValueError('Unknown NBA numerical projection policy')
+    if numerical_policy == 'agreement' and not {'team', 'game'} <= set(pool):
+        raise ValueError('Experimental NBA agreement requires exact team and game identities')
     weights = POLICY['NBA']
     pool = pool.copy()
     history = history.copy()
@@ -1571,4 +1576,23 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     role_changed = result.prelock_starter.eq('starter') & result.prelock_role.eq('Projected bench')
     result.loc[role_changed, 'research_attention'] += 'Role change: confirmed starter against bench estimate. '
     result.loc[~result.adjusted_fd_points.gt(0) & result.eligible, 'research_attention'] += 'Missing usable points. '
+    if numerical_policy == 'agreement':
+        from nba_numerical_agreement import apply_numerical_agreement
+
+        slate_time = pd.Timestamp(as_of).tz_convert(ET)
+        slate = slate_time.date()
+        # A newly confirmed role can change teammates' opportunity too. The
+        # experiment demands post-confirmation publication on that team.
+        role_changes = changes.state.map(lambda states: bool(states.intersection({'starter', 'bench'}))).astype(bool)
+        starter_news = changes.loc[role_changes]
+        starter_cutoff = starter_news.groupby(starter_news.fanduel_id.map(teams)).observed_at.max()
+        starter_team_cutoffs = starter_cutoff.reindex(teams).set_axis(teams.index)
+        experimental_cutoff = pd.concat([latest_news, starter_team_cutoffs], axis=1).max(axis=1).dropna()
+        result = apply_numerical_agreement(
+            result, match_public(pool, evidence if agreement_minutes is None else agreement_minutes, slate=slate),
+            match_public(pool, projections if agreement_points is None else agreement_points, slate=slate),
+            slate_time, experimental_cutoff, max_point_gap=weights['point_consensus_max_disagreement'],
+            families={'points': POINT_SOURCE_GROUPS, 'minutes': {
+                RW_MINUTES: 'rotowire', PROPSIMS: 'propsims', ROTOGRINDERS: 'rotogrinders', NBA_HOUSE: 'nba-house',
+            }})
     return result, audit
