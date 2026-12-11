@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from nba_simulation_evidence import recover_draw_archive
+from nba_simulation import simulation_roster_columns
 from slate_execution import checkpoint_key
 
 
@@ -47,14 +48,15 @@ def grade_saved_simulation(execution, pool, actuals, *, slate, contest):
     if not set(actuals.fanduel_id)<=set(pool.fanduel_id):
         raise ValueError('Outcome identities outside selected contest pool')
     observed=actuals.set_index('fanduel_id')
-    rosters=players[['lineup','fanduel_id']]
+    rosters=players[simulation_roster_columns(players)]
     totals=draws._lineup_totals(rosters)
     candidate_ranges=pd.DataFrame(receipt['ranges']).set_index('lineup')
     scores={};rows=[]
     for label,roster in rosters.groupby('lineup',sort=False):
         status=[]
         values=[]
-        for pid in roster.fanduel_id:
+        multipliers = roster.get('score_multiplier', pd.Series(1.0, index=roster.index))
+        for pid, multiplier in zip(roster.fanduel_id, multipliers):
             if pid not in observed.index:
                 status.append('missing outcome')
                 continue
@@ -70,7 +72,7 @@ def grade_saved_simulation(execution, pool, actuals, *, slate, contest):
             elif r.outcome!='Played' or not np.isfinite(fp) or not np.isfinite(minutes) or not 0<minutes<=60:
                 status.append('unresolved outcome')
             else:
-                values.append(float(fp))
+                values.append(float(fp) * float(multiplier))
         lo,mid,hi=map(float,np.quantile(totals[label],[.1,.5,.9]))
         row=dict(lineup=label,p10=lo,p50=mid,p90=hi,reviewed_fd=float(candidate_ranges.loc[label,'reviewed_fd']),
                  actual=None,covered=None,interval_score=None,absolute_mean_error=None,

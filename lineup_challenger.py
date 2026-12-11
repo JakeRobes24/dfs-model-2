@@ -4,8 +4,8 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
-from model import SLOTS, allowed_slots, optimize
-from nba_classic_rules import validate_team_roster
+from model import (allowed_slots, optimize, point_multiplier, roster_slots, slot_salary,
+                   validate_roster_teams)
 
 
 def challenge_lineups(pool, proposed, *, include_ceiling=False, exclude_uncertain=False):
@@ -16,6 +16,8 @@ def challenge_lineups(pool, proposed, *, include_ceiling=False, exclude_uncertai
     if pool.fanduel_id.isna().any() or pool.fanduel_id.duplicated().any():
         raise ValueError('Pool requires unique FanDuel IDs')
     pool = pool.set_index('fanduel_id', drop=False)
+    slots = roster_slots(pool)
+    size = len(slots)
     eligible = pool[pool.eligible & pool.adjusted_fd_points.gt(0)]
     if exclude_uncertain:
         eligible = eligible[~eligible.confidence.isin(['low', 'missing'])]
@@ -33,8 +35,8 @@ def challenge_lineups(pool, proposed, *, include_ceiling=False, exclude_uncertai
     for label, group in proposed.groupby('lineup', sort=False):
         ids = set(group.fanduel_id)
         errors = []
-        if len(ids) != 9 or Counter(group.slot) != Counter(SLOTS):
-            errors.append('Roster requires nine unique players and all nine slots')
+        if len(ids) != size or Counter(group.slot) != Counter(slots):
+            errors.append(f'Roster requires {size} unique players and every native slot')
         for row in group.itertuples():
             if row.fanduel_id not in pool.index:
                 errors.append(f'{row.fanduel_id}: not on contest slate')
@@ -43,12 +45,18 @@ def challenge_lineups(pool, proposed, *, include_ceiling=False, exclude_uncertai
             elif row.slot not in allowed_slots(pool.at[row.fanduel_id, 'roster_eligibility']):
                 errors.append(f'{row.fanduel_id}: not eligible for {row.slot}')
         distinct = pool.loc[pool.index.isin(ids)]
-        salary = int(distinct.salary.sum()) if len(distinct) == 9 else None
+        salary = None
+        if len(distinct) == size and Counter(group.slot) == Counter(slots):
+            costs = [slot_salary(pool.loc[row.fanduel_id], row.slot) for row in group.itertuples()]
+            if all(pd.notna(value) for value in costs):
+                salary = int(sum(costs))
+            else:
+                errors.append('Missing contest slot salary')
         if salary is not None and salary > 60000:
             errors.append('Salary exceeds $60,000')
-        if len(distinct) == 9:
+        if len(distinct) == size:
             try:
-                if not validate_team_roster(pool, distinct.fanduel_id):
+                if not validate_roster_teams(pool, distinct.fanduel_id):
                     errors.append('Team restrictions unverified: legacy pool has no team data')
             except ValueError as exc:
                 errors.append(str(exc))
@@ -58,10 +66,17 @@ def challenge_lineups(pool, proposed, *, include_ceiling=False, exclude_uncertai
         audits.append(known)
         for objective in objectives:
             best = optimize(eligible.reset_index(drop=True), number=1,
-                            exclude_rosters=(ids,), objective_column=objective) if len(eligible) >= 9 else pd.DataFrame()
+                            exclude_rosters=(ids,), objective_column=objective) if len(eligible) >= size else pd.DataFrame()
             best_ids = best.fanduel_id.tolist() if not best.empty else []
-            base_score = float(eligible.loc[list(ids), objective].sum()) if not errors else None
-            best_score = float(eligible.loc[best_ids, objective].sum()) if best_ids else None
+            if 'MVP' in slots:
+                def total(roster):
+                    return float(sum(eligible.at[row.fanduel_id, objective] * point_multiplier(row.slot)
+                                     for row in roster.itertuples()))
+                base_score = total(group) if not errors else None
+                best_score = total(best) if best_ids else None
+            else:
+                base_score = float(eligible.loc[list(ids), objective].sum()) if not errors else None
+                best_score = float(eligible.loc[best_ids, objective].sum()) if best_ids else None
             summaries.append(dict(lineup=label, objective=objective, proposed_salary=salary,
                                   proposed_score=base_score, alternative_score=best_score,
                                   difference=best_score - base_score if best_score is not None and base_score is not None else None,

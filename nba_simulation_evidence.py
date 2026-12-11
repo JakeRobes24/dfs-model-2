@@ -11,7 +11,7 @@ from zipfile import ZipFile, BadZipFile
 import numpy as np
 import pandas as pd
 
-from nba_simulation import OutcomeDraws
+from nba_simulation import OutcomeDraws, simulation_roster_columns
 
 TRAINING_FIELDS=('slate_date','fanduel_id','eligible','daily_minutes','daily_points',
                  'actual_minutes','actual_points','verified_outcome','nba_source',
@@ -25,7 +25,7 @@ def verify_draws(receipt, outcomes):
     if r.get('schema')!=1 or type(r.get('draws')) is not int:
         raise ValueError('Expected original simulation range receipt')
     players=pd.DataFrame(r['players'])
-    roster=players[['lineup','fanduel_id']]
+    roster=players[simulation_roster_columns(players)]
     ids=outcomes.fanduel_ids
     minutes,points=outcomes.minutes,outcomes.fd_points
     shape=(r['draws'],len(ids))

@@ -77,12 +77,17 @@ def compare_portfolio_subsets(outcomes, rosters, reviewed_points, existing, *, m
     """Evaluate equal-size legal entry groups on the same already-frozen draws."""
     totals = outcomes._lineup_totals(rosters)
     ids = {k:frozenset(rows.fanduel_id) for k,rows in rosters.groupby('lineup',sort=False)}
+    single_game = 'score_multiplier' in rosters
+    roster_size = 6 if single_game else 9
     existing = tuple(existing)
     if (not 1 < len(existing) == len(set(existing)) <= min(4,len(ids)) or len(ids)>18
             or not set(existing) <= ids.keys() or type(max_overlap) is not int
-            or not 0 <= max_overlap < 9 or not reviewed_points.index.is_unique):
+            or not 0 <= max_overlap < roster_size or not reviewed_points.index.is_unique):
         raise ValueError('Supply an existing distinct portfolio and up to 18 completed candidates.')
     means = {k:reviewed_points.reindex(sorted(v)).sum(min_count=9) for k,v in ids.items()}
+    if single_game:
+        means = rosters.fanduel_id.map(reviewed_points).mul(rosters.score_multiplier.astype(float)).groupby(
+            rosters.lineup).sum(min_count=roster_size).to_dict()
     if not all(np.isfinite(v) for v in means.values()):
         raise ValueError('Every candidate must have a frozen reviewed score.')
     threshold = float(np.quantile(np.column_stack([totals[k] for k in existing]).max(axis=1), .9))

@@ -179,8 +179,15 @@ def restore_controls(sport, *, on_continue=None):
                         fallback if same_execution_inputs(fallback, saved) and not settings.get('solver_proven') else
                         saved if 'nba_candidates.csv' in files else None)
                 if settings:
-                    if type(settings.get('max_overlap')) is int and 4<=settings['max_overlap']<=8:
-                        st.session_state['slate_overlap'] = settings['max_overlap']
+                    overlap = settings.get('max_overlap')
+                    if settings.get('contest_format') == 'single_game':
+                        if type(overlap) is int and 4 <= overlap <= 5:
+                            st.session_state['slate_single_game_overlap'] = overlap
+                        number = settings.get('requested_lineups')
+                        if type(number) is int and number in (2, 4):
+                            st.session_state['nba_single_game_lineup_count'] = number
+                    elif type(overlap) is int and 4 <= overlap <= 8:
+                        st.session_state['slate_overlap'] = overlap
                     if type(settings.get('exclude_low_confidence')) is bool:
                         st.session_state['slate_exclude'] = settings['exclude_low_confidence']
                     st.session_state['slate_gpp'] = settings.get('objective')=='gpp_objective'

@@ -12,6 +12,33 @@ MIN_COHORT = 20
 QUANTILES = (.1, .5, .9)
 
 
+def simulation_roster_columns(rosters, pool=None):
+    columns = ['lineup', 'fanduel_id']
+    pool_is_single = pool is not None and 'contest_format' in pool and pool.contest_format.eq('single_game').any()
+    if not pool_is_single and 'score_multiplier' not in rosters and not ('slot' in rosters and rosters.slot.eq('MVP').any()):
+        return columns
+    if not {'slot', 'score_multiplier'} <= set(rosters):
+        raise ValueError('Single-game simulations require the original roster slots and score multipliers.')
+    return [*columns, 'slot', 'score_multiplier']
+
+
+def _roster_multipliers(roster, single_game):
+    expected_size = 6 if single_game else 9
+    if len(roster) != expected_size or not roster.fanduel_id.is_unique:
+        count = 'six' if single_game else 'nine'
+        raise ValueError(f'Each simulation roster needs {count} distinct players.')
+    if single_game:
+        from model import point_multiplier
+
+        if roster.slot.value_counts().to_dict() != {'UTIL': 5, 'MVP': 1}:
+            raise ValueError('Each single-game simulation roster needs one MVP and five UTIL slots.')
+        weights = roster.slot.map(point_multiplier)
+        if not weights.eq(pd.to_numeric(roster.score_multiplier, errors='coerce')).all():
+            raise ValueError('Simulation score multipliers disagree with the roster slots.')
+        return weights
+    return pd.Series(1.0, index=roster.index)
+
+
 def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing,
                             draws, seed, training_players):
     """Export the exact player forecasts and candidate ranges displayed in the audit."""
@@ -22,7 +49,8 @@ def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing
         raise ValueError('Invalid simulation capture timestamp or timing.')
     if type(draws) is not int or draws < 1 or type(seed) is not int or type(training_players) is not int or training_players < 1:
         raise ValueError('Simulation receipt requires its draw, seed and training settings.')
-    roster_columns = ['lineup', 'fanduel_id']
+    roster_columns = simulation_roster_columns(rosters, pool)
+    single_game = 'score_multiplier' in roster_columns
     point_columns = ['adjusted_minutes','adjusted_fd_points']
     ranges_columns = ['lineup','reviewed_fd','fd_p10','fd_p50','fd_p90','fd_stddev']
     fallback_columns = []
@@ -33,9 +61,10 @@ def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing
     ids = players.fanduel_id
     if (players.empty or not ids.str.fullmatch(r'\d+-\d+').all()
             or ids.str.split('-').str[0].nunique()!=1
-            or players.lineup.isna().any() or players.duplicated(roster_columns).any()
-            or not players.groupby('lineup').size().eq(9).all()):
-        raise ValueError('Simulation receipt requires nine distinct players per candidate in one contest.')
+            or players.lineup.isna().any() or players.duplicated(['lineup', 'fanduel_id']).any()):
+        raise ValueError('Simulation receipt requires distinct players per candidate in one contest.')
+    for _, roster in players.groupby('lineup', sort=False):
+        _roster_multipliers(roster, single_game)
     scores = ranges[ranges_columns]
     if scores.lineup.isna().any() or not scores.lineup.is_unique or set(scores.lineup)!=set(players.lineup):
         raise ValueError('Candidate ranges do not match the archived rosters.')
@@ -45,7 +74,10 @@ def candidate_range_receipt(pool, rosters, ranges, *, slate, captured_at, timing
             or not numeric.notna().all().all() or not numeric.fd_stddev.ge(0).all()
             or not (numeric.fd_p10.le(numeric.fd_p50)&numeric.fd_p50.le(numeric.fd_p90)).all()):
         raise ValueError('Simulation receipt requires valid projections and ordered quantiles.')
-    expected = projections.adjusted_fd_points.groupby(players.lineup).sum()
+    candidate_points = projections.adjusted_fd_points
+    if single_game:
+        candidate_points = candidate_points * players.score_multiplier.astype(float)
+    expected = candidate_points.groupby(players.lineup).sum()
     if not np.allclose(scores.lineup.map(expected), numeric.reviewed_fd, atol=1e-8, rtol=0):
         raise ValueError('Candidate projected totals disagree with the displayed inputs.')
     fallback = players.get('fallback_projection_applied')
@@ -96,14 +128,18 @@ class OutcomeDraws:
         return pd.DataFrame(result)
 
     def _lineup_totals(self, rosters):
+        single_game = 'score_multiplier' in simulation_roster_columns(rosters)
         totals = {}
         for lineup, roster in rosters.groupby('lineup', sort=False):
-            if len(roster) != 9 or not roster.fanduel_id.is_unique:
-                raise ValueError('Each simulation roster needs nine distinct players.')
+            multipliers = _roster_multipliers(roster, single_game)
             indices = self.fanduel_ids.get_indexer(roster.fanduel_id)
             if (indices < 0).any():
                 raise ValueError('A lineup player has no simulated outcomes.')
-            totals[lineup] = self.fd_points[:, np.sort(indices)].sum(axis=1)
+            order = np.argsort(indices)
+            draws = self.fd_points[:, indices[order]]
+            if single_game:
+                draws = draws * multipliers.to_numpy()[order]
+            totals[lineup] = draws.sum(axis=1)
         return totals
 
     def lineup_ranges(self, rosters):
@@ -138,11 +174,14 @@ class OutcomeDraws:
             return pairs
         played = official_results.loc[official_results.outcome.eq('Played')
                                       & official_results.nba_source.fillna('').ne('')]
-        players = rosters[['lineup', 'fanduel_id']].merge(
+        players = rosters[simulation_roster_columns(rosters)].merge(
             projections[['fanduel_id', 'projected_fd_points']], on='fanduel_id', how='left', validate='many_to_one',
         ).merge(played[['fanduel_id', 'nba_fd_points']], on='fanduel_id', how='left', validate='many_to_one')
         fields = ['projected_fd_points', 'nba_fd_points']
-        totals = _numeric(players, fields).groupby(players.lineup).sum(min_count=9)
+        numeric = _numeric(players, fields)
+        if 'score_multiplier' in players:
+            numeric = numeric.mul(players.score_multiplier.astype(float), axis=0)
+        totals = numeric.groupby(players.lineup).sum(min_count=6 if 'score_multiplier' in players else 9)
         for field, name in zip(fields, ('projected_gap', 'actual_gap')):
             pairs[name] = pairs.lineup.map(totals[field]) - pairs.alternative.map(totals[field])
         reviewed = pairs.dropna(subset=['projected_gap', 'actual_gap']).copy()
@@ -271,6 +310,8 @@ def simulate_reviewed_candidates(history, scored_pool, rosters, slate_date, *, d
         raise ValueError('Simulation requires the unique reviewed contest pool.')
     if not {'lineup', 'fanduel_id'} <= set(rosters) or rosters.empty:
         raise ValueError('Generate legal candidates before running the comparison.')
+    roster_columns = simulation_roster_columns(rosters, scored_pool)
+    rosters = rosters[roster_columns]
     selected = scored_pool.loc[scored_pool.fanduel_id.isin(rosters.fanduel_id)].copy()
     if (set(selected.fanduel_id) != set(rosters.fanduel_id)
             or not selected.eligible.eq(True).all()):
@@ -284,7 +325,10 @@ def simulate_reviewed_candidates(history, scored_pool, rosters, slate_date, *, d
     outcomes = simulate_nba(history, target, slate_date, draws=draws, seed=seed)
     ranges = outcomes.lineup_ranges(rosters)
     points = target.set_index('fanduel_id').projected_fd_points
-    totals = rosters.assign(reviewed_fd=rosters.fanduel_id.map(points)).groupby('lineup').reviewed_fd.sum()
+    projected = rosters.fanduel_id.map(points)
+    if 'score_multiplier' in rosters:
+        projected = projected * rosters.score_multiplier.astype(float)
+    totals = projected.groupby(rosters.lineup).sum()
     ranges.insert(1, 'reviewed_fd', ranges.lineup.map(totals))
     result = (ranges, outcomes.compare_lineups(rosters), len(_history_rows(history)))
     return (*result, outcomes) if return_draws else result

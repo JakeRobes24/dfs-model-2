@@ -6,16 +6,18 @@ status audit and a verified lock snapshot supplied by the caller.
 from math import isfinite
 from collections import Counter
 import pandas as pd
-from model import SLOTS, allowed_slots
-from nba_classic_rules import validate_team_roster
+from model import point_multiplier, reconcile_entered_lineup, roster_slots, slot_labels, slot_salary
 from nba_swap_execution import find_executable_layout
 
 OUT={'out','inactive','suspended'}
 
-def ordered_ids(roster):
-    if Counter(roster.slot)!=Counter(SLOTS) or not roster.fanduel_id.is_unique:
-        raise ValueError('Entry must have all nine slots and distinct exact contest IDs')
-    return tuple(roster.sort_values('slot',key=lambda x:x.map(SLOTS.index),
+def ordered_ids(roster, pool=None):
+    pool = pd.DataFrame() if pool is None else pool
+    slots, labels = roster_slots(pool), slot_labels(pool)
+    order = labels if Counter(roster.slot) == Counter(labels) else slots
+    if Counter(roster.slot)!=Counter(order) or not roster.fanduel_id.is_unique:
+        raise ValueError('Entry must have all native slots and distinct exact contest IDs')
+    return tuple(roster.sort_values('slot',key=lambda x:x.map(order.index),
                                     kind='stable').fanduel_id)
 
 def _confirmed_out(audit, pid, cutoff, max_age_hours):
@@ -44,7 +46,7 @@ def plan_contingency_entry(pool, entered, candidates, out_ids, *, closed_players
     """
     if not pool.fanduel_id.is_unique or pool.fanduel_id.isna().any():
         raise ValueError('Unique contest IDs required')
-    before=ordered_ids(entered)
+    before=tuple(reconcile_entered_lineup(pool, entered).fanduel_id)
     lookup=pool.set_index('fanduel_id')
     closed=set(closed_players)
     out_ids=tuple(out_ids)
@@ -52,10 +54,7 @@ def plan_contingency_entry(pool, entered, candidates, out_ids, *, closed_players
         raise ValueError('Distinct scratch IDs required')
     if not (set(before)|closed|set(out_ids))<=set(lookup.index):
         raise ValueError('Unknown contest ID')
-    if sum(lookup.loc[list(before),'salary'])>60000 or any(
-            s not in allowed_slots(lookup.at[p,'roster_eligibility']) for s,p in zip(SLOTS,before)):
-        raise ValueError('Invalid current entry')
-    validate_team_roster(pool, before, require_teams=True)
+    slots = roster_slots(pool)
     if not preview:
         cutoff=pd.Timestamp(as_of)
         if (not schedule_verified or as_of is None or pd.isna(cutoff)
@@ -74,7 +73,7 @@ def plan_contingency_entry(pool, entered, candidates, out_ids, *, closed_players
         return {'status':'no_executable_candidate','options':[]}
     for label,roster in candidates.groupby('lineup',sort=False):
         try:
-            target=ordered_ids(roster)
+            target=ordered_ids(roster, pool)
             if not set(target)<=set(lookup.index) or set(target)&set(out_ids):
                 continue
             if any((p in closed and target[i]!=p) or
@@ -90,10 +89,11 @@ def plan_contingency_entry(pool, entered, candidates, out_ids, *, closed_players
                 continue
         except (ValueError,KeyError,TypeError):
             continue
-        values=lookup.loc[list(layout),'adjusted_fd_points']
+        values=lookup.loc[list(layout),'adjusted_fd_points'] * [point_multiplier(slot) for slot in slots]
         total=float(values.sum()) if values.notna().all() and values.map(isfinite).all() else None
         options.append({'candidate':label,'ordered_ids':layout,'steps':steps,
-                        'current_fd_points':total,'salary':int(lookup.loc[list(layout),'salary'].sum())})
+                        'current_fd_points':total,
+                        'salary':int(sum(slot_salary(lookup.loc[pid], slot) for pid, slot in zip(layout, slots, strict=True)))})
     options.sort(key=lambda r:(r['current_fd_points'] is None,
                              -(r['current_fd_points'] or 0),len(r['steps']),str(r['candidate'])))
     return {'status':('hypothetical_preview' if preview else 'validated_at_snapshot') if options

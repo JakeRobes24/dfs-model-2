@@ -185,20 +185,29 @@ def compare_results(pool, day, boxes, prior_scores):
 def lineup_review(lineups, results):
     if lineups is None or not {'lineup', 'fanduel_id'} <= set(lineups):
         return pd.DataFrame()
-    joined = lineups[['lineup', 'fanduel_id']].merge(results, on='fanduel_id', how='left', validate='many_to_one')
+    from collections import Counter
+    from model import point_multiplier, SINGLE_GAME_SLOTS
+
+    slot_fields = ['slot'] if 'slot' in lineups else []
+    joined = lineups[['lineup', 'fanduel_id', *slot_fields]].merge(
+        results.drop(columns=slot_fields, errors='ignore'), on='fanduel_id', how='left', validate='many_to_one')
     joined['result_for_total'] = joined.nba_fd_points.where(joined.outcome.eq('Played')).mask(
         joined.outcome.eq('Did not play'), 0)
     scores = []
     for label, players in joined.groupby('lineup', sort=False):
-        if len(players) != 9 or players.fanduel_id.nunique() != 9:
+        single_game = bool(slot_fields) and players.slot.eq('MVP').any()
+        size = len(SINGLE_GAME_SLOTS) if single_game else 9
+        if (len(players) != size or players.fanduel_id.nunique() != size
+                or (single_game and Counter(players.slot) != Counter(SINGLE_GAME_SLOTS))):
             continue
         daily_points = players.projected_fd_points
         if 'daily_baseline_usable' in players:
             usable = players.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False)
             daily_points = daily_points.where(usable)
-        daily = daily_points.sum(min_count=9)
-        adjusted = players.adjusted_fd_points.sum(min_count=9)
-        actual = players.result_for_total.sum(min_count=9)
+        scale = players.slot.map(point_multiplier) if single_game else 1
+        daily = (daily_points * scale).sum(min_count=size)
+        adjusted = (players.adjusted_fd_points * scale).sum(min_count=size)
+        actual = (players.result_for_total * scale).sum(min_count=size)
         paired = pd.notna(daily) and pd.notna(adjusted) and pd.notna(actual)
         row = {
             'Lineup': label,

@@ -1,5 +1,6 @@
 """Explain changes between consecutive full-pool research checkpoints."""
 import pandas as pd
+from model import is_single_game, roster_slots
 from slate_import import matchup_key
 
 IDENTITY = ['fanduel_name','team','game','salary','roster_eligibility']
@@ -14,8 +15,11 @@ def compare_checkpoints(previous, current):
     cannot be mistaken for a player change. This is advisory, not a cache key
     or a replacement for full optimization or the final injury review.
     """
+    identity = [*IDENTITY]
+    if is_single_game(previous) or is_single_game(current):
+        identity.extend(('contest_format', 'mvp_salary'))
     for frame in (previous,current):
-        if not {'fanduel_id',*IDENTITY,*DECISIONS,*NUMERIC[:2]} <= set(frame):
+        if not {'fanduel_id',*identity,*DECISIONS,*NUMERIC[:2]} <= set(frame):
             raise ValueError('Complete reviewed pools required.')
         if frame.fanduel_id.isna().any() or not frame.fanduel_id.is_unique:
             raise ValueError('Unique player IDs required.')
@@ -27,7 +31,7 @@ def compare_checkpoints(previous, current):
     for player in sorted(new.index):
         before, after = old.loc[player], new.loc[player]
         reasons = []
-        for field in IDENTITY:
+        for field in identity:
             a,b = before[field],after[field]
             if field == 'game':
                 a,b = matchup_key(a),matchup_key(b)
@@ -68,13 +72,16 @@ CANDIDATE_FIELDS = ('fanduel_id', *IDENTITY, *DECISIONS, 'adjusted_minutes',
                     'research_attention', 'prelock_change')
 
 
-def candidate_fingerprint(pool, scope, overlap, exclude, objective):
+def candidate_fingerprint(pool, scope, overlap, exclude, objective, *, number=4):
     """Exact solver-input identity; no rounding, player filtering or tolerance."""
     import hashlib
     import json
     if objective not in ('adjusted_fd_points', 'gpp_objective'):
         raise ValueError('Unknown candidate objective.')
     fields = list(dict.fromkeys((*CANDIDATE_FIELDS, objective)))
+    if is_single_game(pool):
+        fields.extend(('contest_format', 'mvp_salary'))
+        scope = (*scope, number)
     # Optional solver gates must also invalidate saved candidates. Preserve
     # the distinction between an absent field and a present, false/blank one.
     for field in ('ceiling_fd_points', 'ceiling_delivery_hold', 'questionable_hold', 'daily_salary_state', 'daily_salary'):
@@ -92,24 +99,30 @@ def candidate_fingerprint(pool, scope, overlap, exclude, objective):
     return hashlib.sha256((header + '\n' + values.to_csv(index=False)).encode()).hexdigest()
 
 
-def can_reuse_candidates(result):
+def can_reuse_candidates(result, pool=None, *, number=4):
     """Only a complete, proven-optimal portfolio and distinct rival may be reused."""
     lineups, comparison, alternative = result
     if lineups.empty or comparison.empty or alternative.empty:
         return False
-    if (set(lineups.lineup) != {1,2,3,4}
-            or len(lineups) != 36 or len(alternative) != 9
-            or not lineups.groupby('lineup').fanduel_id.nunique().eq(9).all()
-            or alternative.fanduel_id.nunique() != 9
+    slots = roster_slots(pd.DataFrame() if pool is None else pool)
+    size = len(slots)
+    labels = set(range(1, number + 1))
+    if (set(lineups.lineup) != labels
+            or len(lineups) != number * size or len(alternative) != size
+            or not lineups.groupby('lineup').fanduel_id.nunique().eq(size).all()
+            or alternative.fanduel_id.nunique() != size
             or not lineups.solver_optimal.all() or not alternative.solver_optimal.all()
             or not lineups.team_rules_verified.all() or not alternative.team_rules_verified.all()
-            or set(comparison['Lineup']) != {1,2,3,4}
+            or set(comparison['Lineup']) != labels
             or not comparison['Alternative proven optimal'].all()):
         return False
+    if pool is not None and is_single_game(pool):
+        return (tuple(alternative.slot) == tuple(slots)
+                and all(tuple(roster.slot) == tuple(slots) for _, roster in lineups.groupby('lineup')))
     return True
 
 
-def compare_portfolio_exposure(previous_pool, current_pool, previous_lineups, current_lineups):
+def compare_portfolio_exposure(previous_pool, current_pool, previous_lineups, current_lineups, *, number=4):
     """Explain exposure changes between complete portfolios, without inventing causality.
 
     Compare exact contest identities, and count roster sets rather than slot changes.
@@ -120,13 +133,14 @@ def compare_portfolio_exposure(previous_pool, current_pool, previous_lineups, cu
     changes = compare_checkpoints(previous_pool, current_pool).set_index('fanduel_id')
     old = previous_pool.set_index('fanduel_id')
     new = current_pool.set_index('fanduel_id')
+    size = len(roster_slots(current_pool))
     def exposure(lineups):
         if not {'lineup','fanduel_id'} <= set(lineups):
             raise ValueError('Complete portfolios required.')
-        if (set(lineups.lineup) != {1,2,3,4} or len(lineups)!=36
-                or not lineups.groupby('lineup').fanduel_id.nunique().eq(9).all()
+        if (set(lineups.lineup) != set(range(1, number + 1)) or len(lineups) != number * size
+                or not lineups.groupby('lineup').fanduel_id.nunique().eq(size).all()
                 or not lineups.fanduel_id.isin(new.index).all()):
-            raise ValueError('Require four complete nine-player contest lineups.')
+            raise ValueError('Require complete contest lineups for the same portfolio size.')
         return lineups.fanduel_id.value_counts()
     before, after = exposure(previous_lineups), exposure(current_lineups)
     rows=[]
