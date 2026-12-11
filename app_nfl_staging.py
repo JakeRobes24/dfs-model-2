@@ -401,7 +401,9 @@ if contest and daily and contest_id:
                             single_game=mode=="Single game",
                             **{k:args[k] for k in ("slate_date", "cutoff_utc", "daily_capture",
                                                    "evidence", "salary_cap")},
-                            **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence", "focus_flex_ids")
+                            **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence", "focus_flex_ids",
+                                                 "reviewed_projection_evidence", "scoped_missing_score_ids",
+                                                 "verified_snapshot_aliases")
                                if k in args})
                     except (ValueError, TypeError, KeyError, UnicodeError) as exc:
                         st.error(str(exc))
@@ -443,7 +445,10 @@ if contest and daily and contest_id:
                         st.info("Resolve the listed availability, identity or projection gaps to compare the complete pool.")
                         st.dataframe(pd.DataFrame(result["review"]["unresolved"]), hide_index=True)
                     else:
-                        if result["status"] != "complete":
+                        if result.get('scoped_fallback'):
+                            st.info("Scoped mean-point alternatives. Confirm the held players before comparing this pool.")
+                            st.dataframe(pd.DataFrame(reviewed["unresolved"]), hide_index=True)
+                        elif result["status"] != "complete":
                             st.info(f"Alternative search ended early ({result.get('stopped_reason', result['status'])}).")
                         players = {p['player_id']: p for p in reviewed['accepted_players']}
                         for candidate in result["candidates"]:

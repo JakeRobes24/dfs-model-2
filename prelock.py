@@ -11,6 +11,13 @@ OFFICIAL_STATUS = OFFICIAL_OUT | {'available', 'probable', 'questionable', 'doub
 STARTING_STATUS = {'starter', 'bench'}
 
 
+def independent_workload_median(minutes):
+    """Native workload rule after identity, timing and source deduplication."""
+    if len(minutes) >= 2 and max(minutes) - min(minutes) <= 4:
+        return float(np.median(minutes))
+    return None
+
+
 def official_changes(notes):
     """First observed state and actual transitions. Simultaneous conflicts form a distinct state."""
     events = []
@@ -157,8 +164,8 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 estimates.groupby('independent_group').observed_at.transform('max'))]
             conflict = latest.groupby('independent_group').minutes.nunique().gt(1).any()
             latest = latest.drop_duplicates('independent_group', keep='last')
-            if not conflict and len(latest) >= 2 and latest.minutes.max() - latest.minutes.min() <= 4:
-                minutes = float(latest.minutes.median())
+            minutes = None if conflict else independent_workload_median(latest.minutes)
+            if minutes is not None:
                 result.at[idx, 'adjusted_minutes'] = minutes
                 if pd.notna(player.fppm):
                     result.at[idx, 'adjusted_fd_points'] = float(player.fppm) * minutes

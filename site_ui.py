@@ -679,17 +679,48 @@ def render_slate(history_slot):
             return
     now = datetime.now(ET)
     scoring_as_of = now
-    from nba_scoring_inputs import (ARTIFACT as SCORING_INPUTS, agreement_options, agreement_widget_key,
+    from nba_scoring_inputs import (AGREEMENT_REVIEW_UPLOAD, ARTIFACT as SCORING_INPUTS, MAX_BYTES,
+                                    agreement_options, agreement_review_widget_key, agreement_widget_key,
                                     capture_scoring_inputs)
+    from nba_reviewed_agreement import validate_review_scope
 
     experiment = st.checkbox('Use experimental numerical agreement', value=False,
                              key=agreement_widget_key(slate, contest_bytes, daily_bytes),
                              help='Test bounded independent point or minutes agreement with a positive DAILY baseline.')
+    review_bytes, review_packet, review_schedule = None, None, None
+    if experiment:
+        reviewed_upload = st.file_uploader('Optional verified numerical research review', type='json',
+                                          key=agreement_review_widget_key(slate, contest_bytes, daily_bytes))
+        if reviewed_upload is not None:
+            review_bytes = reviewed_upload.getvalue()
+        elif saved_uploads:
+            review_bytes = saved_uploads.get(AGREEMENT_REVIEW_UPLOAD)
+        if review_bytes is not None:
+            try:
+                if len(review_bytes) > MAX_BYTES:
+                    raise ValueError('Numerical review exceeds 8 MiB.')
+                packet = json.loads(review_bytes)
+                validate_review_scope(packet, contest_bytes, daily_bytes, slate)
+                review_packet, review_schedule = packet, public_slate_schedule(slate)
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                st.warning(f'Optional numerical review could not be applied: {exc}')
+                review_bytes = None
     numerical = agreement_options('agreement' if experiment else 'strict',
                                   match_public(pool, [*projections, *saved_points], slate=slate) if experiment else None,
-                                  match_public(pool, [*notes, *saved_notes], slate=slate) if experiment else None)
-    scored, audit = score_slate(pool, historical, matched_notes, matched_points, scoring_as_of,
-                              manual_minutes=minutes, manual_history=minutes_history, **numerical)
+                                  match_public(pool, [*notes, *saved_notes], slate=slate) if experiment else None,
+                                  agreement_review=review_packet, agreement_schedule=review_schedule)
+    try:
+        scored, audit = score_slate(pool, historical, matched_notes, matched_points, scoring_as_of,
+                                  manual_minutes=minutes, manual_history=minutes_history, **numerical)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        if review_packet is None:
+            raise
+        st.warning(f'Optional numerical review could not be applied: {exc}')
+        review_bytes = None
+        numerical.pop('agreement_review')
+        numerical.pop('agreement_schedule')
+        scored, audit = score_slate(pool, historical, matched_notes, matched_points, scoring_as_of,
+                                  manual_minutes=minutes, manual_history=minutes_history, **numerical)
     include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
                                        value=False, key='slate_conditional_' + binding[0])
     scored = mark_conditional_pool(scored, include_questionable)
@@ -738,7 +769,9 @@ def render_slate(history_slot):
                   'adjusted_minutes', 'adjusted_fd_points', *(field for field in scored if field.startswith('agreement_'))]
         agreement_review = scored[fields]
         agreement_files['nba_agreement_review.csv'] = agreement_review.to_csv(index=False).encode()
-        changed = scored.adjusted_fd_points.ne(scored.agreement_strict_fd_points) & scored.agreement_weight.gt(0)
+        if review_bytes is not None:
+            agreement_files[AGREEMENT_REVIEW_UPLOAD] = review_bytes
+        changed = scored.adjusted_fd_points.ne(scored.agreement_strict_fd_points) & scored.agreement_channel.ne('')
         st.caption(f'Experimental agreement changed {int(changed.sum())} projections compared with the strict review.')
         with st.expander('Compare experimental agreement with strict projections'):
             st.dataframe(agreement_review, hide_index=True)

@@ -1,5 +1,7 @@
 import unittest
-from nfl_daily_audit import audit_nfl_daily, read_daily
+from hashlib import sha256
+import pytest
+from nfl_daily_audit import VERIFIED_SNAPSHOT_ALIASES, audit_nfl_daily, read_daily
 from test_nfl_contest_import import sample
 
 HEADER="player,team,gameInfo,salary,value,completionsAttempts,passingYards,passingTouchdowns,interceptionsThrown,rushingAttempts,rushingYards,rushingTouchdowns,receptions,targets,receivingYards,receivingTouchdowns,fantasy,positionRank,overallRank,opponentDefensiveRank"
@@ -8,6 +10,26 @@ DST="Buffalo D/ST,Buffalo Bills,BUF @ MIA,$4900,1,20,300,2,1,0.2,0.1,4.9,,"
 K="Trey Smack,Green Bay Packers,GB @ LA,N/A,N/A,2,2,2,1,0,0.5,0.5,0.5,0.1,7.6,,"
 def export(*rows):
     return HEADER+"\n"+"\n".join(rows)
+
+
+def test_verified_snapshot_alias_requires_both_original_hashes_and_explicit_opt_in(monkeypatch):
+    contest = (b'Id,Nickname,Position,Roster Position,Salary,Team,Game,Injury Indicator\n'
+               b'137123-123,Aaron Jones Sr.,RB,RB/FLEX,10200,MIN,MIN@NE,')
+    daily = export(OFF.replace('Dak Prescott,Dallas Cowboys,DAL @ NYG,$8200',
+                               'Aaron Jones,Minnesota Vikings,MIN @ NE,$10200')).encode()
+    binding = ('137123', sha256(contest).hexdigest(), sha256(daily).hexdigest())
+    monkeypatch.setitem(VERIFIED_SNAPSHOT_ALIASES, binding, {
+        '137123-123': ('aaronjonessr', 'aaronjones', 'MIN', 'MIN@NE', 'RB', 10200),
+    })
+    strict = audit_nfl_daily(contest, daily, contest_id='137123')
+    result = audit_nfl_daily(contest, daily, contest_id='137123', verified_snapshot_aliases=True)
+    assert strict['players'][0]['issues'] == ['missing_identity']
+    assert strict['players'][0]['projection_fd'] is None and 'verified_snapshot_aliases' not in strict
+    assert result['players'][0]['projection_fd'] == 20.8
+    assert result['players'][0]['status'] == 'unknown' and not result['certified']
+    assert result['verified_snapshot_aliases'][0]['player_id'] == '137123-123'
+    with pytest.raises(ValueError, match='exact contest and DAILY bytes'):
+        audit_nfl_daily(contest, daily + b'\n', contest_id='137123', verified_snapshot_aliases=True)
 
 class NFLDailyAuditTests(unittest.TestCase):
     def test_full_pool_missing_preserved_and_dst_not_misread(self):

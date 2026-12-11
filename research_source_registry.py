@@ -3,7 +3,12 @@
 The saved project index and rolling readiness plan are the source of this registry.
 An implemented adapter is not proof of current slate coverage.
 """
+import json
+import re
+
 import pandas as pd
+
+from evidence import publication_times
 
 # name, NBA integration, NFL integration, research purpose
 SOURCES = (
@@ -151,6 +156,105 @@ NBA_FORECAST_PROVIDERS = {
     'rotogrinders': 'RotoGrinders',
     'rotowire': 'RotoWire',
 }
+
+def registry_receipt(sport, cutoff, automatic_status, reference_status, manual=(), *,
+                     replay=False, contest_ids=None, eligible_ids=None, coverage=None):
+    """Inventory all registered routes with optional exact-pool matched coverage.
+
+    A route audit does not certify scoring admission. A source can be inspected,
+    historical, or inaccessible while still lacking an exact-slate capture.
+    Coverage maps sources to metric names and sets of matched contest IDs.
+    """
+    if sport not in ('NBA', 'NFL'):
+        raise ValueError('Registry currently covers NBA and NFL.')
+    cutoff = pd.Timestamp(cutoff)
+    if pd.isna(cutoff) or cutoff.tzinfo is None:
+        raise ValueError('Registry cutoff must be timezone aware')
+    names = {r[0] for r in SOURCES}
+    reports = {}
+    for row in manual:
+        name = row.get('source')
+        if name not in names or name in reports:
+            raise ValueError('Unknown or duplicate registry review')
+        when = publication_times(pd.Series([row.get('reviewed_at')])).iloc[0]
+        if (pd.isna(when) or when > cutoff
+                or when.tz_convert('America/New_York').date() != cutoff.tz_convert('America/New_York').date()
+                or not re.fullmatch(r'[a-f0-9]{64}', str(row.get('evidence_sha256','')))
+                or row.get('status') not in {'reviewed/advisory','used','stale','inaccessible','historical-only','not applicable'}
+                or not str(row.get('evidence','')).strip()):
+            raise ValueError('Invalid source review receipt')
+        reports[name] = row
+
+    original_ids = tuple(contest_ids) if contest_ids is not None else None
+    full = set(original_ids) if original_ids is not None else None
+    eligible = set(eligible_ids) if eligible_ids is not None else None
+    if full is not None and (not full or len(full) != len(original_ids)
+            or not all(isinstance(pid, str) and re.fullmatch(r'\d+-\d+', pid) for pid in full)
+            or len({pid.split('-')[0] for pid in full}) != 1):
+        raise ValueError('Source coverage requires distinct IDs from one contest')
+    if ((eligible is not None and (full is None or not eligible <= full))
+            or (coverage is not None and (full is None or not set(coverage) <= names))):
+        raise ValueError('Source coverage requires an exact contest scope')
+    metric_ids = {
+        source: {metric: set(ids) for metric, ids in metrics.items()}
+        for source, metrics in (coverage or {}).items()
+    }
+    if any(not ids <= full for metrics in metric_ids.values() for ids in metrics.values()):
+        raise ValueError('Source coverage contains a player outside the contest')
+
+    statuses = dict(automatic_status)
+    aliases = {'NBA injury report':('NBA official injury report',),
+               'RotoWire starters and minutes':('RotoWire lineups and minutes','RotoWire confirmed starters and minutes')}
+    rows = []
+    for name, nba, nfl, purpose in SOURCES:
+        mode = nba if sport == 'NBA' else nfl
+        status, detail, route = 'not yet checked', 'No verified current review', 'manual / authorized source review'
+        if mode in ('Not applicable', 'Not established'):
+            status = 'not applicable' if mode == 'Not applicable' else 'not established'
+            detail, route = mode, 'none'
+        elif name in reports:
+            status, detail, route = reports[name]['status'], reports[name]['evidence'], 'operator receipt'
+        if sport == 'NBA' and mode not in ('Not applicable', 'Not established'):
+            values = []
+            for label in AUTOMATIC_NBA.get(name, ()):
+                value = next((statuses[key] for key in (label, *aliases.get(label, ())) if key in statuses), None)
+                if value is not None:
+                    values.append(str(value))
+            if values:
+                observed = ' | '.join(values)
+                if name in reports:
+                    detail += ' | Automatic: ' + observed
+                else:
+                    route, detail = 'automatic capture', observed
+                    status = ('inaccessible' if all(v.lower().startswith('unavailable') for v in values)
+                              else 'captured / attempted; scoring not certified')
+        if name in reference_status and (sport == 'NBA' or full is not None) and mode not in ('Not applicable', 'Not established'):
+            observed = str(reference_status[name])
+            if name in reports:
+                detail += ' | Reference: ' + observed
+            else:
+                route, detail = 'reference capture', observed
+                status = 'inaccessible' if 'unavailable' in detail.lower() else 'reviewed/advisory'
+        result = dict(source=name, sport=sport, integration=mode, status=status,
+                      route=route, evidence=detail, replay=replay)
+        if full is not None:
+            reviewed = reports.get(name, {})
+            counts = {
+                metric: {'matched_ids': len(ids),
+                         'eligible_matched_ids': len(ids & eligible) if eligible is not None else None}
+                for metric, ids in metric_ids.get(name, {}).items()
+            }
+            result.update(cutoff_utc=cutoff.tz_convert('UTC').isoformat(), contest_ids=len(full),
+                          eligible_ids=len(eligible) if eligible is not None else None,
+                          reviewed_at=reviewed.get('reviewed_at'),
+                          evidence_sha256=reviewed.get('evidence_sha256'),
+                          matched_coverage_json=json.dumps(counts, sort_keys=True))
+        rows.append(result)
+    return pd.DataFrame(rows)
+
+
+def unreviewed_applicable(receipt):
+    return sorted(receipt.loc[receipt.status.eq('not yet checked'), 'source'].tolist())
 
 
 def research_checklist(sport, source_status=()):

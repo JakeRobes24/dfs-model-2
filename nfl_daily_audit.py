@@ -28,6 +28,14 @@ TEAM_KEYS.update({"la": "LAR", "jac": "JAX", "wsh": "WAS"})
 # Verified against the original Nov 26 contest and DAILY files; never strip
 # suffixes indiscriminately or apply NBA aliases to NFL names.
 ALIASES = {"91626": ("jamescookiii", "jamescook", "BUF")}
+# Operator-verified exact Dec 10 FanDuel and DAILY pair. The same provider
+# suffix can be used elsewhere, so this exception never follows that suffix.
+VERIFIED_SNAPSHOT_ALIASES = {
+    ("137700", "b899ddc0e47d32d2bdfb50bb85d674169e56eb9717234836ee9ed0e349bfac40",
+     "6108ad391e3ae832a29c0cce9fcfb04c40415f0edce67c846d88f3ecf085bbd5"): {
+        "137700-40442": ("aaronjonessr", "aaronjones", "MIN", "MIN@NE", "RB", 10200),
+    },
+}
 
 def team(value):
     return TEAM_KEYS.get(norm(value), "")
@@ -98,8 +106,15 @@ def read_daily(raw):
                     "targets": number(row[13]) if layout == "offense_header" else None})
     return out
 
-def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False):
+def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, verified_snapshot_aliases=False):
     contest_raw, daily_raw = raw_bytes(contest_raw), raw_bytes(daily_raw)
+    contest_hash = hashlib.sha256(contest_raw).hexdigest()
+    daily_hash = hashlib.sha256(daily_raw).hexdigest()
+    if type(verified_snapshot_aliases) is not bool:
+        raise ValueError("Verified NFL snapshot aliases require explicit boolean opt-in")
+    snapshot_aliases = VERIFIED_SNAPSHOT_ALIASES.get((str(contest_id), contest_hash, daily_hash), {})
+    if verified_snapshot_aliases and not snapshot_aliases:
+        raise ValueError("No verified NFL aliases for these exact contest and DAILY bytes")
     pool = import_nfl_contest(contest_raw, expected_contest_id=contest_id, single_game=single_game)
     daily = read_daily(daily_raw)
     keyed = defaultdict(list)
@@ -107,6 +122,7 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False):
         key = "DST" if d["layout"] == "dst_unlabeled" else norm(d["name"])
         keyed[(key, d["team"], d["game"])].append(d)
     contest_keys = []
+    alias_receipts = []
     for p in pool:
         t, g = team(p["team"]), game(p["game"])
         if not t or not g:
@@ -115,6 +131,19 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False):
         alias = ALIASES.get(p["player_id"].split("-")[-1])
         if alias and (k, t) == (alias[0], alias[2]):
             k = alias[1]
+        approved = snapshot_aliases.get(p["player_id"]) if verified_snapshot_aliases else None
+        if approved:
+            contest_name, export_name, club, matchup, position, salary = approved
+            identity = k, t, g, p["positions"], p["salary"]
+            prospects = keyed[(export_name, club, matchup)]
+            if (identity != (contest_name, club, matchup, [position], salary)
+                    or len(prospects) != 1 or prospects[0]["salary"] != salary
+                    or keyed.get((k, t, g))):
+                raise ValueError("Verified NFL alias does not match a unique, exact identity and salary")
+            k = export_name
+            alias_receipts.append({"player_id": p["player_id"], "contest_name": p["player"],
+                                   "daily_name": prospects[0]["name"], "daily_row": prospects[0]["row"],
+                                   "team": t, "game": g, "position": position, "salary": salary})
         contest_keys.append((k, t, g))
     counts = {k: contest_keys.count(k) for k in set(contest_keys)}
     used = set()
@@ -152,9 +181,8 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False):
                        "offensive_components": d["offensive_components"] if d and "position_layout_mismatch" not in issues else {},
                        "issues": issues})
     active = [p for p in output if p["status"] != "out"]
-    return {"contest_id": str(contest_id), "single_game": single_game,
-            "contest_sha256": hashlib.sha256(contest_raw).hexdigest(),
-            "daily_sha256": hashlib.sha256(daily_raw).hexdigest(),
+    report = {"contest_id": str(contest_id), "single_game": single_game,
+            "contest_sha256": contest_hash, "daily_sha256": daily_hash,
             "contest_players": len(pool), "eligible_players": len(active),
             "daily_rows": len(daily), "matched": sum(p["daily_row"] is not None for p in output),
             "eligible_header_scores": sum(p["projection_fd"] is not None for p in active),
@@ -162,3 +190,6 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False):
             "unused_daily_rows": [d["row"] for d in daily if d["row"] not in used],
             "certified": False, "players": output,
             "warning": "Coverage audit only. Capture time, official availability, independent research and unlabeled fields not certified."}
+    if alias_receipts:
+        report["verified_snapshot_aliases"] = alias_receipts
+    return report

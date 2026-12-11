@@ -16,6 +16,10 @@ MAX_GAP = pd.Timedelta(minutes=60)  # 30-minute checkpoints, bounded jitter
 MAX_AGE = pd.Timedelta(hours=6)
 MAX_LAST_SEEN_AGE = pd.Timedelta(minutes=45)
 MAX_CAPTURE_BYTES = 6*1024*1024
+SNAPSHOT_METRICS = METRICS | {
+    'NBA House': {'minutes': 'minutes'},
+    'RotoWire': {'minutes': 'minutes'},
+}
 
 
 def stamp(value):
@@ -59,7 +63,7 @@ def merge_history(history, current, slate, cutoff):
     if not isinstance(history,list): raise ValueError('Invalid snapshot history')
     unique={}
     for event in history+current:
-        if not isinstance(event,dict) or event.get('provider') not in METRICS or not isinstance(event.get('capture'),dict) or not isinstance(event.get('rows'),list):raise ValueError('Invalid snapshot event')
+        if not isinstance(event,dict) or event.get('provider') not in SNAPSHOT_METRICS or not isinstance(event.get('capture'),dict) or not isinstance(event.get('rows'),list):raise ValueError('Invalid snapshot event')
         if not verified_bytes(event['capture'],slate,cutoff):raise ValueError('Snapshot date, time or raw hash mismatch')
         k=event_key(event)
         if k in unique and unique[k]!=event:raise ValueError('Conflicting same-capture event')
@@ -70,29 +74,38 @@ def merge_history(history, current, slate, cutoff):
 
 
 def _parsed(event,pool,slate,cutoff):
-    from slate_research import LINEUPEXPERTS_TODAY, parse_lineupexperts_reference, match_public
+    from slate_research import (LINEUPEXPERTS_TODAY, NBA_HOUSE, RW_MINUTES, match_public,
+                                parse_lineupexperts_reference, parse_nba_house_minutes,
+                                parse_rotowire_minutes)
     c=event['capture']; raw=verified_bytes(c,slate,cutoff); provider=event['provider']
     if raw is None:return {},False
-    exact_reparse=provider=='LineupExperts' and c['url']==LINEUPEXPERTS_TODAY
-    if exact_reparse:
-        try: rows=parse_lineupexperts_reference(raw,slate)
-        except (ValueError,TypeError,KeyError,IndexError):return {},False
-    else:
-        # Other board adapters can track observed differences. Admission remains
-        # blocked until source-specific raw parser replay is supported.
-        rows=event['rows']
+    exact_reparse = True
+    try:
+        if provider == 'LineupExperts' and c['url'] == LINEUPEXPERTS_TODAY:
+            rows = parse_lineupexperts_reference(raw, slate)
+        elif provider == 'NBA House' and c['url'] == f'{NBA_HOUSE}/{slate.isoformat()}':
+            rows = parse_nba_house_minutes(raw, slate, stamp(c['retrieved_at']))
+        elif provider == 'RotoWire' and c['url'] == RW_MINUTES:
+            games_by_team = {team: games.iloc[0] for team, games in pool.groupby('team').game
+                             if games.nunique() == 1}
+            rows, exact_reparse = parse_rotowire_minutes(raw, slate, games_by_team)
+        else:
+            # Other forecasts stay at observed-reference status.
+            rows, exact_reparse = event['rows'], False
+    except (ValueError, TypeError, KeyError, IndexError):
+        return {}, False
     matched=match_public(pool,rows,slate=slate);counts=Counter(r['fanduel_id'] for r in matched)
     vals={}
     for r in matched:
         pid=r['fanduel_id']
         if counts[pid]!=1:continue
-        for field,metric in METRICS[provider].items():
+        for field,metric in SNAPSHOT_METRICS[provider].items():
             v=r.get(field)
             if isinstance(v,bool):continue
             try:v=float(v)
             except (ValueError,TypeError):continue
             if not math.isfinite(v) or v<0 or v>(48 if metric=='minutes' else 150):continue
-            basis=(r.get('projection_basis','unknown'),r.get('conditional_on_playing'),r.get('reference_salary'))
+            basis=(r.get('projection_basis','unknown'),r.get('conditional_on_playing'),r.get('reference_salary'),r.get('role'))
             vals[(pid,metric)]=(v,basis)
     return vals,exact_reparse
 

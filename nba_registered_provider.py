@@ -64,7 +64,8 @@ def _stamp(value):
     return publication_times(pd.Series([value])).iloc[0]
 
 
-def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=()):
+def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
+                            agreement_clockless=None):
     """Convert actual reviewed rows to exact native evidence and audit every rejection.
 
     The reviewer must establish role basis, independent lineage and source timing;
@@ -82,6 +83,13 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=()):
         reason=''; cap=CAPABILITIES.get(provider); source=r.get('source'); capture=r.get('numerical_capture') or {}; review=r.get('review') or {}
         from nba_snapshot_windows import reviewed_window
         window=reviewed_window(r,snapshot_windows) if r.get('snapshot_window') is not None else None
+        agreement = agreement_clockless is not None
+        observed = agreement_clockless.get((provider, metric, pid, source, str(capture.get('sha256')),
+                                             str(capture.get('retrieved_at')))) if agreement else None
+        if observed is not None and observed['value'] != value:
+            observed = None
+        if agreement:
+            window = observed if r.get('snapshot_window') is None or window == observed else None
         pub=_stamp(window['lower_bound'] if window else r.get('published_at')); seen=_stamp(capture.get('retrieved_at')); checked=_stamp(review.get('reviewed_at'))
         n=_number(value,0,48 if metric=='minutes' else 150)
         key=(provider,metric,pid,str(pub))
@@ -90,7 +98,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=()):
         elif not match_public(pool,[r],slate=slate) or _number(r.get('salary'),0,60000)!=float(ids.loc[pid,'salary']): reason='Contest player/team/game/salary mismatch'
         elif n is None or r.get('projection_basis')!='unconditional' or r.get('conditional_on_playing') is not False: reason='Invalid value or conditional/unknown role basis'
         elif r.get('forecast_statistic') != {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[metric]: reason='Wrong metric semantics'
-        elif r.get('snapshot_window') is not None and (window is None or provider!='LineupExperts' or metric!='points'): reason='Unverified observation window'
+        elif r.get('snapshot_window') is not None and (window is None or (not agreement and (provider!='LineupExperts' or metric!='points'))): reason='Unverified observation window'
         elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
         elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
         elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
@@ -119,10 +127,15 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=()):
         common=dict(fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],source=source,slate_date=slate.isoformat(),published_at=pub.isoformat(),observed_at=pub.isoformat(),retrieved_at=seen.isoformat(),projection_basis='unconditional',conditional_on_playing=False,registered_review_family=cap[1],numerical_capture=clean_capture,registered_review=review)
         if window:
             common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window', snapshot_window=window)
+        if agreement and observed is not None:
+            common['observed_freshness'] = observed
+        if agreement:
+            common.update({key: r[key] for key in ('status', 'evidence_status', 'play_probability', 'reliable') if key in r})
         if metric=='points':
             points.append(dict(common,points=n,forecast_statistic='expected_fd_points',fallback_basis_attested=False,operator_consensus_review=dict(decision='reviewed_ordinary_fd_points',slate_date=slate.isoformat(),fanduel_id=pid,source=source,capture_sha256=capture['sha256'],points=n,reason=review['reason'])))
         elif metric=='minutes':
-            notes.append(dict(common,minutes=n,official=False,status='',starter='',role='',independent_group=cap[1]))
+            notes.append(dict(common,minutes=n,official=False,status=common.get('status', ''),starter='',role='',independent_group=cap[1],
+                              **({'forecast_statistic': 'expected_minutes'} if agreement else {})))
         else:
             ceilings.append(dict(common,fd_p85=n,forecast_statistic='fd_p85',ceiling_percentile=85,registered_p85=True))
     # Contradictory duplicate observations cannot silently revive earlier rows.

@@ -17,11 +17,12 @@ from slate_execution import CONFIG_BYTES
 from slate_import import reconcile_exports
 from slate_research import score_slate
 from nba_frozen_research import mark_conditional_pool
+from nba_reviewed_agreement import ARTIFACT as AGREEMENT_REVIEW_UPLOAD, validate_review_scope
 
 ARTIFACT = 'nba_scoring_inputs.json'
 MINUTES_UPLOAD = 'nba_independent_minutes_upload.csv'
 POINTS_UPLOAD = 'nba_lineupexperts_upload.csv'
-NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD)
+NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD, AGREEMENT_REVIEW_UPLOAD)
 MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -29,12 +30,19 @@ def agreement_widget_key(slate, contest, daily):
     return f'nba_agreement_{slate}_{sha256(contest).hexdigest()}_{sha256(daily).hexdigest()}'
 
 
-def agreement_options(policy, points=None, minutes=None):
+def agreement_review_widget_key(slate, contest, daily):
+    return agreement_widget_key(slate, contest, daily) + '_review'
+
+
+def agreement_options(policy, points=None, minutes=None, *, agreement_review=None, agreement_schedule=None):
     if policy == 'strict':
         return {}
     if policy != 'agreement':
         raise ValueError('Unknown NBA numerical research policy.')
-    return dict(numerical_policy=policy, agreement_points=points or [], agreement_minutes=minutes or [])
+    options = dict(numerical_policy=policy, agreement_points=points or [], agreement_minutes=minutes or [])
+    if agreement_review is not None:
+        options.update(agreement_review=agreement_review, agreement_schedule=agreement_schedule or [])
+    return options
 
 
 def _scalar(value):
@@ -76,12 +84,15 @@ def _restore_frame(data):
 def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points, *,
                            manual_minutes=None, manual_history=None,
                            include_questionable=False, model_revision=None,
-                           numerical_policy='strict', agreement_points=None, agreement_minutes=None):
+                           numerical_policy='strict', agreement_points=None, agreement_minutes=None,
+                           agreement_review=None, agreement_schedule=None):
     stamp = pd.Timestamp(as_of)
     if pd.isna(stamp) or stamp.tzinfo is None:
         raise ValueError('Scoring receipt needs an aware original review cutoff.')
     if type(slate) is not date or type(include_questionable) is not bool:
         raise ValueError('Scoring receipt needs an exact slate and conditional scenario.')
+    if agreement_review is not None and numerical_policy == 'agreement':
+        validate_review_scope(agreement_review, contest, daily, slate)
     payload = dict(version=1, slate_date=slate.isoformat(), as_of=stamp.isoformat(),
                    contest_sha256=sha256(contest).hexdigest(),
                    daily_sha256=sha256(daily).hexdigest(),
@@ -90,7 +101,9 @@ def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points,
                    history=_frame(history), notes=_scalar(notes), points=_scalar(points),
                    manual_minutes=_frame(manual_minutes), manual_history=_frame(manual_history),
                    scope='offline score reproduction only; source truth and pre-tip timing not certified',
-                   **_scalar(agreement_options(numerical_policy, agreement_points, agreement_minutes)))
+                   **_scalar(agreement_options(numerical_policy, agreement_points, agreement_minutes,
+                                               agreement_review=agreement_review,
+                                               agreement_schedule=agreement_schedule)))
     raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
     if len(raw) > MAX_BYTES:
         raise ValueError('Scoring input receipt exceeds 8 MiB.')
@@ -112,11 +125,15 @@ def replay_scoring_inputs(raw, contest, daily, slate, *, expected_model_revision
     stamp = pd.Timestamp(data['as_of'])
     if pd.isna(stamp) or stamp.tzinfo is None or type(data.get('include_questionable')) is not bool:
         raise ValueError('Invalid scoring receipt cutoff or scenario.')
+    if data.get('agreement_review') is not None:
+        validate_review_scope(data['agreement_review'], contest, daily, slate)
+    numerical = agreement_options(data.get('numerical_policy', 'strict'), data.get('agreement_points'),
+                                  data.get('agreement_minutes'), agreement_review=data.get('agreement_review'),
+                                  agreement_schedule=data.get('agreement_schedule'))
     pool, _, _ = reconcile_exports(contest, daily)
     scored, audit = score_slate(pool, _restore_frame(data['history']), data['notes'],
                                data['points'], stamp,
                                manual_minutes=_restore_frame(data['manual_minutes']),
                                manual_history=_restore_frame(data['manual_history']),
-                               **agreement_options(data.get('numerical_policy', 'strict'), data.get('agreement_points'),
-                                                   data.get('agreement_minutes')))
+                               **numerical)
     return mark_conditional_pool(scored, data['include_questionable']), audit

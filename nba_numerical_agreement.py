@@ -9,6 +9,7 @@ import pandas as pd
 
 from evidence import publication_times
 from nba_missing_baseline import usable_daily
+from prelock import independent_workload_median
 
 
 STRONG = 0.40
@@ -30,12 +31,13 @@ def _number(value):
         return float('nan')
 
 
-def _vote(row, channel, family, as_of, news):
+def _vote(row, channel, family, as_of, news, *, reviewed=False):
     supplied_capture = row.get('numerical_capture')
     capture = supplied_capture if isinstance(supplied_capture, dict) else {}
     value = _number(row.get(channel))
     basis = _tag(row.get('projection_basis') or capture.get('projection_basis'))
     statistic = _tag(row.get('forecast_statistic') or capture.get('forecast_statistic'))
+    expectation = statistic in EXPECTATION or (reviewed and channel == 'points' and statistic == 'expected_fd_points')
     explicit_publication = row.get('published_at')
     captured_publication = capture.get('published_at')
     published, retrieved, capture_time, direct_clock, captured_clock = publication_times(pd.Series([
@@ -44,8 +46,8 @@ def _vote(row, channel, family, as_of, news):
     ]))
     # Legacy DFF/RotoGrinders rows carried an unconditional label together
     # with a false attestation. The label never upgrades the documentation.
-    verified = (basis == 'unconditional' and row.get('fallback_basis_attested') is not False
-                and statistic in EXPECTATION)
+    verified = (basis == 'unconditional' and (reviewed or row.get('fallback_basis_attested') is not False)
+                and expectation)
     probability = _number(row.get('play_probability'))
     witness = (channel == 'points' and family == 'propsims' and statistic == 'overall_median'
                and basis == 'unconditional' and row.get('fallback_basis_attested') is not False
@@ -57,28 +59,38 @@ def _vote(row, channel, family, as_of, news):
                   statistic=statistic or 'undocumented', documented_expectation=verified,
                   play_probability=float(probability) if isfinite(probability) else None,
                   role='corroboration_only' if witness else 'estimate')
-    expected_url = (f"{row['source']}/{as_of.date().isoformat()}" if family == 'nba-house' else row['source'])
+    expected_url = (f"{row['source']}/{as_of.date().isoformat()}" if family == 'nba-house' and not reviewed else row['source'])
+    timing_basis = row.get('timing_basis', 'publication') if reviewed else 'publication'
+    observed = row.get('observed_freshness') if reviewed else None
+    freshness_bound = published
+    if observed is not None:
+        lower = observed.get('lower_bound') if timing_basis == 'observed_change_window' else None
+        freshness_bound = publication_times(pd.Series([lower])).iloc[0]
+    if reviewed:
+        report.update(timing_basis=timing_basis, freshness_lower_bound=(
+            freshness_bound.isoformat() if pd.notna(freshness_bound) and observed is not None else None),
+            observed_freshness=observed, review=row['registered_review'])
     if supplied_capture is not None and (not isinstance(supplied_capture, dict)
             or capture.get('url') != expected_url
             or not re.fullmatch(r'[a-fA-F0-9]{64}', str(capture.get('sha256', '')))):
         reason = 'Malformed source capture'
     elif capture.get('slate_date') not in (None, as_of.date().isoformat()):
         reason = 'Capture is for a different slate'
-    elif captured_publication is not None and (pd.isna(captured_clock)
+    elif captured_publication is not None and (not reviewed or captured_publication != '') and (pd.isna(captured_clock)
             or explicit_publication is not None and direct_clock != captured_clock):
         reason = 'Contradictory publisher clocks'
-    elif (pd.isna(published) or pd.isna(retrieved) or not published <= retrieved <= as_of
-          or pd.notna(capture_time) and not published <= capture_time <= as_of):
+    elif (observed is None and (pd.isna(published) or pd.isna(retrieved) or not published <= retrieved <= as_of
+          or pd.notna(capture_time) and not published <= capture_time <= as_of)):
         reason = 'Missing or incompatible publication and retrieval times'
-    elif published < as_of - pd.Timedelta(hours=6):
+    elif observed is None and published < as_of - pd.Timedelta(hours=6):
         reason = 'Stale publication'
-    elif pd.notna(news) and published < news:
+    elif pd.notna(news) and (pd.isna(freshness_bound) or freshness_bound < news):
         reason = 'Predates reviewed player or team change'
     elif (_tag(row.get('conditional_on_playing')) in {'true', '1', '1.0', 'yes'}
           or _tag(row.get('evidence_status')) in {'unreliable', 'incompatible', 'rejected', 'conflicted'}
           or row.get('reliable') is False or basis not in UNKNOWN | {'unconditional'}):
         reason = 'Explicitly conditional, unreliable or incompatible evidence'
-    elif channel == 'points' and statistic not in EXPECTATION | UNKNOWN and not witness:
+    elif channel == 'points' and not expectation and statistic not in UNKNOWN and not witness:
         reason = 'Non-mean statistic is incompatible with a direct FD adjustment'
     elif channel == 'minutes' and statistic not in EXPECTATION | UNKNOWN | {'overall_median'}:
         reason = 'Incompatible workload statistic'
@@ -95,21 +107,31 @@ def _vote(row, channel, family, as_of, news):
     return dict(report, reason=reason)
 
 
-def _review(rows, baseline, max_gap):
+def agreement_band(spread):
+    """Keep (2, 3) and (4, 5) in the stricter adjacent review bands."""
+    if spread <= 2 + 1e-9:
+        return 'strong'
+    return 'decent_review' if spread <= 4 + 1e-9 else 'deeper_scrutiny'
+
+
+def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
     by_family = defaultdict(list)
     for row in rows:
         by_family[row['family']].append(row)
     votes = []
     for rows in by_family.values():
-        latest = max((row['published_at'] for row in rows if row['published_at']), default=None)
-        current = [row for row in rows if row['published_at'] == latest]
+        def clock(row):
+            return row['published_at'] or (row['retrieved_at'] if row.get('observed_freshness') else None)
+
+        latest = max((clock(row) for row in rows if clock(row)), default=None)
+        current = [row for row in rows if clock(row) == latest]
         eligible = [row for row in current if row['reason'].startswith('Eligible')]
         # An incompatible or conflicting latest snapshot cannot revive an older vote.
         if len(eligible) != len(current) or len({(row['value'], row['role']) for row in eligible}) != 1:
             if eligible:
                 return None, 'Conflicting latest evidence from one source family'
             continue
-        votes.append(min(eligible, key=lambda row: row['documented_expectation']))
+        votes.append(min(eligible, key=lambda row: (row['documented_expectation'], not bool(row.get('review')))))
     targets = [row for row in votes if row['role'] == 'estimate']
     if len(targets) >= 2:
         votes = targets
@@ -117,21 +139,38 @@ def _review(rows, baseline, max_gap):
         return None, 'Fewer than two fresh eligible source families'
     values = [row['value'] for row in votes]
     spread = max(values) - min(values)
-    if spread > 3 + 1e-9:
+    band = agreement_band(spread)
+    native_median = (opt_in and channel == 'minutes' and band == 'decent_review'
+                     and all(row.get('review', {}).get('agreement_decision') == 'native_minutes_median'
+                             and row['documented_expectation'] for row in votes))
+    if spread > 3 + 1e-9 and not native_median:
+        if opt_in:
+            detail = ('Decent agreement requires documented reconciliation before scoring'
+                      if band == 'decent_review' else 'Source disagreement requires deeper review')
+            return None, f'{detail} ({spread:.3g} spread)'
         return None, 'Source spread exceeds three and requires review'
     estimate = float(median(row['value'] for row in targets))
     if abs(estimate - baseline) >= max_gap:
         return None, 'Consensus differs materially from DAILY and requires review'
+    if native_median:
+        workload = independent_workload_median(values)
+        if workload is None:
+            return None, 'Reviewed workload exceeds the native independent minutes spread'
+        return dict(estimate=workload, weight=None, spread=spread, votes=votes,
+                    method='native_minutes_median', review_band=band), ''
     weight = STRONG if spread <= 2 + 1e-9 else REASONABLE
     if not all(row['documented_expectation'] for row in votes):
         weight = min(weight, UNDOCUMENTED)
-    return dict(estimate=estimate, weight=weight, spread=spread, votes=votes), ''
+    return dict(estimate=estimate, weight=weight, spread=spread, votes=votes,
+                **({'review_band': band} if opt_in else {})), ''
 
 
-def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap):
+def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap,
+                              reviewed_inputs=None):
     """Select one adjustment lane and preserve strict outputs and the evidence trail."""
     as_of = pd.Timestamp(as_of)
     checked = {'points': defaultdict(list), 'minutes': defaultdict(list)}
+    review_audit = defaultdict(list)
     for channel, rows in [('points', projections), ('minutes', evidence)]:
         for row in rows:
             family = families[channel].get(row.get('source'))
@@ -139,6 +178,15 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 continue
             pid = row['fanduel_id']
             checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid)))
+    if reviewed_inputs is not None:
+        notes, points, audit = reviewed_inputs
+        for channel, rows in [('points', points), ('minutes', notes)]:
+            for row in rows:
+                pid = row['fanduel_id']
+                checked[channel][pid].append(_vote(row, channel, row['registered_review_family'],
+                                                    as_of, cutoff.get(pid), reviewed=True))
+        for row in audit:
+            review_audit[row.get('fanduel_id')].append(row)
 
     result = scored.copy()
     result['agreement_strict_fd_points'] = result.adjusted_fd_points
@@ -148,12 +196,17 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     result['agreement_weight'] = 0.0
     result['agreement_evidence_json'] = '[]'
     eligible_baseline = usable_daily(result)
+    opt_in = reviewed_inputs is not None
     for i, player in result.iterrows():
         observations = {key: ledger.get(player.fanduel_id, []) for key, ledger in checked.items()}
-        reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap),
-                   'minutes': _review(observations['minutes'], player.projected_minutes, 6)} if eligible_baseline.at[i] else {}
+        reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
+                                    opt_in=opt_in, channel='points'),
+                   'minutes': _review(observations['minutes'], player.projected_minutes, 6,
+                                     opt_in=opt_in, channel='minutes')} if eligible_baseline.at[i] else {}
         result.at[i, 'agreement_evidence_json'] = json.dumps(
-            {'observations': observations, 'lanes': reviews}, sort_keys=True)
+            {'observations': observations, 'lanes': reviews,
+             **({'reviewed_inputs': review_audit.get(player.fanduel_id, [])} if opt_in else {})},
+            sort_keys=True)
         if not bool(player.eligible) or {_tag(player.injury_flag), _tag(player.prelock_status)} & UNCERTAIN:
             reason = 'Availability or eligibility hold'
         elif not eligible_baseline.at[i]:
@@ -169,9 +222,22 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
             elif not choices:
                 reason = ' | '.join(f'{channel}: {note}' for channel, (_, note) in reviews.items())
             else:
-                channel = max(choices, key=lambda key: (choices[key]['weight'], key == 'minutes'))
+                channel = max(choices, key=lambda key: (
+                    choices[key].get('method') == 'native_minutes_median', choices[key]['weight'] or 0, key == 'minutes'))
                 chosen = choices[channel]
                 estimate, weight = chosen['estimate'], chosen['weight']
+                if chosen.get('method') == 'native_minutes_median':
+                    result.at[i, 'adjusted_minutes'] = estimate
+                    result.at[i, 'adjusted_fd_points'] = player.fppm * estimate
+                    result.at[i, 'minutes_method'] = 'prelock_independent_consensus'
+                    result.at[i, 'confidence'] = 'medium'
+                    result.at[i, 'projection_method'] = 'Reviewed native independent minutes median'
+                    result.at[i, 'blend_status'] = 'Reviewed minutes agreement applied'
+                    result.at[i, 'blended_fd_points'] = float('nan')
+                    result.at[i, 'agreement_channel'] = channel
+                    result.at[i, 'agreement_weight'] = float('nan')
+                    result.at[i, 'agreement_reason'] = 'Decent agreement applied with documented native minutes review'
+                    continue
                 if channel == 'minutes':
                     minutes = (1 - weight) * player.projected_minutes + weight * estimate
                     points = player.fppm * minutes

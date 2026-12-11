@@ -3,6 +3,7 @@ from datetime import date
 import math
 from nfl_daily_audit import audit_nfl_daily, team, game
 from nfl_projection_review import stamp, nonempty, review_nfl_projections
+from nfl_reviewed_evidence import review_nfl_mean_gaps
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
 from nfl_roster_evidence import reconcile_roster
@@ -10,7 +11,8 @@ from nfl_workload_scenarios import compare_mvp_assignments
 
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
                          cutoff_utc,daily_capture,evidence,candidates,salary_cap,review_only=False,
-                         game_day_roster_evidence=None):
+                         game_day_roster_evidence=None, reviewed_projection_evidence=None,
+                         verified_snapshot_aliases=False):
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
@@ -24,7 +26,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     cutoff=stamp(cutoff_utc)
     if type(salary_cap) is not int or salary_cap<=0:
         raise ValueError("Explicit positive contest salary cap required")
-    audit=audit_nfl_daily(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game)
+    audit=audit_nfl_daily(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
+                          verified_snapshot_aliases=verified_snapshot_aliases)
     if not isinstance(daily_capture,dict) or daily_capture.get("daily_sha256")!=audit["daily_sha256"]:
         raise ValueError("DAILY capture must reference exact uploaded bytes")
     if daily_capture.get("slate_date")!=slate_date or daily_capture.get("contest_id")!=str(contest_id):
@@ -47,6 +50,11 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             for p in audit["players"]
         ], game_day_roster_evidence, cutoff_utc=cutoff_utc)
         roster_decisions = {r["player_id"]:r["decision"] for r in roster_review["rows"]}
+    reviewed_gaps = None
+    if reviewed_projection_evidence is not None:
+        reviewed_gaps = review_nfl_mean_gaps(
+            audit, reviewed_projection_evidence, cutoff_utc=cutoff_utc, slate_date=slate_date,
+            roster_evidence=game_day_roster_evidence, roster=roster_review)
     accepted=[]
     unresolved=[]
     excluded=[]
@@ -75,7 +83,17 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         if r["decision"] in {"source_disagreement","baseline_disagreement"}:
             unresolved.append({"player_id":pid,"player":p["player"],"reason":r["decision"]})
             continue
-        if score is None and r["decision"]=="corroborated_gap_review":
+        new_review = reviewed_gaps['rows'].get(pid) if reviewed_gaps else None
+        if score is None and new_review is not None:
+            score = new_review['reviewed_gap_fd']
+            if score is None:
+                unresolved.append({"player_id": pid, "player": p["player"], "reason": new_review['decision']})
+                continue
+            origin = 'reviewed_independent_mean_gap'
+            records = new_review['source_records']
+            score_observed_at = max((record['observed_at'] for record in records), key=stamp)
+            score_records = [record['source_record_id'] for record in records]
+        elif score is None and r["decision"]=="corroborated_gap_review":
             score=r["review_consensus_fd"]
             origin="experimental_independent_consensus"
             records=r["accepted_source_records"]
@@ -99,6 +117,10 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             "excluded_out_ids":excluded,"unresolved":unresolved,"rankings":[],
             "ready":False,"certified":False,
             "warning":"Experimental fixed-roster comparison only. No official status certification, full contest-rule certification or live recommendation."}
+    if reviewed_gaps is not None:
+        report['reviewed_gap_evidence'] = reviewed_gaps
+    if 'verified_snapshot_aliases' in audit:
+        report['verified_snapshot_aliases'] = audit['verified_snapshot_aliases']
     if unresolved or not accepted or len(accepted)!=report["eligible_players"]:
         return report
     if review_only:

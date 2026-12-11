@@ -398,18 +398,27 @@ def rotowire_research(slate, as_of):
     try:
         raw_minutes = fetch(RW_MINUTES)
         capture = _numerical_capture(raw_minutes, RW_MINUTES, slate)
-        minutes_page = BeautifulSoup(raw_minutes, 'html.parser')
     except OSError:
         return notes, f'{len(notes)} starters reported confirmed · public minutes unavailable'
-    minutes_count = 0
-    dated_minutes = minutes_page.select_one('main[data-gamedate]')
+    workload, dated = parse_rotowire_minutes(raw_minutes, slate, pretip_teams)
     # The independently dated lineup page cannot date a different response.
-    shadow = ({'numerical_capture': capture} if dated_minutes is not None
-              and dated_minutes['data-gamedate'] == slate.isoformat() else {})
+    shadow = {'numerical_capture': capture} if dated else {}
+    notes.extend(dict(row, source=RW_MINUTES, independent_group='rotowire', observed_at=as_of.isoformat(),
+                      retrieved_at=as_of.isoformat(), published_at=None, official=False, status='', starter='',
+                      **shadow) for row in workload)
+    return notes, f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed · {len(workload)} public minutes estimates'
+
+
+def parse_rotowire_minutes(raw, slate, games_by_team):
+    """Reproduce workload from provider bytes and report if that board identifies the date."""
+    minutes_page = BeautifulSoup(raw, 'html.parser')
+    dated_minutes = minutes_page.select_one('main[data-gamedate]')
+    dated = dated_minutes is not None and dated_minutes['data-gamedate'] == slate.isoformat()
+    notes = []
     for club in minutes_page.select('.proj-min-box'):
         logo = club.select_one('.lineup__team img[alt]')
         team = team_code(logo['alt']) if logo else ''
-        if team not in pretip_teams:
+        if team not in games_by_team:
             continue
         for row in club.select('.lineups-viz__player'):
             player = row.select_one('.lineups-viz__player-name a')
@@ -421,14 +430,10 @@ def rotowire_research(slate, as_of):
             label = group.get_text(strip=True).lower()
             if not 0 < minutes <= 48 or label not in {'starters', 'bench'}:
                 continue
-            notes.append(dict(player=player.get_text(strip=True), team=team, game=pretip_teams[team],
-                              source=RW_MINUTES, independent_group='rotowire', observed_at=as_of.isoformat(),
-                              retrieved_at=as_of.isoformat(), published_at=None,
-                              official=False, status='', starter='',
+            notes.append(dict(player=player.get_text(strip=True), team=team, game=games_by_team[team],
                               role='Projected starter' if label == 'starters' else 'Projected bench',
-                              minutes=minutes, **shadow))
-            minutes_count += 1
-    return notes, f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed · {minutes_count} public minutes estimates'
+                              minutes=minutes))
+    return notes, dated
 
 
 def dff_projections(slate, as_of):
@@ -647,6 +652,14 @@ def nba_house_minutes(slate, as_of):
     url = f'{NBA_HOUSE}/{slate.isoformat()}'
     raw = fetch(url)
     capture = _numerical_capture(raw, url, slate)
+    notes = [dict(row, source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
+                  retrieved_at=as_of.isoformat(), published_at=None, official=False, status='', starter='', role='',
+                  numerical_capture=capture) for row in parse_nba_house_minutes(raw, slate, as_of)]
+    return (notes, []), f'{len(notes)} pre-tip minutes estimates · observed {as_of:%I:%M %p ET}'
+
+
+def parse_nba_house_minutes(raw, slate, as_of):
+    """Read a dated NBA House board preserved from a permitted source capture."""
     soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('.minutes-page h1')
     if heading is None or datetime.strptime(heading.get_text(strip=True), '%A %d %B %Y').date() != slate:
@@ -672,13 +685,10 @@ def nba_house_minutes(slate, as_of):
                 minutes = int(estimate.get_text(strip=True))
                 if 0 <= minutes <= 48:
                     notes.append(dict(player=player.get_text(strip=True), team=team, game=f'{away}@{home}',
-                                      source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
-                                      retrieved_at=as_of.isoformat(), published_at=None,
-                                      official=False, status='', starter='', role='', minutes=minutes,
-                                      numerical_capture=capture))
+                                      minutes=minutes))
     if not notes:
         raise ValueError('No NBA House minutes for upcoming games')
-    return (notes, []), f'{len(notes)} pre-tip minutes estimates · observed {as_of:%I:%M %p ET}'
+    return notes
 
 
 LINEUPEXPERTS_TODAY = 'https://www.lineupexperts.com/basketball/projections?flt_pos=Utility&flt_proj_time_period=Today'
@@ -1370,11 +1380,14 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
 
 
 def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None,
-                numerical_policy='strict', agreement_points=None, agreement_minutes=None):
+                numerical_policy='strict', agreement_points=None, agreement_minutes=None,
+                agreement_review=None, agreement_schedule=None):
     """Keep DAILY as the baseline and apply only bounded, corroborated changes."""
     from slate_execution import POLICY
     if numerical_policy not in {'strict', 'agreement'}:
         raise ValueError('Unknown NBA numerical projection policy')
+    if agreement_review is not None and numerical_policy != 'agreement':
+        raise ValueError('Reviewed NBA captures require the optional numerical agreement policy')
     if numerical_policy == 'agreement' and not {'team', 'game'} <= set(pool):
         raise ValueError('Experimental NBA agreement requires exact team and game identities')
     weights = POLICY['NBA']
@@ -1587,11 +1600,17 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
         starter_cutoff = starter_news.groupby(starter_news.fanduel_id.map(teams)).observed_at.max()
         starter_team_cutoffs = starter_cutoff.reindex(teams).set_axis(teams.index)
         experimental_cutoff = pd.concat([latest_news, starter_team_cutoffs], axis=1).max(axis=1).dropna()
+        reviewed_inputs = None
+        if agreement_review is not None:
+            from nba_reviewed_agreement import prepare_reviewed_agreement
+
+            reviewed_inputs = prepare_reviewed_agreement(
+                agreement_review, pool, slate, slate_time, agreement_schedule or [])
         result = apply_numerical_agreement(
             result, match_public(pool, evidence if agreement_minutes is None else agreement_minutes, slate=slate),
             match_public(pool, projections if agreement_points is None else agreement_points, slate=slate),
             slate_time, experimental_cutoff, max_point_gap=weights['point_consensus_max_disagreement'],
             families={'points': POINT_SOURCE_GROUPS, 'minutes': {
                 RW_MINUTES: 'rotowire', PROPSIMS: 'propsims', ROTOGRINDERS: 'rotogrinders', NBA_HOUSE: 'nba-house',
-            }})
+            }}, reviewed_inputs=reviewed_inputs)
     return result, audit

@@ -25,11 +25,11 @@ def _finite(v):
     return type(v) in (int,float) and isfinite(v)
 
 
-def _check_pool(report,single_game):
+def _check_pool(report,single_game,*,held=()):
     rows=report['accepted_players']
     ids=[r['player_id'] for r in rows]
-    if (not report['ready'] or report['unresolved'] or not rows or
-            len(rows)!=report['eligible_players'] or len(ids)!=len(set(ids))):
+    if ((not held and (not report['ready'] or report['unresolved'])) or not rows or
+            len(rows)!=report['eligible_players']-len(held) or len(ids)!=len(set(ids))):
         raise ValueError('Complete reviewed eligible pool required')
     cutoff=stamp(report['cutoff_utc'])
     for r in rows:
@@ -151,7 +151,9 @@ def review_flex_inclusions(rows, salary_cap, baseline, focus_ids, *, deadline):
 def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
                           cutoff_utc,daily_capture,evidence,salary_cap,number=SETTINGS['lineup_challenger_count'],
                           max_overlap=None,time_budget_seconds=SETTINGS['review_solver_seconds'],challenge_each=True,
-                          game_day_roster_evidence=None, focus_flex_ids=None):
+                          game_day_roster_evidence=None, focus_flex_ids=None,
+                          reviewed_projection_evidence=None, scoped_missing_score_ids=None,
+                          verified_snapshot_aliases=False):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
@@ -160,6 +162,8 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
     activity on the remaining eligible players. Challenge each first-roster
     player by re-solving the entire eligible pool
     with that player excluded. Report unknown or infeasible honestly.
+    The optional scoped run holds only explicitly named, confirmed-active
+    missing-score gaps. It preserves the incomplete full-pool review.
     """
     if focus_flex_ids is None:
         focus_flex_ids = []
@@ -176,7 +180,9 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
     report=compare_reviewed_nfl(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
         slate_date=slate_date,cutoff_utc=cutoff_utc,daily_capture=daily_capture,evidence=evidence,
         candidates=[],salary_cap=salary_cap,review_only=True,
-        game_day_roster_evidence=game_day_roster_evidence)
+        game_day_roster_evidence=game_day_roster_evidence,
+        reviewed_projection_evidence=reviewed_projection_evidence,
+        verified_snapshot_aliases=verified_snapshot_aliases)
     out=dict(review=report,format='NFL_SINGLE' if single_game else 'NFL_MAIN',objective='mean_fd',
              candidates=[],exclusion_challenges=[],flex_inclusions=[],certified=False,
              warning='Mean-point research challenger only; no official availability, ownership or payout certification.')
@@ -184,10 +190,29 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                                      time_budget_seconds=time_budget_seconds, challenge_each=challenge_each,
                                      roster_evidence_supplied=game_day_roster_evidence is not None,
                                      focus_flex_ids=list(focus_flex_ids))
-    if not report['ready']:
+    held = ()
+    if scoped_missing_score_ids is not None:
+        if (not isinstance(scoped_missing_score_ids, list) or not scoped_missing_score_ids
+                or any(not isinstance(pid, str) for pid in scoped_missing_score_ids)
+                or len(set(scoped_missing_score_ids)) != len(scoped_missing_score_ids)):
+            raise ValueError('Scoped NFL fallback requires a unique, explicit list of missing-score IDs')
+        if report['ready']:
+            raise ValueError('The complete NFL pool has no missing-score holds to scope')
+        unresolved = {row['player_id']: row['reason'] for row in report['unresolved']}
+        roster = report['roster_review'] or {}
+        active = {r['player_id'] for r in roster.get('rows', []) if r['decision'] == 'confirmed_active'}
+        approved = set(scoped_missing_score_ids)
+        if (unresolved.keys() == approved and approved <= active and report['accepted_players']
+                and all(reason == 'missing_reviewed_score' for reason in unresolved.values())
+                and all(r['player_id'] in active for r in report['accepted_players'])):
+            held = sorted(approved)
+            out['scoped_fallback'] = dict(held_ids=held, reason='confirmed_active_missing_reviewed_scores',
+                                          full_pool_review_ready=False)
+            out['warning'] = 'Scoped mean-point research only. The complete pool is still unresolved.'
+    if not report['ready'] and not held:
         out['status']='blocked_by_incomplete_review'
         return out
-    rows=_check_pool(report,single_game)
+    rows=_check_pool(report,single_game,held=held)
     deadline=monotonic()+time_budget_seconds; prior=[]
     for i in range(number):
         result=_solve(rows,single_game,salary_cap,prior,overlap,set(),deadline-monotonic())
@@ -195,7 +220,8 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
             out['stopped_reason']=result['status'];break
         out['candidates'].append(dict(candidate_id=f'candidate_{i+1}',**result))
         prior.append(set(result['player_ids']))
-    out['status']='complete' if len(prior)==number else 'partial'
+    out['status'] = ('scoped_partial_pool' if prior else 'scoped_partial_pool_no_solution') if held else (
+        'complete' if len(prior) == number else 'partial')
     if prior and challenge_each:
         best=out['candidates'][0]
         for pid in best['player_ids']:
