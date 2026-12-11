@@ -54,6 +54,74 @@ def test_injury_watch_limits_requests_to_verified_open_game_window():
     assert not report_window(SCHEDULE, GAMES, {'ATL/BOS', 'CHI/NYK'}, True, FIRST, FIRST.date())
 
 
+def test_news_leads_are_archived_before_official_refresh_reaches_optimizer(monkeypatch):
+    from public_player_news_ui import supplemental_news_artifact
+
+    now = FIRST - timedelta(minutes=22, seconds=30)
+    issued = now - timedelta(seconds=30)
+    player = 'Fixture Player 2'
+    fanduel_id = '99999-1002'
+    requests = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    def public_research(slate, cutoff):
+        requests.append(cutoff)
+        notes = [dict(player=player, team='NYK', game='NYK@CHI', source='NBA fixture',
+                      independent_group='nba', official=True, observed_at=issued.isoformat(),
+                      retrieved_at=issued.isoformat(), status='out', starter='', role='', minutes=None)]
+        return notes if cutoff >= issued else [], [], [('NBA injury report', 'Fixture')]
+
+    capture_time = now.isoformat()
+    editorial = dict(retrieved_at=capture_time, items=[
+        dict(sports=['NBA'], injury_keyword=True, published_at=issued.isoformat(),
+             headline=f'{player} injury update', summary='Editorial lead'),
+    ])
+    trend = dict(sport='NBA', retrieved_at=capture_time, sources={}, attribution='Sleeper',
+                 items=[dict(player=player, team='NYK', headline=f'{player} · 25 roster adds',
+                             map_context={'injury_status': 'Out'})])
+    monkeypatch.setattr('site_ui.datetime', Clock)
+    monkeypatch.setattr('public_player_news_ui.datetime', Clock)
+    monkeypatch.setattr('site_ui.public_research', public_research)
+    monkeypatch.setattr('site_ui.public_slate_schedule', lambda day: SCHEDULE)
+    monkeypatch.setattr('site_ui.public_rotations', lambda *args: ([], 'Fixture'))
+    monkeypatch.setattr('site_ui.extended_rotations', lambda *args: ([], 'Fixture'))
+    monkeypatch.setattr('site_ui.render_slate_archive', lambda *args, **kwargs: None)
+    monkeypatch.setattr('slate_research.get_reference_research', lambda *args: ({}, {}))
+    monkeypatch.setattr('public_player_news_ui._supplemental_attempts',
+                        lambda sport: {'Bleacher Report': (editorial, None), 'Sleeper': (trend, None)})
+    contest, daily = synthetic_exports()
+    app = AppTest.from_file(str(APP), default_timeout=40).run()
+    app.file_uploader(key='slate_contest').upload(f'{FIRST.date()}-contest.csv', contest, 'text/csv')
+    app.file_uploader(key='slate_daily').upload('daily.csv', daily, 'text/csv').run()
+    before = app.session_state['nba_execution'][1]['nba_reviewed_scores.csv']
+    artifact = supplemental_news_artifact('NBA')
+    app.button(key=artifact).click().run()
+    assert not app.exception and not app.error
+    pending = app.session_state['nba_execution'][1]
+    assert pending['nba_reviewed_scores.csv'] == before
+    assert any('1 recent headlines' in caption.value for caption in app.caption)
+    assert any('1 name and team matches' in caption.value for caption in app.caption)
+    assert requests[-1] < issued
+
+    app.button(key='nba_news_official_refresh').click().run()
+    assert not app.exception and not app.error and requests[-1] == now
+    reviewed = app.session_state['nba_execution'][1]
+    assert reviewed[artifact] == pending[artifact]
+    scores = pd.read_csv(BytesIO(reviewed['nba_reviewed_scores.csv'])).set_index('fanduel_id')
+    assert scores.at[fanduel_id, 'prelock_status'] == 'out'
+    assert scores.at[fanduel_id, 'adjusted_fd_points'] == 0
+    app.button(key='slate_optimize').click().run()
+    assert not app.exception and not app.error
+    final = app.session_state['nba_execution'][1]
+    candidates = pd.read_csv(BytesIO(final['nba_candidates.csv']))
+    assert candidates.lineup.nunique() == 4 and fanduel_id not in set(candidates.fanduel_id)
+    assert final[artifact] == pending[artifact]
+
+
 def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch):
     initial_review = FIRST - timedelta(minutes=22)
     now = [initial_review]

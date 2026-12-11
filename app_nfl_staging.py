@@ -12,7 +12,7 @@ from nfl_weather_ui import render_nfl_weather
 from nfl_context_ui import render_nfl_context
 from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
-from public_player_news_ui import news_artifact, render_public_player_news
+from public_player_news_ui import news_artifact, render_public_player_news, supplemental_news_artifact
 from research_source_registry import predictive_coverage, research_checklist
 from slate_execution_ui import render_operator_entry_status, restore_controls, save_stage, show_checkpoint, start
 from slate_upload_session import SlateUpload, select_upload_pair
@@ -99,7 +99,8 @@ if contest and daily and contest_id:
                    {'nfl_reconciliation.json':json.dumps(report,allow_nan=False).encode()},
                    f"All {report['contest_players']} original contest rows accounted for.")
         render_public_player_news('NFL', day, datetime.now(ZoneInfo('America/New_York')),
-                                  report['contest_sha256'], (row['player'] for row in report['players']))
+                                  report['contest_sha256'],
+                                  (dict(row, contest_id=row['player_id']) for row in report['players']))
         if 'nfl_reviewed_roster.json' not in st.session_state['nfl_execution'][1]:
             save_stage('NFL','eligibility','partial',
                        {'nfl_contest_eligibility.json':pd.DataFrame(report['players']).to_json(orient='records').encode()},
@@ -279,7 +280,7 @@ if contest and daily and contest_id:
                     proposed=expected_bundle_bytes(report,packet,result,slate_date=day.isoformat())
                     save_stage('NFL','preservation','partial',{evidence_name:proposed},
                                'Original frozen historical component forecast saved. No scoring substitution.',
-                               retain=('nfl_expected_opportunity_grade.json',))
+                               retain=('nfl_expected_opportunity_grade.json', supplemental_news_artifact('NFL')))
                     frozen_raw=proposed
                 except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
                     st.error(str(exc))
@@ -318,7 +319,7 @@ if contest and daily and contest_id:
                         raise ValueError('An earlier grade is preserved. Download it before any separate correction study.')
                     save_stage('NFL','preservation','partial',{grade_name:proposed},
                                'Historical forecast and matched final-channel accuracy retained; no live scoring substitution.',
-                               retain=('nfl_expected_opportunity_frozen.json',))
+                               retain=('nfl_expected_opportunity_frozen.json', supplemental_news_artifact('NFL')))
                     grade_raw=proposed
                 except (ValueError,TypeError,KeyError,AttributeError,UnicodeError) as exc:
                     st.error(str(exc))

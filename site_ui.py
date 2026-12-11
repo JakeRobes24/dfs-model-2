@@ -23,7 +23,7 @@ from nba_entry_delivery import ENTRY_STATUS_ARTIFACT, fanduel_upload_csv, ordere
 from nba_ownership import archive_ownership
 from opportunity_evidence import opportunity_evidence
 from prelock import REQUIRED
-from public_player_news_ui import news_artifact, render_public_player_news
+from public_player_news_ui import news_artifact, render_public_player_news, supplemental_news_artifact
 from nba_prelock_availability_receipt import STARTER_ARCHIVE, audit_starters, preserve_pretip_starters
 from nba_distribution_review import timestamp as aware_timestamp
 from slate_import import matchup_key, reconcile_exports, team_code
@@ -566,6 +566,10 @@ def render_slate(history_slot):
 
     st.header('2. Review the player pool')
     refresh = st.button('Refresh all research', key='slate_refresh')
+    news_players = pool[['fanduel_id', 'fanduel_name', 'team', 'game']].rename(
+        columns={'fanduel_id': 'contest_id', 'fanduel_name': 'player'}).to_dict('records')
+    news_refresh = render_public_player_news('NBA', slate, now, sha256(contest_bytes).hexdigest(), news_players)
+    refresh = refresh or news_refresh
     # Reuse the same freshness window on reruns. A manual refresh is scoped to this session.
     window = now.replace(second=0, microsecond=0, minute=(now.minute // 5) * 5)
     refresh_key = 'slate_refreshed_at'
@@ -591,7 +595,6 @@ def render_slate(history_slot):
             lambda: public_rotations(slate, games), reference_loader)
     notes, projections, source_status = live
     rotations, rotation_status = recent
-    render_public_player_news('NBA', slate, now, sha256(contest_bytes).hexdigest(), pool.fanduel_name)
     watch_scope = (*research_scope, generation)
     injury_artifact = 'nba_injury_watch_receipt.json'
     from nba_injury_watch import restore_watch_records, supplement_reports
@@ -2191,7 +2194,7 @@ def render_slate(history_slot):
                 **({SCORING_INPUTS:scoring_receipt} if scoring_receipt is not None else {}),
                 **({COMPONENT_SHADOW:component_receipt} if component_receipt is not None else {})},
                'Full reviewed evidence included in the recoverable packet. Hosted backup verification is separate.',
-               retain=(STARTER_ARCHIVE, ENTRY_STATUS_ARTIFACT, *swap_archives))
+               retain=(STARTER_ARCHIVE, ENTRY_STATUS_ARTIFACT, supplemental_news_artifact('NBA'), *swap_archives))
     saved_reviews = st.session_state['nba_execution'][1]
     if any(name in saved_reviews for name in swap_archives):
         with st.expander('Earlier lineup reviews'):
