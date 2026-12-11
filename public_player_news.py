@@ -1,4 +1,5 @@
 """Bounded RotoWire RSS evidence for NBA and NFL operator review."""
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -46,6 +47,7 @@ def _item(item, sport, received):
         return None
     return dict(record_id=guid, player=player, headline=headline, url=link.geturl(),
                 source_date=source_date, published_at=published.astimezone(timezone.utc).isoformat(),
+                publication_to_retrieval_seconds=(received - published).total_seconds(),
                 freshness='recent' if received - published <= timedelta(hours=6) else 'older than six hours')
 
 
@@ -88,6 +90,7 @@ def acquire_player_news(sport, *, load=_load, clock=None):
                 evidence_type='secondary_advisory_news', independent_origin_verified=False,
                 retrieved_at=retrieved_at, cache_age_seconds=int(cache_age) if re.fullmatch(
                     r'\d{1,9}', str(cache_age)) else None, raw_sha256=sha256(raw).hexdigest(),
+                raw_rss_b64=b64encode(raw).decode('ascii'),
                 feed_entries=len(entries), rejected_entries=rejected, conflicting_guids=sorted(conflicted),
                 items=items)
 

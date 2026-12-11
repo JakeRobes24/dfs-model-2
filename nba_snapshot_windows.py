@@ -171,15 +171,14 @@ def apply_news_windows(windows,pool,notes,slate,cutoff):
     """
     if not windows:return windows
     from slate_research import match_public
-    from prelock import REQUIRED, official_state_history, official_changes, review_prelock_evidence
+    from prelock import REQUIRED, official_state_history, official_changes, review_prelock_evidence, team_opportunity_changes
     matched=match_public(pool,[r for r in notes if r.get('official') is True],slate=slate)
     frame=pd.DataFrame(matched).reindex(columns=sorted(REQUIRED|{'retrieved_at'}))
     reviewed=review_prelock_evidence(pool,frame,cutoff)
     history=official_state_history(reviewed,cutoff)
     changes=official_changes(history)
     teams=pool.set_index('fanduel_id').team
-    losses=changes.state.map(lambda v:bool(v.intersection({'out','inactive','suspended','doubtful'}))).astype(bool)
-    transitions=changes.loc[changes.transition|losses]
+    transitions=team_opportunity_changes(pool,changes)
     by_player=changes.groupby('fanduel_id').observed_at.max();by_team=transitions.groupby(transitions.fanduel_id.map(teams)).observed_at.max()
     for w in windows:
         boundary=max((x for x in (by_player.get(w['fanduel_id'],pd.NaT),by_team.get(teams.get(w['fanduel_id']),pd.NaT)) if pd.notna(x)),default=pd.NaT)

@@ -1,5 +1,6 @@
 """Official watch triggers the existing site score path without waiting for the cached batch."""
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
@@ -11,7 +12,8 @@ from streamlit.testing.v1 import AppTest
 from model import SLOTS, allowed_slots
 from nba_classic_rules import legal_team_counts
 from nba_injury_watch import report_window, restore_watch_records
-from slate_research import DFF, ET, PROPSIMS
+from slate_execution import pack
+from slate_research import DFF, ET, INJURY_HOST, PROPSIMS
 from test_nba_csv_pipeline_integration import synthetic_exports
 
 
@@ -56,8 +58,8 @@ def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch
     initial_review = FIRST - timedelta(minutes=22)
     now = [initial_review]
     available_at = FIRST - timedelta(minutes=29)
-    scratch_at = FIRST - timedelta(minutes=3, seconds=45)
-    repeated_at = FIRST - timedelta(minutes=2, seconds=45)
+    scratch_at = FIRST - timedelta(minutes=4)
+    repeated_at = FIRST - timedelta(minutes=3)
     unavailable_at = FIRST - timedelta(minutes=1, seconds=30)
     requests = []
 
@@ -67,8 +69,11 @@ def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch
             return now[0].astimezone(tz) if tz else now[0].replace(tzinfo=None)
 
     def note(status, issued):
+        filename = issued.strftime('%Y-%m-%d_%I_%M%p')
         return dict(player='Fixture Player 2', team='NYK', game='NYK@CHI', official=True,
-                    observed_at=issued.isoformat(), source=f'https://nba.example/report/{issued.isoformat()}',
+                    observed_at=issued.isoformat(), published_at=issued.isoformat(), slate_date=issued.date().isoformat(),
+                    source=f'{INJURY_HOST}/referee/injury/Injury-Report_{filename}.pdf',
+                    raw_sha256=sha256(filename.encode()).hexdigest(),
                     independent_group='nba', status=status, starter='', role='', minutes=None)
 
     def read_official(slate, cutoff):
@@ -136,6 +141,23 @@ def test_site_watch_retracts_stale_points_and_guides_legal_late_swap(monkeypatch
     change = receipt['latest_change']
     assert change['detected_at'] == now[0].isoformat()
     assert change['changes'][0]['published_at'] == scratch_at.astimezone(timezone.utc).isoformat()
+    assert change['changes'][0]['previous_status'] == 'available'
+    assert change['changes'][0]['publication_to_detection_seconds'] == 30
+
+    # Start a fresh app with only the ZIP. It must apply the saved scratch even
+    # though the ordinary research cache still returns the earlier clearance.
+    checkpoint = pack(app.session_state['nba_execution'])
+    recovered = AppTest.from_file(str(APP), default_timeout=40).run()
+    recovered.file_uploader(key='nba_checkpoint_upload').upload('checkpoint.zip', checkpoint, 'application/zip').run()
+    recovered.button(key='nba_checkpoint_recover').click().run()
+    recovered.button(key='nba_checkpoint_continue').click().run()
+    assert not recovered.exception and not recovered.error
+    restored = recovered.session_state['nba_execution'][1]
+    assert restored['nba_injury_watch_receipt.json'] == app.session_state['nba_execution'][1][artifact]
+    assert restored['contest.csv'] == contest and restored['daily.csv'] == daily
+    restored_scores = pd.read_csv(BytesIO(restored['nba_reviewed_scores.csv'])).set_index('fanduel_id')
+    assert restored_scores.at['99999-1002', 'prelock_status'] == 'out'
+    assert restored_scores.at['99999-1006', 'adjusted_fd_points'] == pytest.approx(44.0)
 
     now[0] = FIRST - timedelta(minutes=2, seconds=30)
     app.run()

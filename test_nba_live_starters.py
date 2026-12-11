@@ -126,6 +126,8 @@ def test_access_denial_is_an_explicit_source_result():
 
 
 def test_starter_receipt_keeps_independent_fives_and_records_conflict():
+    from nba_injury_watch import review_watched_starters, watched_starter_notes
+
     notes, _, _, _ = acquire(live_box())
     teams = ['PHI'] * 7 + ['ATL'] * 7
     pool = pd.DataFrame([dict(fanduel_id=f'137533-{i}', fanduel_name=f'Player {chr(65 + i)}', team=team,
@@ -137,12 +139,19 @@ def test_starter_receipt_keeps_independent_fives_and_records_conflict():
     phi = next(row for row in combined['teams'] if row['team'] == 'PHI')
     assert phi['source'] == SOURCE
     assert [row['source_type'] for row in phi['provider_captures']] == ['nba_live_box', 'provider_reported_confirmed']
+    watched = review_watched_starters(pool, [], notes, None, [SCHEDULE], {'ATL/PHI'}, DAY, CHECK, 5)
+    assert len(watched['marks']['ATL/PHI', 'PHI']) == 5
 
     other[0]['player'] = 'Player F'
     disputed = audit_starters(pool, notes + other, [SCHEDULE], slate=DAY, checked_at=CHECK, freshness_minutes=5)
     phi = next(row for row in disputed['teams'] if row['team'] == 'PHI')
     assert disputed['confirmed_teams'] == 1
     assert phi['reasons'] == ['confirmed_starter_sources_disagree']
+    watched = review_watched_starters(pool, notes, other, watched, [SCHEDULE], {'ATL/PHI'}, DAY, CHECK, 5)
+    scored_notes, observed = watched_starter_notes(notes, watched)
+    assert watched['disputes'] == ['PHI']
+    assert all(row['team'] == 'ATL' for row in scored_notes)
+    assert {row['source'] for row in observed if row['team'] == 'PHI'} == {SOURCE, slate_research.RW_LINEUPS}
 
     extra = dict(other[0], player='Unknown player')
     report = audit_starters(pool, other + [extra] + [row for row in notes if row['team'] == 'ATL'], [SCHEDULE],

@@ -1321,8 +1321,10 @@ def render_slate(history_slot):
                    retain=('nba_reviewed_evidence.csv', *swap_archives))
     if slate == now.date():
         with st.expander('Current confirmed-starter coverage'):
-            st.caption(f'{confirmed}/{len(teams)} contest teams with five confirmed starters matched to the pool. Review unresolved status before entry.')
-            st.dataframe(pd.DataFrame(teams)[['team','game','tip','retrieved_at','reasons']], hide_index=True)
+            st.caption(f'{confirmed}/{len(teams)} contest teams with five confirmed starters matched to the pool.')
+            coverage = pd.DataFrame(teams)[['team', 'game', 'tip', 'source_type', 'retrieved_at', 'reasons']]
+            origins = {'provider_reported_confirmed': 'Provider reported', 'nba_live_box': 'NBA league box'}
+            st.dataframe(coverage.assign(source_type=coverage.source_type.map(origins)), hide_index=True)
             if saved_starters['teams']:
                 st.caption(f"Saved pre-tip confirmations for {len(saved_starters['teams'])} teams. Earlier evidence stays available after tip.")
     minutes_shadow = None

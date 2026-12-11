@@ -118,7 +118,7 @@ def review_watched_starters(pool, baseline, received, previous, schedule, games,
                 continue
             if 'confirmed_starter_sources_disagree' in report['reasons']:
                 disputes.append(team[1])
-                marks.setdefault(team, [])
+                marks[team] = []
             if report['reasons'] or set(report['starter_ids']) == {row['fanduel_id'] for row in marks.get(team, [])}:
                 continue
             marks[team] = [row for row in matched if _starter_team(row) == team
@@ -142,7 +142,7 @@ def changed_statuses(pool, previous, current, open_games, now):
     columns = sorted(REQUIRED | {'retrieved_at'})
 
     def latest(records):
-        matched = match_public(pool, records)
+        matched = match_public(pool, records, slate=now.astimezone(ET).date())
         if not matched:
             return {}
         frame = review_prelock_evidence(pool, pd.DataFrame(matched).reindex(columns=columns), now)
@@ -152,6 +152,7 @@ def changed_statuses(pool, previous, current, open_games, now):
         return frame.groupby('fanduel_id').agg(
             status=('status', lambda values: tuple(sorted(set(values)))),
             published_at=('observed_at', 'max'),
+            sources=('source', lambda values: sorted(set(values))),
         ).to_dict('index')
 
     before, after = latest(previous), latest(current)
@@ -167,5 +168,7 @@ def changed_statuses(pool, previous, current, open_games, now):
         if status == prior or (prior is None and status in {('available',), ('probable',)} and not contest_hold):
             continue
         changes.append(dict(fanduel_id=pid, player=row.fanduel_name, team=row.team, game=row.game,
-                            status=' / '.join(status), published_at=news['published_at'].isoformat()))
+                            status=' / '.join(status), previous_status=' / '.join(prior or ()),
+                            published_at=news['published_at'].isoformat(), sources=news['sources'],
+                            publication_to_detection_seconds=(now - news['published_at']).total_seconds()))
     return changes

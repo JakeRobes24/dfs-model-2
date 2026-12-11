@@ -19,7 +19,8 @@ import pdfplumber
 from cross_slate_identity import nba_roster_key
 from model import consensus, norm
 from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
-from prelock import official_changes, official_state_history, REQUIRED, OFFICIAL_STATUS, apply_prelock, review_prelock_evidence
+from prelock import (official_changes, official_state_history, team_opportunity_changes, REQUIRED,
+                     OFFICIAL_STATUS, apply_prelock, review_prelock_evidence)
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
 from nba_official_box import confirmed_dnp, played_minutes, validate_final_box
 from nba_missing_baseline import apply_missing_baseline, dated_unconditional, official_rate_samples, usable_daily
@@ -1406,9 +1407,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     cutoff = changes.groupby('fanduel_id').observed_at.max()
     if 'team' in pool:
         teams = pool.set_index('fanduel_id').team
-        availability_loss = changes.state.map(
-            lambda values: bool(values.intersection({'out', 'inactive', 'suspended', 'doubtful'}))).astype(bool)
-        transitions = changes.loc[changes.transition | availability_loss]
+        transitions = team_opportunity_changes(pool, changes)
         team_cutoff = transitions.groupby(transitions.fanduel_id.map(teams)).observed_at.max()
         # Reindex preserves the UTC dtype even when no team has changed.
         by_player_team = team_cutoff.reindex(teams).set_axis(teams.index)

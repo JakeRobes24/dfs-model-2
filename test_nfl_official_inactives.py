@@ -14,6 +14,7 @@ URL = 'https://www.nfl.com/news/week-13-thursday-night-inactives-kansas-city-chi
 PUBLISHED = '2026-11-26T15:12:00Z'
 RETRIEVED = '2026-11-26T15:20:00Z'
 KICKOFF = '2026-11-26T16:30:00Z'
+TEAM_URL = 'https://www.patriots.com/news/week-12-inactives-patriots-at-bills'
 
 
 def article(*, modified=PUBLISHED, listed_player='Player 6'):
@@ -33,6 +34,35 @@ def review(raw, **kwargs):
     report = audit_nfl_daily(contest, daily, contest_id='137123', single_game=True)
     return review_official_inactives(report, raw, **dict(
         dict(source_url=URL, slate_date=DATE, game_key='KC@BUF', kickoff_utc=KICKOFF,
+             retrieved_at=RETRIEVED, cutoff_utc=TIME), **kwargs))
+
+
+def team_fixture():
+    contest, daily, kwargs = single()
+    contest, daily = (raw.replace(b'KC', b'NE') for raw in (contest, daily))
+    kwargs['daily_capture']['daily_sha256'] = sha256(daily).hexdigest()
+    metadata = json.dumps({
+        '@type': 'NewsArticle', 'url': TEAM_URL, 'datePublished': PUBLISHED,
+        'dateModified': PUBLISHED, 'headline': 'Week 12 Inactives: Patriots at Bills',
+    })
+    article = f'''<link rel="canonical" href="{TEAM_URL}">
+    <script type="application/ld+json">{metadata}</script>
+    <main><article class="nfl-c-article">
+    <h2 class="nfl-c-article__description">New England Patriots and Buffalo Bills on November 26, 2026.</h2>
+    <div class="nfl-c-body-part--text"><h3>NEW ENGLAND PATRIOTS INACTIVES</h3></div>
+    <blockquote><p>Supplemental social embed, not an inactive list.</p></blockquote>
+    <div class="nfl-c-body-part--text"><p>WR Player 6<br>DT Non Contest Player</p></div>
+    <div class="nfl-c-body-part--text"><h3>BUFFALO BILLS INACTIVES</h3></div>
+    <div class="nfl-c-body-part--text"><p>G Player 2</p></div>
+    </article></main>'''.encode()
+    return contest, daily, kwargs, article
+
+
+def team_review(raw, **kwargs):
+    contest, daily, _, _ = team_fixture()
+    report = audit_nfl_daily(contest, daily, contest_id='137123', single_game=True)
+    return review_official_inactives(report, raw, **dict(
+        dict(source_url=TEAM_URL, slate_date=DATE, game_key='NE@BUF', kickoff_utc=KICKOFF,
              retrieved_at=RETRIEVED, cutoff_utc=TIME), **kwargs))
 
 
@@ -98,3 +128,33 @@ def test_same_exact_name_on_other_team_cannot_confirm_inactive():
     reviewed = review(article(listed_player='Player 5'))
     assert reviewed['listed_inactives'][0]['identity'] == 'missing_contest_identity'
     assert not reviewed['game_day_roster_evidence']
+
+
+def test_team_article_uses_exact_team_and_preserves_explicit_only():
+    contest, daily, kwargs, raw = team_fixture()
+    review = team_review(raw)
+    assert [row['identity'] for row in review['listed_inactives']] == [
+        'matched', 'missing_contest_identity', 'missing_contest_identity']
+    rows = review['game_day_roster_evidence']
+    assert len(rows) == 1
+    assert rows[0]['player_id'] == '137123-7' and rows[0]['listed_player'] == 'Player 6'
+    assert rows[0]['nfl_profile_url'] is None
+    assert rows[0]['record_id'] == sha256(raw).hexdigest() + ':NE:player6'
+    result = optimize_reviewed_nfl(contest, daily, **kwargs, number=1, game_day_roster_evidence=rows)
+    assert result['status'] == 'blocked_by_incomplete_review'
+    assert result['review']['excluded_out_ids'] == ['137123-7']
+    assert len(result['review']['unresolved']) == 6
+    assert not team_review(raw, retrieved_at='2026-11-26T16:01:00Z')['game_day_roster_evidence']
+
+
+@pytest.mark.parametrize(('before', 'after', 'reason'), [
+    (b'November 26, 2026', b'November 19, 2026', 'description does not match'),
+    (b'Patriots at Bills', b'Bills at Patriots', 'exact scheduled matchup'),
+    (b'NEW ENGLAND PATRIOTS INACTIVES', b'NEW ENGLAND PATRIOTS PROBABLES', 'both game teams'),
+    (b'DT Non Contest Player', b'WR Player 6', 'Duplicate'),
+    (b'DT Non Contest Player', b'Actives list unavailable', 'explicit position'),
+])
+def test_invalid_team_article_rejected(before, after, reason):
+    _, _, _, article = team_fixture()
+    with pytest.raises(ValueError, match=reason):
+        team_review(article.replace(before, after))

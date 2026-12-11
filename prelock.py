@@ -24,6 +24,17 @@ def official_changes(notes):
     return pd.concat(events, ignore_index=True)
 
 
+def team_opportunity_changes(pool, changes):
+    """Include first official clearances that overturn an original contest hold."""
+    loss = changes.state.map(lambda state: bool(state & (OFFICIAL_OUT | {'doubtful'}))).astype(bool)
+    if 'injury_flag' not in pool:
+        return changes.loc[changes.transition | loss]
+    flags = pool.set_index('fanduel_id').injury_flag.astype('string').str.strip().str.upper()
+    original_hold = changes.fanduel_id.map(flags).isin({'O', 'OUT', 'D', 'DOUBTFUL', 'Q', 'GTD', 'QUESTIONABLE'})
+    clearance = changes.state.map(lambda state: state in ({'available'}, {'probable'})).astype(bool)
+    return changes.loc[changes.transition | loss | (original_hold & clearance)]
+
+
 def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
     """Normalize and audit evidence once, before any projection adjustment."""
     missing = REQUIRED - set(evidence.columns)

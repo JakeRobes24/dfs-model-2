@@ -1,4 +1,4 @@
-"""Review one matchup's explicit pregame NFL.com inactive list."""
+"""Review one matchup's explicit official pregame inactive list."""
 import argparse
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -19,14 +19,39 @@ from nfl_roster_evidence import reconcile_roster
 
 _ET = ZoneInfo('America/New_York')
 _MAX_HTML = 2 * 1024 * 1024
-_ARTICLE_URL = re.compile(r'https://www\.nfl\.com/news/[a-z0-9]+(?:-[a-z0-9]+)*')
+_ARTICLE_URL = re.compile(r'https://www\.(?:nfl|patriots)\.com/news/[a-z0-9]+(?:-[a-z0-9]+)*')
 _PLAYER_URL = re.compile(r'/players/[a-z0-9]+(?:-[a-z0-9]+)*/?')
+_TEAM_POSITION = re.compile(r'(?:QB|RB|FB|WR|TE|OL|C|G|T|OT|OG|DL|DT|DE|NT|LB|ILB|OLB|CB|DB|S|FS|SS|K|P|LS)\s+')
 
 
 def _article_url(url):
     if not isinstance(url, str) or not _ARTICLE_URL.fullmatch(url):
-        raise ValueError('Use the exact canonical NFL.com news article URL')
+        raise ValueError('Use an exact canonical official NFL inactive article URL')
     return url
+
+
+def is_league_article(source_url, away, home):
+    """Allow the verified team source only in its own club's matchups."""
+    league = _article_url(source_url).startswith('https://www.nfl.com/')
+    if not league and 'NE' not in (away, home):
+        raise ValueError('Official team article must match its own contest club')
+    return league
+
+
+def inactive_identity_token(item, *, league):
+    profile = item.get('nfl_profile_url')
+    if league:
+        if (not isinstance(profile, str) or not profile.startswith('https://www.nfl.com')
+                or not _PLAYER_URL.fullmatch(profile.removeprefix('https://www.nfl.com'))
+                or profile.endswith('/')):
+            raise ValueError('Official inactive row is missing a unique NFL player profile')
+        return profile.rsplit('/', 1)[-1]
+    name = item.get('player')
+    club = item.get('team')
+    if (profile is not None or club not in TEAMS or not isinstance(name, str)
+            or len(name.split()) < 2 or not norm(name)):
+        raise ValueError('Official team inactive row lacks an exact player and team')
+    return f'{club}:{norm(name)}'
 
 
 class _CanonicalRequestOnly(HTTPRedirectHandler):
@@ -45,10 +70,10 @@ def fetch_official_inactives(url):
     return raw, retrieved_at
 
 
-def _article_metadata(soup, source_url, away, home):
+def _article_metadata(soup, source_url, away, home, *, league):
     canonicals = soup.select('link[rel="canonical"][href]')
     if [link['href'] for link in canonicals] != [source_url]:
-        raise ValueError('Article bytes do not match the exact canonical NFL.com URL')
+        raise ValueError('Article bytes do not match the exact canonical official URL')
     articles = []
     for script in soup.select('script[type="application/ld+json"]'):
         try:
@@ -58,10 +83,16 @@ def _article_metadata(soup, source_url, away, home):
         if isinstance(data, dict) and data.get('@type') == 'NewsArticle' and data.get('url') == source_url:
             articles.append(data)
     if len(articles) != 1:
-        raise ValueError('Expected one timestamped NFL.com news article')
+        raise ValueError('Expected one timestamped official news article')
     article = articles[0]
-    expected = re.escape(f'{TEAMS[away]} at {TEAMS[home]}')
-    if not re.search(rf'\binactives\s*:\s*{expected}\b', article.get('headline') or '', re.I):
+    headline = article.get('headline') or ''
+    if league:
+        matchup = re.escape(f'{TEAMS[away]} at {TEAMS[home]}')
+        matched = re.search(rf'\binactives\s*:\s*{matchup}\b', headline, re.I)
+    else:
+        matchup = re.escape(f"{TEAMS[away].split()[-1]} at {TEAMS[home].split()[-1]}")
+        matched = re.fullmatch(rf'Week \d{{1,2}} Inactives:\s*{matchup}', headline.strip(), re.I)
+    if not matched:
         raise ValueError('Article is not an explicit inactive list for the exact scheduled matchup')
     return article
 
@@ -94,6 +125,50 @@ def _listed_players(soup, away, home):
     return listed
 
 
+def _team_listed_players(soup, away, home, slate):
+    """Read the verified Patriots two-club inactive template."""
+    articles = soup.select('main article.nfl-c-article')
+    if len(articles) != 1:
+        raise ValueError('Expected one official team article body')
+    article = articles[0]
+    description = article.select_one('.nfl-c-article__description')
+    summary = description.get_text(' ', strip=True) if description is not None else ''
+    date_label = f'{slate:%B} {slate.day}, {slate.year}'
+    if date_label not in summary or any(TEAMS[team] not in summary for team in (away, home)):
+        raise ValueError('Official team inactive article description does not match the slate date and clubs')
+    headings = {f'{TEAMS[team].upper()} INACTIVES': team for team in (away, home)}
+    blocks = [block.find_all(recursive=False) for block in article.select('.nfl-c-body-part--text')]
+    listed, seen_teams, seen_names = [], set(), set()
+    for index, parts in enumerate(blocks):
+        heading = parts[0] if len(parts) == 1 and parts[0].name == 'h3' else None
+        club = headings.get(heading.get_text(' ', strip=True).upper()) if heading is not None else None
+        if club is None:
+            continue
+        next_parts = blocks[index+1] if index+1 < len(blocks) else []
+        if club in seen_teams or len(next_parts) != 1 or next_parts[0].name != 'p':
+            raise ValueError('Official team inactive list is missing or ambiguous')
+        seen_teams.add(club)
+        paragraph = next_parts[0]
+        if any(child.name != 'br' for child in paragraph.find_all()):
+            raise ValueError('Unexpected official team inactive list markup')
+        lines = paragraph.get_text('\n', strip=True).splitlines()
+        if not lines:
+            raise ValueError('Official team inactive list is empty')
+        for line in lines:
+            position = _TEAM_POSITION.match(line)
+            if position is None:
+                raise ValueError('Official team inactive row lacks an explicit position')
+            row = dict(player=line[position.end():].strip(), team=club, nfl_profile_url=None)
+            identity = inactive_identity_token(row, league=False)
+            if identity in seen_names:
+                raise ValueError('Duplicate official team inactive player')
+            seen_names.add(identity)
+            listed.append(row)
+    if seen_teams != {away, home}:
+        raise ValueError('Expected explicit official inactive lists for both game teams')
+    return listed
+
+
 def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
                               kickoff_utc, retrieved_at, cutoff_utc):
     """Bind official listed players to exact contest IDs, without inferring activity.
@@ -107,15 +182,17 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
         raise ValueError('Expected nonempty NFL inactive HTML below 2 MiB')
     kickoff, retrieved, cutoff = map(stamp, (kickoff_utc, retrieved_at, cutoff_utc))
     target = game(game_key)
-    if not target or kickoff.astimezone(_ET).date() != date.fromisoformat(slate_date):
+    slate = date.fromisoformat(slate_date)
+    if not target or kickoff.astimezone(_ET).date() != slate:
         raise ValueError('Verified kickoff must match the requested slate date and game')
     away, home = target.split('@')
+    league = is_league_article(source_url, away, home)
     pool = [p for p in report['players'] if game(p['game']) == target]
     if {team(p['team']) for p in pool} != {away, home} or any(
             p['contest_id'] != report['contest_id'] for p in pool):
         raise ValueError('Official article game must match both clubs in the exact contest')
     soup = BeautifulSoup(raw, 'html.parser')
-    article = _article_metadata(soup, source_url, away, home)
+    article = _article_metadata(soup, source_url, away, home, league=league)
     published, modified = map(stamp, (article.get('datePublished'), article.get('dateModified')))
     if not published <= modified <= retrieved:
         raise ValueError('NFL article publication, edition and retrieval chronology is invalid')
@@ -136,7 +213,7 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
         if player.get('positions') != ['DEF']:
             by_identity[team(player['team']), norm(player['player'])].append(player)
     report_sha256 = sha256(raw).hexdigest()
-    rows = _listed_players(soup, away, home)
+    rows = _listed_players(soup, away, home) if league else _team_listed_players(soup, away, home, slate)
     evidence = []
     for row in rows:
         matches = by_identity[row['team'], norm(row['player'])]
@@ -147,11 +224,12 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
         player = matches[0]
         evidence.append(dict(player_id=player['player_id'], team=player['team'], game=player['game'],
                              status='inactive', official=True, source=source_url,
-                             record_id=f"{report_sha256}:{row['nfl_profile_url'].rsplit('/', 1)[-1]}",
+                             record_id=f"{report_sha256}:{inactive_identity_token(row, league=league)}",
                              published_at=published.isoformat(), retrieved_at=retrieved.isoformat(),
                              observed_at=retrieved.isoformat(), article_modified_at=modified.isoformat(),
                              source_group='nfl_official_inactives', raw_sha256=report_sha256,
-                             nfl_profile_url=row['nfl_profile_url']))
+                             nfl_profile_url=row['nfl_profile_url'],
+                             **({} if league else {'listed_player': row['player']})))
     roster = reconcile_roster([
         dict(player_id=p['player_id'], team=p['team'], game=p['game'], contest_status=p['status'])
         for p in pool

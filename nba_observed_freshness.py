@@ -7,7 +7,7 @@ import re
 
 from evidence import source_family
 from nba_distribution_review import bounded, timestamp
-from prelock import official_changes, official_state_history
+from prelock import official_changes, official_state_history, team_opportunity_changes
 from slate_import import matchup_key, team_code
 from slate_research import DFF, ET, NBA_HOUSE, PROPSIMS, ROTOGRINDERS, RW_MINUTES, match_public
 
@@ -171,8 +171,7 @@ def _latest_news(pool, audit, cutoff):
         return {}, {}
     events = official_changes(official_state_history(audit, cutoff))
     team = pool.set_index('fanduel_id').team
-    loss = events.state.map(lambda state: bool(state & {'out', 'inactive', 'suspended', 'doubtful'})).astype(bool)
-    team_events = events.loc[events.transition | loss]
+    team_events = team_opportunity_changes(pool, events)
     return (events.groupby('fanduel_id').observed_at.max().to_dict(),
             team_events.groupby(team_events.fanduel_id.map(team)).observed_at.max().to_dict())
 

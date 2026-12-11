@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from base64 import b64decode
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import pytest
@@ -34,10 +35,12 @@ def test_publication_and_cache_preserve_their_own_clocks(sport):
     capture = acquire_player_news(sport, load=load, clock=lambda: NOW)
     assert capture['retrieved_at'] == NOW.isoformat()
     assert capture['raw_sha256'] == sha256(raw).hexdigest()
+    assert b64decode(capture['raw_rss_b64'], validate=True) == raw
     assert capture['cache_age_seconds'] == 299
     assert capture['feed_entries'] == 3 and len(capture['items']) == 2
     row, previous = capture['items']
     assert row['published_at'] == '2026-12-04T05:44:00+00:00'
+    assert row['publication_to_retrieval_seconds'] == 11760
     assert row['freshness'] == 'recent' and previous['freshness'] == 'older than six hours'
     assert 'official' not in row and 'fanduel_id' not in row and 'status' not in row
     assert contest_name_hints(capture, ['Fixture Player', 'Fixture Player']) == []
@@ -55,3 +58,20 @@ def test_conflicting_future_and_undated_headlines_abstain():
     assert result['conflicting_guids'] == ['nba1'] and result['cache_age_seconds'] is None
     with pytest.raises(ValueError, match='expected sport'):
         acquire_player_news('NFL', load=lambda _: (raw, None), clock=lambda: NOW)
+
+
+def test_operator_refresh_reuses_same_minute_but_rechecks_the_next(monkeypatch):
+    import public_player_news_ui
+
+    calls = []
+    monkeypatch.setattr(public_player_news_ui, 'acquire_player_news',
+                        lambda sport: calls.append(sport) or {'capture': len(calls)})
+    retrieve = public_player_news_ui.public_player_news
+    retrieve.clear()
+    try:
+        assert retrieve('NBA', NOW) == retrieve('NBA', NOW) == ({'capture': 1}, None)
+        assert retrieve('NBA', NOW + timedelta(minutes=1)) == ({'capture': 2}, None)
+        assert retrieve('NFL', NOW) == ({'capture': 3}, None)
+        assert calls == ['NBA', 'NBA', 'NFL']
+    finally:
+        retrieve.clear()
