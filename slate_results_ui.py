@@ -216,7 +216,7 @@ def render_post_slate():
     summary = lineup_review(lineups, results)
     if not summary.empty:
         st.subheader('Saved lineups')
-        st.caption('Paired errors use the same nine players and both forecasts. A reviewed lineup using fallback points '
+        st.caption('Paired errors use the same lineup players and both forecasts. A reviewed lineup using fallback points '
                    'can be graded separately when all results are available. A confirmed did-not-play result contributes zero.')
         st.dataframe(summary.round(2), hide_index=True)
     if lineups is not None and not lineups.empty and set(finals) == set(games):

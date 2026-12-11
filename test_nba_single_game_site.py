@@ -59,6 +59,12 @@ def test_single_game_site_solve_export_recovery_and_lock(monkeypatch):
     first.selectbox(key='nba_single_game_lineup_count').set_value(2).run()
     first.button(key='slate_optimize').click().run()
     assert not first.exception
+    panels = {section.label for section in first.expander}
+    assert 'Experimental simulated candidate comparison' in panels
+    assert 'Full-pool lineup challenger' in panels
+    assert 'Prepare injury contingencies' in panels
+    assert 'Historical minutes and production sensitivity' not in panels
+    assert 'Independent minutes and production sensitivity' not in panels
     checkpoint = first.session_state['nba_execution']
     files = checkpoint[1]
     settings = json.loads(files['nba_solver_settings.json'])

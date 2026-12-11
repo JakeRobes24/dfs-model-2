@@ -1776,7 +1776,7 @@ def render_slate(history_slot):
                     st.dataframe(exposure_review[2].round(3), hide_index=True)
                     st.download_button('Download exposure change review', exposure_review[2].to_csv(index=False),
                                        'portfolio_exposure_changes.csv', mime='text/csv')
-        if not started and not lineups.empty:
+        if not single_game and not started and not lineups.empty:
             from nba_candidate_breadth_ui import render_candidate_breadth
             render_candidate_breadth(scored, lineups, candidate_key=candidate_key,
                                      exclude_uncertain=exclude, historical_replay=research_replay,
