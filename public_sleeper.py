@@ -226,8 +226,13 @@ def contest_sleeper_hints(capture, rows, *, as_of=None):
     hints = []
     for item in [*capture.get('map_changes', ()), *capture['items']]:
         if as_of is not None:
-            seen = datetime.fromisoformat(item['retrieved_at'])
-            window = timedelta(days=1) if 'changed_map_fields' in item else timedelta(minutes=15)
+            change = 'changed_map_fields' in item
+            source = capture.get('sources', {}).get('map' if change else 'trending', {})
+            observed = item.get('retrieved_at') or source.get('retrieved_at') or capture.get('retrieved_at')
+            if not isinstance(observed, str):
+                continue
+            seen = datetime.fromisoformat(observed)
+            window = timedelta(days=1) if change else timedelta(minutes=15)
             if seen.utcoffset() is None or not as_of - window <= seen <= as_of:
                 continue
         matches = identities[norm(item['player']), team_code(item.get('team'))]
