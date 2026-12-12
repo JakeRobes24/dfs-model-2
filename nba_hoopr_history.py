@@ -35,6 +35,12 @@ PROFILE_DELTAS = {
         '6e23e2098e6137ce2bc8a95016d47e9c39626e4b2f4cb29de46431e2055f00b2',
     )},
 }
+# The December 12 release adds shot-chart fields. An independent comparison
+# verified all 57 shared columns and an identical completed-season replay.
+REVIEWED_COMPLETED_VARIANTS = {
+    'player_box_2026.csv': ('espn_nba_player_boxscores', 18536327,
+                           '027311d6e9448d7ed723f550d147fbec9878533c2ecb4b5ff2fb19c12851049f'),
+}
 CUTOFF=date(2026,11,30)
 SCORE={'points':1,'rebounds':1.2,'assists':1.5,'steals':3,'blocks':3,'turnovers':-1}
 SCHEDULE={'game_id','season','season_type','game_date','home_id','away_id','home_score','away_score','status_period','status_type_completed'}
@@ -87,7 +93,9 @@ def release_manifest(assets=ASSETS, *, current_season=CURRENT_SEASON):
             stamp = datetime.fromisoformat(asset['updated_at'].replace('Z','+00:00'))
             if stamp.tzinfo is None:
                 raise ValueError('Release asset update time lacks timezone: ' + name)
-            if name not in current_season and (asset['size'], digest[1]) != (pinned_size, pinned_digest):
+            published = (tag, asset['size'], digest[1])
+            if (name not in current_season and published != (expected_tag, pinned_size, pinned_digest)
+                    and published != REVIEWED_COMPLETED_VARIANTS.get(name)):
                 raise ValueError('Completed-season pin changed: ' + name)
             resolved[name] = dict(tag=tag, size=asset['size'], digest=digest[1], asset_id=asset['id'],
                                   updated_at=stamp.isoformat(), metadata_sha256=sha(raw),

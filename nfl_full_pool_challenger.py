@@ -47,7 +47,8 @@ def _check_pool(report,single_game,*,held=()):
             pos=set(r['positions']); allowed=set(r['roster_eligibility'])
             if len(pos)!=1 or not pos<=set(CLASSIC)-{'FLEX'} or not pos<=allowed or not allowed<=pos|({'FLEX'} if pos&{'RB','WR','TE'} else set()):
                 raise ValueError('Invalid classic eligibility')
-    if single_game and (len({r['game'] for r in rows})!=1 or len({r['team'] for r in rows})!=2):
+    if single_game and (len({r['game'] for r in rows})!=1 or len({r['team'] for r in rows})>2
+                        or (not held and len({r['team'] for r in rows})!=2)):
         raise ValueError('Single-game pool must contain both teams in one game')
     return sorted(rows,key=lambda r:r['player_id'])
 
@@ -153,7 +154,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                           max_overlap=None,time_budget_seconds=SETTINGS['review_solver_seconds'],challenge_each=True,
                           game_day_roster_evidence=None, focus_flex_ids=None,
                           reviewed_projection_evidence=None, scoped_missing_score_ids=None,
-                          verified_snapshot_aliases=False):
+                          verified_snapshot_aliases=False, confirmed_active_scope=False):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
@@ -164,7 +165,13 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
     with that player excluded. Report unknown or infeasible honestly.
     The optional scoped run holds only explicitly named, confirmed-active
     missing-score gaps. It preserves the incomplete full-pool review.
+    The confirmed-active scope can still compare scored players when other
+    players or games await official reports. Every unresolved row stays held.
     """
+    if type(confirmed_active_scope) is not bool:
+        raise ValueError('Confirmed-active scope must be explicitly enabled or disabled')
+    if confirmed_active_scope and (game_day_roster_evidence is None or scoped_missing_score_ids is not None):
+        raise ValueError('Confirmed-active scope requires game-day evidence and its own review scope')
     if focus_flex_ids is None:
         focus_flex_ids = []
     if (not isinstance(focus_flex_ids,list) or len(focus_flex_ids)>8
@@ -191,7 +198,19 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                                      roster_evidence_supplied=game_day_roster_evidence is not None,
                                      focus_flex_ids=list(focus_flex_ids))
     held = ()
-    if scoped_missing_score_ids is not None:
+    if confirmed_active_scope:
+        out['execution_settings']['confirmed_active_scope'] = True
+    if confirmed_active_scope and not report['ready']:
+        active = {row['player_id'] for row in report['roster_review']['rows']
+                  if row['decision'] == 'confirmed_active'}
+        if report['accepted_players'] and all(row['player_id'] in active for row in report['accepted_players']):
+            holds = {row['player_id']: row['reason'] for row in report['unresolved']}
+            held = sorted(holds)
+            if held:
+                out['scoped_fallback'] = dict(held_ids=held, held_reasons=dict(Counter(holds.values())),
+                                              reason='confirmed_active_scored_pool', full_pool_review_ready=False)
+                out['warning'] = 'Provisional comparison among confirmed active players with reviewed scores.'
+    elif scoped_missing_score_ids is not None:
         if (not isinstance(scoped_missing_score_ids, list) or not scoped_missing_score_ids
                 or any(not isinstance(pid, str) for pid in scoped_missing_score_ids)
                 or len(set(scoped_missing_score_ids)) != len(scoped_missing_score_ids)):
@@ -213,6 +232,10 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         out['status']='blocked_by_incomplete_review'
         return out
     rows=_check_pool(report,single_game,held=held)
+    if held and (len(rows)<size or (single_game and len({r['team'] for r in rows})<2)):
+        out['status'] = 'scoped_partial_pool_no_solution'
+        out['stopped_reason'] = 'insufficient_confirmed_active_scored_pool'
+        return out
     deadline=monotonic()+time_budget_seconds; prior=[]
     for i in range(number):
         result=_solve(rows,single_game,salary_cap,prior,overlap,set(),deadline-monotonic())

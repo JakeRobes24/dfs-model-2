@@ -117,6 +117,19 @@ def test_rolling_metadata_freezes_current_assets_and_requires_completed_year_pin
     assert {frozen[n]['digest'] for n in capture.CURRENT_SEASON}=={'a'*64}
     assert frozen['player_box_2026.csv']['digest']==ASSETS['player_box_2026.csv'][2]
 
+    def reviewed_completed_asset(request,timeout):
+        raw=json.load(response(request,timeout))
+        for a in raw['assets']:
+            if a['name']=='player_box_2026.csv':
+                _, size, digest = capture.REVIEWED_COMPLETED_VARIANTS[a['name']]
+                a.update(size=size,digest='sha256:'+digest)
+        return io.BytesIO(json.dumps(raw).encode())
+
+    monkeypatch.setattr(capture,'urlopen',reviewed_completed_asset)
+    reviewed = capture.release_manifest()['player_box_2026.csv']
+    assert (reviewed['size'],reviewed['digest'])==capture.REVIEWED_COMPLETED_VARIANTS['player_box_2026.csv'][1:]
+    assert capture.profile_assets('original')['player_box_2026.csv']==ASSETS['player_box_2026.csv']
+
     def wrong_completed_asset(request,timeout):
         raw=json.load(response(request,timeout))
         for a in raw['assets']:

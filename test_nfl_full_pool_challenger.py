@@ -122,6 +122,40 @@ def test_full_pool_applies_timed_official_inactive_before_optimization():
     assert blocked['review']['unresolved'][0]['reason']=='conflicting_official_status_review'
 
 
+@pytest.mark.parametrize('fixture_factory', [classic, single])
+def test_provisional_scope_uses_only_confirmed_scored_players(fixture_factory):
+    c,d,kw = fixture_factory()
+    initial = optimize_reviewed_nfl(c,d,**kw,number=1)
+    held = next(row['player_id'] for row in initial['review']['accepted_players']
+                if row['player_id'] not in initial['candidates'][0]['player_ids'])
+    roster = [row for row in roster_rows(initial['review']['accepted_players'], inactive_id=None)
+              if row['player_id'] != held]
+    strict = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster)
+    scoped = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster,
+                                   confirmed_active_scope=True)
+    assert strict['status']=='blocked_by_incomplete_review' and strict['candidates']==[]
+    assert scoped['status']=='scoped_partial_pool' and not scoped['certified']
+    assert scoped['scoped_fallback']['held_ids']==[held]
+    assert scoped['scoped_fallback']['held_reasons']=={'unresolved_requires_game_day_evidence':1}
+    assert scoped['execution_settings']['confirmed_active_scope'] is True
+    assert scoped['candidates']==initial['candidates']
+    assert set(scoped['candidates'][0]['player_ids']) <= {row['player_id'] for row in roster}
+
+
+def test_provisional_scope_holds_confirmed_active_missing_scores_and_unreported_games():
+    c,d,kw = classic()
+    initial = optimize_reviewed_nfl(c,d,**kw,number=1)
+    missing = '137123-9'
+    roster = [row for row in roster_rows(initial['review']['accepted_players'], inactive_id=None)
+              if row['game']=='KC@BUF']
+    scoped = optimize_reviewed_nfl(c,d,**dict(kw,evidence=[]),number=1,game_day_roster_evidence=roster,
+                                   confirmed_active_scope=True)
+    assert scoped['status']=='scoped_partial_pool_no_solution' and scoped['candidates']==[]
+    assert missing in scoped['scoped_fallback']['held_ids']
+    assert scoped['scoped_fallback']['held_reasons']=={
+        'missing_reviewed_score':1,'unresolved_requires_game_day_evidence':5}
+
+
 def test_nfl_staging_exposes_exact_single_game_alternatives():
     from streamlit.testing.v1 import AppTest
 
