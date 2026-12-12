@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from statistics import median
@@ -152,20 +153,25 @@ def injury_records(document, slate, as_of, source):
     return records
 
 
+@lru_cache(maxsize=96)
+def _prior_injury_document(url, load, window):
+    """Share recent historical downloads across concurrent slate refreshes."""
+    return load(url), datetime.now(ET).isoformat()
+
+
 def league_injuries(slate, as_of):
     reports = report_links(_retry_transient(fetch, INJURY_INDEX), slate, as_of)
     if not reports:
         raise ValueError('No dated NBA injury report found')
-    def read_report(stamp, url, load):
-        document = load(url)
-        received = datetime.now(ET).isoformat()
+    def read_report(stamp, url, document, received):
         digest = sha256(document).hexdigest()
         return [dict(row, published_at=stamp.isoformat(), retrieved_at=received,
                      raw_sha256=digest, slate_date=slate.isoformat())
                 for row in injury_records(document, slate, stamp, url)]
 
     stamp, url = reports[0]
-    rows = read_report(stamp, url, lambda address: _retry_transient(fetch, address))
+    document = _retry_transient(fetch, url)
+    rows = read_report(stamp, url, document, datetime.now(ET).isoformat())
     detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
     # Preserve the transition history for the forecast window. A repeated
     # listing in the two newest reports cannot date the first announcement.
@@ -180,11 +186,13 @@ def league_injuries(slate, as_of):
     anchor = next((report for report in reports[1:] if report[0] < start), None)
     if anchor is not None:
         earlier.append(anchor)
+    window = int(datetime.now(ET).timestamp()) // 300
 
     def read_prior(report):
         prior_stamp, prior_url = report
         try:
-            return [row for row in read_report(prior_stamp, prior_url, fetch) if identity(row) in current]
+            document, received = _prior_injury_document(prior_url, fetch, window)
+            return [row for row in read_report(prior_stamp, prior_url, document, received) if identity(row) in current]
         except (OSError, ValueError, KeyError, TypeError):
             return []
 
