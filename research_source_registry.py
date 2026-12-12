@@ -146,6 +146,8 @@ AUTOMATIC_NBA = {
     'RotoGrinders': ('RotoGrinders',),
     'PropSims': ('PropSims',),
     'Daily Fantasy Fuel': ('Daily Fantasy Fuel',),
+    'Bleacher Report': ('Bleacher Report',),
+    'Sleeper': ('Sleeper',),
 }
 
 NBA_FORECAST_PROVIDERS = {

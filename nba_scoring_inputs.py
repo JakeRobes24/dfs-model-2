@@ -18,11 +18,16 @@ from slate_import import reconcile_exports
 from slate_research import score_slate
 from nba_frozen_research import mark_conditional_pool
 from nba_reviewed_agreement import ARTIFACT as AGREEMENT_REVIEW_UPLOAD, validate_review_scope
+from nba_reviewed_availability import ARTIFACT as AVAILABILITY_UPLOAD, apply_availability, validate_scope as validate_availability_scope
 
 ARTIFACT = 'nba_scoring_inputs.json'
 MINUTES_UPLOAD = 'nba_independent_minutes_upload.csv'
 POINTS_UPLOAD = 'nba_lineupexperts_upload.csv'
-NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD, AGREEMENT_REVIEW_UPLOAD)
+HISTORY_UPLOAD = 'nba_manual_history_upload.csv'
+PRELOCK_UPLOAD = 'nba_manual_prelock_upload.csv'
+CEILING_UPLOAD = 'nba_ceiling_upload.csv'
+NUMERICAL_UPLOADS = (MINUTES_UPLOAD, POINTS_UPLOAD, HISTORY_UPLOAD, PRELOCK_UPLOAD,
+                     CEILING_UPLOAD, AGREEMENT_REVIEW_UPLOAD, AVAILABILITY_UPLOAD)
 MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -85,7 +90,7 @@ def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points,
                            manual_minutes=None, manual_history=None,
                            include_questionable=False, model_revision=None,
                            numerical_policy='strict', agreement_points=None, agreement_minutes=None,
-                           agreement_review=None, agreement_schedule=None):
+                           agreement_review=None, agreement_schedule=None, reviewed_availability=None):
     stamp = pd.Timestamp(as_of)
     if pd.isna(stamp) or stamp.tzinfo is None:
         raise ValueError('Scoring receipt needs an aware original review cutoff.')
@@ -93,6 +98,8 @@ def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points,
         raise ValueError('Scoring receipt needs an exact slate and conditional scenario.')
     if agreement_review is not None and numerical_policy == 'agreement':
         validate_review_scope(agreement_review, contest, daily, slate)
+    if reviewed_availability is not None:
+        validate_availability_scope(reviewed_availability, contest, daily, slate)
     payload = dict(version=1, slate_date=slate.isoformat(), as_of=stamp.isoformat(),
                    contest_sha256=sha256(contest).hexdigest(),
                    daily_sha256=sha256(daily).hexdigest(),
@@ -104,6 +111,8 @@ def capture_scoring_inputs(contest, daily, slate, as_of, history, notes, points,
                    **_scalar(agreement_options(numerical_policy, agreement_points, agreement_minutes,
                                                agreement_review=agreement_review,
                                                agreement_schedule=agreement_schedule)))
+    if reviewed_availability is not None:
+        payload['reviewed_availability'] = _scalar(reviewed_availability)
     raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
     if len(raw) > MAX_BYTES:
         raise ValueError('Scoring input receipt exceeds 8 MiB.')
@@ -136,4 +145,9 @@ def replay_scoring_inputs(raw, contest, daily, slate, *, expected_model_revision
                                manual_minutes=_restore_frame(data['manual_minutes']),
                                manual_history=_restore_frame(data['manual_history']),
                                **numerical)
-    return mark_conditional_pool(scored, data['include_questionable']), audit
+    scored = mark_conditional_pool(scored, data['include_questionable'])
+    reviewed_availability = data.get('reviewed_availability')
+    if reviewed_availability is not None:
+        validate_availability_scope(reviewed_availability, contest, daily, slate)
+        scored, _ = apply_availability(scored, audit, reviewed_availability, slate, stamp, data['include_questionable'])
+    return scored, audit

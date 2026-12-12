@@ -56,6 +56,17 @@ def test_lineupexperts_archive_preserves_the_explicit_fanduel_value():
     assert json.loads(out[FIELDS[0]].iloc[0])[0]['fd_points'] == 30
 
 
+def test_transferred_board_uses_capture_clock_and_holds_future_observation():
+    captured = '2026-11-27T16:45:00Z'
+    row = dict(le(), slate_date=DAY.isoformat(), numerical_capture={'retrieved_at': captured})
+    boards = {'LineupExperts': ([row], None)}
+    out, _ = freeze_reference_boards(fixture(), boards, {}, DAY, NOW)
+    archived = json.loads(out[FIELDS[0]].iloc[0])[0]
+    assert archived['observed_at'] == '2026-11-27T16:45:00+00:00' and archived['published_at'] is None
+    out, _ = freeze_reference_boards(fixture(), boards, {}, DAY, '2026-11-27T16:40:00Z')
+    assert json.loads(out[FIELDS[0]].iloc[0]) == []
+
+
 def test_edgehalla_reference_archives_actual_observation_without_certifying_publication():
     from slate_research import compare_keelstats, reference_review_queue
 

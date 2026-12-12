@@ -228,6 +228,9 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         app.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
         app.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
                                                       'text/csv').run()
+        peer = lineups.loc[lineups.lineup.eq(2), ['slot', 'fanduel_id']].assign(entry='peer-2')
+        peer_raw = peer.to_csv(index=False, lineterminator='\r\n').encode()
+        app.file_uploader(key='nba_swap_peer_entries').upload('peers.csv', peer_raw, 'text/csv').run()
         app.button(key='slate_late_swap_run').click().run()
         assert not app.exception and not app.error
         assert app.button(key='slate_optimize').disabled
@@ -250,6 +253,7 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         assert receipt['input_sha256'] == manifest['stages']['import']['evidence']
         assert receipt['files']['nba_swap_actions.json'].encode() == files['nba_swap_actions.json']
         assert receipt['files']['nba_entered_swap.csv'].encode() == files['nba_entered_swap.csv']
+        assert receipt['files']['nba_swap_peer_entries_upload.csv'].encode() == peer_raw
         prior_open = next(player for player in swap.fanduel_id if player not in locked)
         player = contest.set_index('Id').loc[prior_open]
         news.return_value = ([dict(player=player.Nickname, team=player.Team, game=player.Game,
@@ -271,6 +275,13 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         assert 'late_swap_result' not in fresh.session_state
         assert {name: fresh.session_state['nba_execution'][1][name] for name in archives} == archives
         assert any(expander.label == 'Earlier lineup reviews' for expander in fresh.expander)
+        fresh.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
+        fresh.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
+                                                        'text/csv').run()
+        assert fresh.button(key='slate_late_swap_run').disabled
+        next(widget for widget in fresh.radio if (widget.key or '').startswith('nba_saved_peer_choice_')).set_value(
+            'Use saved peers I have rechecked').run()
+        assert not fresh.exception and not fresh.button(key='slate_late_swap_run').disabled
 
         # A game starting during a solve invalidates the old and new swap
         # results, even when the returned roster was legal at solve start.

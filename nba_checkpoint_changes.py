@@ -81,6 +81,7 @@ def candidate_fingerprint(pool, scope, overlap, exclude, objective, *, number=4)
     fields = list(dict.fromkeys((*CANDIDATE_FIELDS, objective)))
     if is_single_game(pool):
         fields.extend(('contest_format', 'mvp_salary'))
+    if is_single_game(pool) or number != 4:
         scope = (*scope, number)
     # Optional solver gates must also invalidate saved candidates. Preserve
     # the distinction between an absent field and a present, false/blank one.

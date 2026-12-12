@@ -251,7 +251,7 @@ def read_optional(upload, required, *, id_column=None):
 
 
 def manual_inputs(as_of, *, suffix='', saved_uploads=None, pool=None):
-    from nba_scoring_inputs import MINUTES_UPLOAD, POINTS_UPLOAD
+    from nba_scoring_inputs import CEILING_UPLOAD, HISTORY_UPLOAD, MINUTES_UPLOAD, POINTS_UPLOAD, PRELOCK_UPLOAD
     from slate_upload_session import SlateUpload
 
     with st.expander('Optional research uploads and optimizer settings'):
@@ -260,15 +260,19 @@ def manual_inputs(as_of, *, suffix='', saved_uploads=None, pool=None):
         prelock = st.file_uploader('Reviewed pre-lock CSV', type='csv', key='slate_manual_prelock' + suffix)
         points_file = st.file_uploader('Verified LineupExperts points and optional paired minutes CSV', type='csv',
                                         key='slate_reviewed_points' + suffix)
+        ceiling = st.file_uploader('Researched GPP ceilings CSV', type='csv', key='slate_manual_ceiling' + suffix)
         if saved_uploads and st.checkbox('Use saved numerical uploads for empty slots', value=True,
                                          key='slate_saved_numerical' + suffix):
-            if minutes_file is None and MINUTES_UPLOAD in saved_uploads:
-                minutes_file = SlateUpload(MINUTES_UPLOAD, saved_uploads[MINUTES_UPLOAD])
-            if points_file is None and POINTS_UPLOAD in saved_uploads:
-                points_file = SlateUpload(POINTS_UPLOAD, saved_uploads[POINTS_UPLOAD])
+            def saved_or_new(upload, name):
+                return SlateUpload(name, saved_uploads[name]) if upload is None and name in saved_uploads else upload
+
+            minutes_file = saved_or_new(minutes_file, MINUTES_UPLOAD)
+            points_file = saved_or_new(points_file, POINTS_UPLOAD)
+            history = saved_or_new(history, HISTORY_UPLOAD)
+            prelock = saved_or_new(prelock, PRELOCK_UPLOAD)
+            ceiling = saved_or_new(ceiling, CEILING_UPLOAD)
             st.caption('Saved estimates are reviewed at the current cutoff. Upload a replacement or uncheck to start without them.')
         st.caption('Optional LineupExperts data requires fanduel_id, points, and observed_at with a timezone. Use a verified source update time. For missing-DAILY fallback, also supply the original retrieved_at and an explicit unconditional projection_basis. Paired minutes must come from the same published projection.')
-        ceiling = st.file_uploader('Researched GPP ceilings CSV', type='csv', key='slate_manual_ceiling' + suffix)
         st.caption('For GPP upside, supply fanduel_id and ceiling_fd_points for each optimizable player.')
         st.caption('Minutes: player, source, minutes, observed_at, independent_group (optional). Fallback minutes also require published_at, retrieved_at and unconditional projection_basis. History: player, season_mpg, last5_mpg, last10_mpg.')
         st.caption('Reviewed pre-lock: fanduel_id, source, independent_group, observed_at, official, status, starter, role, minutes.')
@@ -282,6 +286,10 @@ def manual_inputs(as_of, *, suffix='', saved_uploads=None, pool=None):
         else:
             overlap = st.slider('Maximum shared players between lineups', 4, 8, POLICY['NBA']['max_overlap'],
                                 key='slate_overlap')
+        uploads = {name: upload.getvalue() for name, upload in (
+            (MINUTES_UPLOAD, minutes_file), (POINTS_UPLOAD, points_file), (HISTORY_UPLOAD, history),
+            (PRELOCK_UPLOAD, prelock), (CEILING_UPLOAD, ceiling),
+        ) if upload is not None}
         try:
             minutes = read_optional(minutes_file, {'player', 'source', 'minutes', 'observed_at'})
             history = read_optional(history, {'player', 'season_mpg', 'last5_mpg', 'last10_mpg'})
@@ -305,8 +313,6 @@ def manual_inputs(as_of, *, suffix='', saved_uploads=None, pool=None):
             if not good.all():
                 st.warning(f'{int((~good).sum())} minutes estimates were stale, undated, missing a timezone, conditional or invalid.')
             minutes = audited.loc[good].assign(observed_at=published[good])
-        uploads = {name: upload.getvalue() for name, upload in
-                   ((MINUTES_UPLOAD, minutes_file), (POINTS_UPLOAD, points_file)) if upload is not None}
         return minutes, history, prelock, ceiling, exclude, overlap, reviewed_points, uploads
 
 
@@ -379,6 +385,7 @@ def show_results(pool, lineups, comparison, alternative, *, blockers=(), entry_o
             st.caption('Team composition: ' + ' · '.join(f'{team} {count}' for team,count in counts.items()))
             uncertain = status.loc[roster.fanduel_id]
             review = uncertain[(uncertain.confidence.isin(['low', 'missing']))
+                               | uncertain.prelock_status.eq('probable')
                                | uncertain.research_attention.str.contains('Availability|disagreement|Role')]
             if len(review):
                 st.caption('Review before entry: ' + ', '.join(review.fanduel_name))
@@ -408,7 +415,8 @@ def show_results(pool, lineups, comparison, alternative, *, blockers=(), entry_o
                        mime='text/csv', on_click='ignore')
 
 
-def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes, daily_bytes, pool=None, *, number=4):
+def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes, daily_bytes, pool=None, *,
+                                     number=4, expected_settings=None):
     if execution is None:
         return False
     manifest, files = execution
@@ -423,6 +431,11 @@ def _recovered_portfolio_for_refresh(execution, slate, contest_id, contest_bytes
         return False
     try:
         from nba_checkpoint_changes import can_reuse_candidates
+        if expected_settings is not None:
+            settings = json.loads(files['nba_solver_settings.json'])
+            if any(settings.get(key, 'strict' if key == 'numerical_policy' else None) != value
+                   for key, value in expected_settings.items()):
+                return False
         result = [pd.read_csv(BytesIO(files[name])) for name in
                   ('nba_candidates.csv','nba_challenger_comparison.csv','nba_alternative.csv')]
         return can_reuse_candidates(result, pool, number=number)
@@ -441,6 +454,28 @@ def _archived_candidates(execution):
              sha256(files['contest.csv']).hexdigest(), sha256(files['daily.csv']).hexdigest())
     saved_at = manifest['stages'].get('optimization', {}).get('observed_at')
     return scope, raw, saved_at
+
+
+def _saved_swap_peers(execution, archive_names, as_of):
+    manifest, files = execution
+    entries = []
+    for name in archive_names:
+        if name not in files:
+            continue
+        try:
+            record = json.loads(files[name])
+            stamp = pd.Timestamp(record['reviewed_at'])
+            payload = record['files']
+            if (record['status'] == 'reviewed_alternative' and record['contest_id'] == manifest['contest_id']
+                    and record['slate_date'] == manifest['slate_date'] and stamp.tzinfo is not None
+                    and stamp <= as_of and record['input_sha256'] == manifest['stages']['import']['evidence']):
+                raw = payload.get('nba_swap_peer_entries_upload.csv')
+                entries.append((stamp, raw.encode() if isinstance(raw, str) else None))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+    if not entries:
+        return None
+    return max(reversed(entries), key=lambda item: item[0])[1]
 
 
 def _show_archived_candidates(pool, raw, saved_at, *, expanded):
@@ -475,7 +510,8 @@ def render_slate(history_slot):
                     'last_complete_portfolio','late_swap_result','nba_direct_swap_result','nba_execution','nba_resume',
                     'nba_resume_record','nba_revision','nba_save_receipt',
                     'nba_recovered_candidate_execution','nba_archived_candidate_reference','nba_original_checkpoint',
-                    'nba_fallback','nba_saved_research','nba_recovered_numerical_uploads'):
+                    'nba_fallback','nba_saved_research','nba_recovered_numerical_uploads',
+                    'nba_single_game_lineup_count','nba_classic_lineup_count','last_complete_portfolio_settings'):
             st.session_state.pop(key, None)
     uploads = st.container()
     restored = restore_controls('NBA')
@@ -556,13 +592,12 @@ def render_slate(history_slot):
     single_game = is_single_game(pool)
     slots = roster_slots(pool)
     labels = slot_labels(pool)
-    delivery_count = POLICY['NBA']['lineup_count']
     if single_game:
         st.caption('Single game · one MVP and five UTIL · MVP earns 1.5× points at the listed MVP salary.')
-        delivery_count = st.selectbox('Single-game candidates to generate', (4, 2),
-                                      key='nba_single_game_lineup_count')
     else:
         st.caption('Classic · nine unique players.')
+    delivery_count = st.selectbox('Candidates to generate', (POLICY['NBA']['lineup_count'], 2),
+                                  key='nba_single_game_lineup_count' if single_game else 'nba_classic_lineup_count')
     st.write(f'**FanDuel contest {contest_id}** · {slate:%b %d} · {pool.game.nunique()} games · {len(pool)} players')
     research_scope = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest())
     checkpoint_key = (*research_scope, sha256(daily_bytes).hexdigest())
@@ -746,13 +781,37 @@ def render_slate(history_slot):
     include_questionable = st.checkbox('Include officially questionable players for a conditional scenario',
                                        value=False, key='slate_conditional_' + binding[0])
     scored = mark_conditional_pool(scored, include_questionable)
+    from nba_reviewed_availability import (ARTIFACT as AVAILABILITY_UPLOAD, AUDIT as AVAILABILITY_AUDIT,
+                                          apply_availability, availability_widget_key, read_availability)
+
+    availability_packet = None
+    with st.expander('Reviewed availability observations'):
+        availability_key = availability_widget_key(contest_bytes)
+        availability_upload = st.file_uploader('Reviewed availability JSON with original captures', type='json',
+                                               key=availability_key + (suffix if generation else ''))
+        availability_raw = availability_upload.getvalue() if availability_upload else None
+        if availability_raw is None and saved_uploads and AVAILABILITY_UPLOAD in saved_uploads:
+            if st.checkbox('Use saved reviewed availability', value=True, key=availability_key + '_saved' + suffix):
+                availability_raw = saved_uploads[AVAILABILITY_UPLOAD]
+        if availability_raw is not None:
+            try:
+                availability_packet = read_availability(availability_raw, contest_bytes, daily_bytes, slate)
+                scored, availability_audit = apply_availability(
+                    scored, audit, availability_packet, slate, scoring_as_of, include_questionable)
+            except (ValueError, TypeError, KeyError) as exc:
+                st.error(f'Reviewed availability could not be applied. {exc}')
+                return
+            numerical_uploads[AVAILABILITY_UPLOAD] = availability_raw
+            numerical_uploads[AVAILABILITY_AUDIT] = availability_audit.to_csv(index=False).encode()
+            st.dataframe(availability_audit.drop(columns='capture_sha256'), hide_index=True)
     scoring_receipt = None
     try:
         scoring_receipt = capture_scoring_inputs(
             contest_bytes, daily_bytes, slate, scoring_as_of, historical, matched_notes, matched_points,
             manual_minutes=minutes, manual_history=minutes_history,
             include_questionable=include_questionable,
-            model_revision=st.session_state['nba_execution'][0]['model_version'], **numerical)
+            model_revision=st.session_state['nba_execution'][0]['model_version'],
+            reviewed_availability=availability_packet, **numerical)
     except (ValueError, TypeError, KeyError) as exc:
         st.warning(f'Scoring input receipt unavailable: {exc}')
     if frozen_review is not None:
@@ -806,7 +865,8 @@ def render_slate(history_slot):
                 'nba_reviewed_news.csv':audit.to_csv(index=False).encode(),
                 'nba_review_settings.json':json.dumps({'max_overlap':overlap, 'exclude_low_confidence':exclude,
                         'include_questionable_scenario':include_questionable,
-                        **({'contest_format': 'single_game', 'requested_lineups': delivery_count} if single_game else {}),
+                        'requested_lineups': delivery_count,
+                        **({'contest_format': 'single_game'} if single_game else {}),
                         **({'numerical_policy': 'agreement'} if experiment else {})}).encode(),
                 **({'nba_frozen_research.json':frozen_bytes} if frozen_bytes else {}), **numerical_uploads,
                 **agreement_files},
@@ -1278,9 +1338,7 @@ def render_slate(history_slot):
     objective = 'adjusted_fd_points'
     ceiling_delivery = None
     if 'ceiling_fd_points' in scored:
-        covered = scored.eligible & scored.adjusted_fd_points.gt(0)
-        if exclude:
-            covered &= ~scored.confidence.isin(['low', 'missing'])
+        covered = solver_pool.solver_decision.eq('selectable')
         ceilings = scored.loc[covered, 'ceiling_fd_points']
         if covered.any() and (ceilings.ge(scored.loc[covered, 'adjusted_fd_points']) & ceilings.lt(float('inf'))).all():
             if st.checkbox('Prioritize researched GPP upside', value=True, key='slate_gpp'):
@@ -1400,7 +1458,7 @@ def render_slate(history_slot):
     if not started:
         render_challenger(scored, exclude_uncertain=exclude)
     signature = sha256(f'{slate}:{overlap}:{exclude}:{objective}:'.encode() + scored.to_csv(index=False).encode()).hexdigest()
-    if single_game:
+    if single_game or delivery_count != POLICY['NBA']['lineup_count']:
         signature = sha256(f'{signature}:{delivery_count}'.encode()).hexdigest()
     prepared_key = (str(contest_id), str(slate), sha256(contest_bytes).hexdigest(), sha256(daily_bytes).hexdigest())
     from nba_checkpoint_changes import candidate_fingerprint, can_reuse_candidates
@@ -1413,6 +1471,8 @@ def render_slate(history_slot):
         candidate_key = sha256(f'{candidate_key}:numerical-agreement-v1'.encode()).hexdigest()
     near_first_tip = bool(tips) and min(map(pd.Timestamp, tips)) - now <= timedelta(
         minutes=POLICY['minutes_before_first_lock']['late_news_only'])
+    solve_settings = dict(requested_lineups=delivery_count, max_overlap=overlap, exclude_low_confidence=exclude,
+                          objective=objective, numerical_policy='agreement' if experiment else 'strict')
 
     def archive_swap_review(name, checked_at, evidence):
         ledger = st.session_state['nba_execution'][0]
@@ -1465,6 +1525,17 @@ def render_slate(history_slot):
                 peers = ()
                 peer_rows = []
                 peer_ok = True
+                if peer_upload is None:
+                    saved_peers = _saved_swap_peers(st.session_state['nba_execution'], swap_archives, now)
+                    if saved_peers:
+                        choice = st.radio('Confirm recovered peer entries', (
+                            'Check my current FanDuel entries', 'Use saved peers I have rechecked',
+                            'I have no other current model entries'), key='nba_saved_peer_choice_' + roster_hash)
+                        if choice == 'Use saved peers I have rechecked':
+                            peer_upload = SlateUpload('saved_peer_entries.csv', saved_peers)
+                        peer_ok = choice != 'Check my current FanDuel entries'
+                peer_capture = ({'nba_swap_peer_entries_upload.csv': peer_upload.getvalue()}
+                                if peer_upload is not None else {})
                 try:
                     peer_csv = read_optional(peer_upload, {'entry', 'slot', 'fanduel_id'}, id_column='fanduel_id')
                     if peer_csv is not None:
@@ -1523,7 +1594,7 @@ def render_slate(history_slot):
                         save_stage('NBA', 'lock_and_swaps', 'partial', direct_evidence,
                                    'Direct replacements reviewed with exact entered slots, current lock checks and contest salaries.',
                                    retain=('nba_game_locks.json','nba_contingencies.json', *swap_artifacts))
-                        archive_swap_review(swap_archives[0], checked, direct_evidence)
+                        archive_swap_review(swap_archives[0], checked, {**direct_evidence, **peer_capture})
                 direct = st.session_state.get('nba_direct_swap_result')
                 if direct is not None and direct[:2] == (swap_key, target_slot):
                     if direct[2].empty:
@@ -1615,7 +1686,7 @@ def render_slate(history_slot):
                         final['locked'] = final.fanduel_id.isin(locked_ids)
                         if len(saved_swap) == 2:
                             archive_swap_review(swap_archives[1], checked, {
-                                **swap_evidence,
+                                **swap_evidence, **peer_capture,
                                 'late_swap_candidate.csv': final.to_csv(index=False).encode(),
                             })
                             st.session_state['late_swap_result'] = (*saved_swap, checked)
@@ -1667,10 +1738,12 @@ def render_slate(history_slot):
                     if not tips:
                         raise ValueError('Cannot verify the first contest tip.')
                     late_review = min(tips) - current <= timedelta(minutes=POLICY['minutes_before_first_lock']['late_news_only'])
-                    has_earlier_candidates = previous_portfolio is not None and previous_portfolio[0] == prepared_key
+                    has_earlier_candidates = (previous_portfolio is not None and previous_portfolio[0] == prepared_key
+                                              and st.session_state.get('last_complete_portfolio_settings') == solve_settings)
                     if late_review and not has_earlier_candidates and not _recovered_portfolio_for_refresh(
                             st.session_state.get('nba_recovered_candidate_execution'),
-                            slate, contest_id, contest_bytes, daily_bytes, pool, number=delivery_count):
+                            slate, contest_id, contest_bytes, daily_bytes, pool, number=delivery_count,
+                            expected_settings=solve_settings):
                         raise ValueError('The final 15 minutes are reserved for late news. Recover an earlier portfolio before refreshing candidates.')
                     budget = min(budget, (min(tips) - current).total_seconds() - 30)
                     if budget <= 0:
@@ -1730,6 +1803,7 @@ def render_slate(history_slot):
                             st.session_state.pop('portfolio_exposure_review', None)
                         st.session_state['last_complete_portfolio'] = (
                             prepared_key, candidate_key, result[0].copy(deep=True), scored.copy(deep=True))
+                        st.session_state['last_complete_portfolio_settings'] = solve_settings
                 else:
                     st.warning('No legal candidate returned within the budget. Existing results were not replaced.')
         except ValueError as exc:

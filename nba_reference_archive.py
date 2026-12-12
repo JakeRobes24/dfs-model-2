@@ -63,13 +63,18 @@ def freeze_reference_boards(pool,boards,status,slate,observed_at):
                     minutes=bounded(item.get('reference_minutes'),0,48)
                     if fp is None and minutes is None:
                         continue
-                    observed = cutoff
-                    if name in ('Edgehalla','MatchWiz'):
-                        observed = timestamp(item.get('retrieved_at'))
+                    capture = item.get('numerical_capture')
+                    captured_at = capture.get('retrieved_at') if isinstance(capture, dict) else None
+                    # A transported response keeps its recorded retrieval time;
+                    # the UI review clock only applies to unstamped legacy rows.
+                    observed = timestamp(captured_at or item.get('retrieved_at'))
+                    if captured_at is not None or name in ('Edgehalla','MatchWiz'):
                         if (observed is None or not cutoff-pd.Timedelta(hours=6)<=observed<=cutoff
                                 or observed.tz_convert('America/New_York').date() != slate
                                 or item.get('slate_date') != slate.isoformat()):
                             continue
+                    else:
+                        observed = cutoff
                     freshness=('Publication unknown' if published is None else
                                'Dated within six hours' if cutoff-pd.Timedelta(hours=6)<=published
                                else 'Dated but stale')

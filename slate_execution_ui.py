@@ -11,7 +11,7 @@ from subprocess import DEVNULL, PIPE, SubprocessError, run
 
 import streamlit as st
 
-from slate_execution import (CONFIG_BYTES, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
+from slate_execution import (CONFIG_BYTES, POLICY, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
                              new_execution, pack, record, same_execution_inputs, save_execution, stage_report, unpack)
 from slate_execution_github import BRANCH, GitHubSlateStore
 from slate_upload_session import NO_DAILY, SlateUpload
@@ -180,14 +180,16 @@ def restore_controls(sport, *, on_continue=None):
                         saved if 'nba_candidates.csv' in files else None)
                 if settings:
                     overlap = settings.get('max_overlap')
-                    if settings.get('contest_format') == 'single_game':
+                    single_game = settings.get('contest_format') == 'single_game'
+                    if single_game:
                         if type(overlap) is int and 4 <= overlap <= 5:
                             st.session_state['slate_single_game_overlap'] = overlap
-                        number = settings.get('requested_lineups')
-                        if type(number) is int and number in (2, 4):
-                            st.session_state['nba_single_game_lineup_count'] = number
                     elif type(overlap) is int and 4 <= overlap <= 8:
                         st.session_state['slate_overlap'] = overlap
+                    number = settings.get('requested_lineups', POLICY['NBA']['lineup_count'])
+                    if type(number) is int and number in (2, 4):
+                        count_key = 'nba_single_game_lineup_count' if single_game else 'nba_classic_lineup_count'
+                        st.session_state[count_key] = number
                     if type(settings.get('exclude_low_confidence')) is bool:
                         st.session_state['slate_exclude'] = settings['exclude_low_confidence']
                     st.session_state['slate_gpp'] = settings.get('objective')=='gpp_objective'

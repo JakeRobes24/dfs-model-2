@@ -35,14 +35,14 @@ def render_candidate_breadth(pool, lineups, *, candidate_key, exclude_uncertain,
                              first_tip, clock):
     """Keep ordinary entries unchanged; retain only the exact bound review in the checkpoint."""
     with st.expander('Challenge roster constructions'):
-        st.caption('Compare required-player, repeated-core exclusion and premium-salary alternatives using the same reviewed points and legal pool. This research does not replace the four entries.')
+        st.caption('Compare required-player, repeated-core exclusion and premium-salary alternatives using the same reviewed points and legal pool.')
         eligible = optimizer_pool_report(pool, exclude_uncertain=exclude_uncertain)
         eligible = eligible.loc[eligible.solver_decision.eq('selectable')]
         labels = {r.fanduel_id: f'{r.fanduel_name} · {r.team} · ${int(r.salary):,}'
                   for r in eligible.itertuples()}
         ids = sorted(labels, key=lambda pid: labels[pid])
         counts = lineups.groupby('fanduel_id').lineup.nunique()
-        repeated = sorted(set(counts[counts.eq(4)].index) & set(ids), key=lambda pid: labels[pid])
+        repeated = sorted(set(counts[counts.eq(lineups.lineup.nunique())].index) & set(ids), key=lambda pid: labels[pid])
         portfolio_hash = sha256(lineups.to_csv(index=False).encode()).hexdigest()
         binding = sha256((candidate_key + ':' + portfolio_hash).encode()).hexdigest()
         if historical_replay:
@@ -55,7 +55,7 @@ def render_candidate_breadth(pool, lineups, *, candidate_key, exclude_uncertain,
                                   format_func=labels.get, max_selections=4, key='breadth_nominations_'+binding)
         evidence = st.text_input('Source and publication time for nominated players (required if selected)',
                                  key='breadth_evidence_'+binding)
-        core = st.multiselect('Challenge players repeated in all four entries', repeated,
+        core = st.multiselect('Challenge players repeated in every candidate', repeated,
                               default=repeated, format_func=labels.get, key='breadth_core_'+binding)
         premium = st.multiselect('Minimum number of players costing $9,000+', [1, 2, 3],
                                  default=[1, 2], key='breadth_premium_'+binding)
