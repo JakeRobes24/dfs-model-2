@@ -77,6 +77,8 @@ def setup(*, difference=1, sport_format='single', position='WR'):
 
 @pytest.mark.parametrize(('sport_format', 'position'), [('single', 'K'), ('single', 'DEF'), ('classic', 'DEF')])
 def test_clockless_independent_gap_reaches_native_solver_and_original_daily_is_untouched(sport_format, position):
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
     contest, daily, args, bundle, pid, players, _ = setup(sport_format=sport_format, position=position)
     strict = optimize_reviewed_nfl(contest, daily, **args)
     assert strict['status'] == 'blocked_by_incomplete_review'
@@ -96,6 +98,11 @@ def test_clockless_independent_gap_reaches_native_solver_and_original_daily_is_u
     assert first['freshness_lower_bound'] == '2026-11-26T13:10:00+00:00'
     candidate, = result['candidates']
     assert pid in candidate['player_ids']
+    row, = reviewed_mean_effects(result)['players']
+    seat, = row['optimizer_seats']
+    assert row['applied_to_score'] and row['native_mean_fd']==25.5
+    assert row['source_records']==audit['source_records'] and row['original_daily_fd'] is None
+    assert seat['objective_fd']==pytest.approx(25.5*(1.5 if args['single_game'] else 1))
     if args['single_game']:
         assert next(e['id'] for e in candidate['entries'] if e['slot'] == 'MVP') == pid
         assert candidate['salary'] == 34000

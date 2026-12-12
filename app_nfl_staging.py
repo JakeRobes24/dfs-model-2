@@ -403,7 +403,7 @@ if contest and daily and contest_id:
                                                    "evidence", "salary_cap")},
                             **{k:args[k] for k in ("number", "max_overlap", "game_day_roster_evidence", "focus_flex_ids",
                                                  "reviewed_projection_evidence", "scoped_missing_score_ids", "confirmed_active_scope",
-                                                 "verified_snapshot_aliases")
+                                                 "verified_snapshot_aliases", "pre_report_provisional")
                                if k in args})
                     except (ValueError, TypeError, KeyError, UnicodeError) as exc:
                         st.error(str(exc))

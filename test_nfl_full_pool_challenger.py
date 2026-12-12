@@ -156,6 +156,36 @@ def test_provisional_scope_holds_confirmed_active_missing_scores_and_unreported_
         'missing_reviewed_score':1,'unresolved_requires_game_day_evidence':5}
 
 
+@pytest.mark.parametrize('fixture_factory', [classic, single])
+def test_early_daily_draft_holds_injuries_and_never_certifies_activity(fixture_factory):
+    c,d,kw = fixture_factory()
+    initial = optimize_reviewed_nfl(c,d,**kw,number=1)
+    held = next(row['player_id'] for row in initial['review']['accepted_players']
+                if row['player_id'] not in initial['candidates'][0]['player_ids'])
+    updated = []
+    for line in c.decode().splitlines():
+        fields = line.split(',')
+        if fields[0] == held:
+            fields[7] = 'Q'
+        updated.append(','.join(fields))
+    c = '\n'.join(updated).encode()
+    result = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=[],pre_report_provisional=True)
+    assert not result['review']['ready'] and not result['certified']
+    assert result['scoped_fallback']['official_availability_pending']
+    assert held in result['scoped_fallback']['held_ids']
+    assert all(row['decision']=='unresolved_requires_game_day_evidence' for row in result['review']['roster_review']['rows'])
+    assert all(row['score_origin']=='DAILY' for row in result['review']['accepted_players'])
+    assert result['scoped_fallback']['held_reasons']['contest_injury_flag_requires_review']==1
+    if fixture_factory is single:
+        assert result['candidates']==initial['candidates']
+    else:
+        assert '137123-9' in result['scoped_fallback']['held_ids']  # Only independent evidence covered DST.
+        assert result['status']=='scoped_partial_pool_no_solution'
+    roster = roster_rows(initial['review']['accepted_players'], inactive_id=None)
+    with pytest.raises(ValueError, match='empty official roster'):
+        optimize_reviewed_nfl(c,d,**kw,game_day_roster_evidence=roster,pre_report_provisional=True)
+
+
 def test_nfl_staging_exposes_exact_single_game_alternatives():
     from streamlit.testing.v1 import AppTest
 

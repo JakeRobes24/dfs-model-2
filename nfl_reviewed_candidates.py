@@ -12,7 +12,7 @@ from nfl_workload_scenarios import compare_mvp_assignments
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
                          cutoff_utc,daily_capture,evidence,candidates,salary_cap,review_only=False,
                          game_day_roster_evidence=None, reviewed_projection_evidence=None,
-                         verified_snapshot_aliases=False):
+                         verified_snapshot_aliases=False, pre_report_provisional=False):
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
@@ -24,6 +24,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     """
     date.fromisoformat(slate_date)
     cutoff=stamp(cutoff_utc)
+    if type(pre_report_provisional) is not bool or (pre_report_provisional and (
+            not review_only or game_day_roster_evidence != [] or reviewed_projection_evidence is not None)):
+        raise ValueError('Pre-report provisional review requires an empty official roster and original DAILY scores.')
     if type(salary_cap) is not int or salary_cap<=0:
         raise ValueError("Explicit positive contest salary cap required")
     audit=audit_nfl_daily(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
@@ -65,7 +68,10 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
                 and decision in (None, "contest_out_unverified")):
             excluded.append(pid)
             continue
-        if decision is not None and decision != "confirmed_active":
+        if pre_report_provisional and p['injury_flag']:
+            unresolved.append({"player_id":pid,"player":p["player"],"reason":"contest_injury_flag_requires_review"})
+            continue
+        if not pre_report_provisional and decision is not None and decision != "confirmed_active":
             unresolved.append({"player_id": pid, "player": p["player"], "reason": decision})
             continue
         r=by_id[pid]
@@ -93,7 +99,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
             score_records = [record['source_record_id'] for record in records]
-        elif score is None and r["decision"]=="corroborated_gap_review":
+        elif not pre_report_provisional and score is None and r["decision"]=="corroborated_gap_review":
             score=r["review_consensus_fd"]
             origin="experimental_independent_consensus"
             records=r["accepted_source_records"]
@@ -121,7 +127,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         report['reviewed_gap_evidence'] = reviewed_gaps
     if 'verified_snapshot_aliases' in audit:
         report['verified_snapshot_aliases'] = audit['verified_snapshot_aliases']
-    if unresolved or not accepted or len(accepted)!=report["eligible_players"]:
+    if pre_report_provisional or unresolved or not accepted or len(accepted)!=report["eligible_players"]:
         return report
     if review_only:
         if candidates:

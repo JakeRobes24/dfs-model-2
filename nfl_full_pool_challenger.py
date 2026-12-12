@@ -25,10 +25,10 @@ def _finite(v):
     return type(v) in (int,float) and isfinite(v)
 
 
-def _check_pool(report,single_game,*,held=()):
+def _check_pool(report,single_game,*,held=(),pre_report_provisional=False):
     rows=report['accepted_players']
     ids=[r['player_id'] for r in rows]
-    if ((not held and (not report['ready'] or report['unresolved'])) or not rows or
+    if ((not held and not pre_report_provisional and (not report['ready'] or report['unresolved'])) or not rows or
             len(rows)!=report['eligible_players']-len(held) or len(ids)!=len(set(ids))):
         raise ValueError('Complete reviewed eligible pool required')
     cutoff=stamp(report['cutoff_utc'])
@@ -48,9 +48,36 @@ def _check_pool(report,single_game,*,held=()):
             if len(pos)!=1 or not pos<=set(CLASSIC)-{'FLEX'} or not pos<=allowed or not allowed<=pos|({'FLEX'} if pos&{'RB','WR','TE'} else set()):
                 raise ValueError('Invalid classic eligibility')
     if single_game and (len({r['game'] for r in rows})!=1 or len({r['team'] for r in rows})>2
-                        or (not held and len({r['team'] for r in rows})!=2)):
+                        or (not held and not pre_report_provisional and len({r['team'] for r in rows})!=2)):
         raise ValueError('Single-game pool must contain both teams in one game')
     return sorted(rows,key=lambda r:r['player_id'])
+
+
+def reviewed_mean_effects(result):
+    """Trace original-export mean reviews through accepted scores and solver seats."""
+    report = result['review']
+    review = report['reviewed_gap_evidence']
+    accepted = {row['player_id']: row for row in report['accepted_players']}
+    held = {row['player_id']: row['reason'] for row in report['unresolved']}
+    slots = {}
+    for candidate in result['candidates']:
+        for entry in candidate['entries']:
+            slots.setdefault(entry['id'], []).append((candidate['candidate_id'], entry['slot']))
+    effects = []
+    for pid, row in review['rows'].items():
+        score = accepted.get(pid)
+        applied = bool(score and score['score_origin'] == 'reviewed_independent_mean_gap')
+        if applied and (score['projection_fd'] != row['reviewed_gap_fd'] or
+                        set(score['score_source_record_ids']) != {r['source_record_id'] for r in row['source_records']}):
+            raise ValueError('Native NFL reviewed score does not reconcile to the reviewed mean evidence')
+        seats = [dict(candidate_id=candidate, slot=slot,
+                      objective_fd=score['projection_fd'] * (1.5 if slot == 'MVP' else 1))
+                 for candidate, slot in slots.get(pid, [])] if applied else []
+        effects.append(dict(player_id=pid, mean_review=row['decision'], source_records=row['source_records'],
+                            original_daily_fd=None, reviewed_gap_fd=row['reviewed_gap_fd'],
+                            applied_to_score=applied, native_mean_fd=score['projection_fd'] if applied else None,
+                            native_hold=held.get(pid), optimizer_seats=seats))
+    return dict(players=effects, rejected_evidence=review['rejected_evidence'])
 
 
 def _problem(rows,single_game,cap,prior,overlap,excluded,*,required_flex=None):
@@ -154,7 +181,8 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                           max_overlap=None,time_budget_seconds=SETTINGS['review_solver_seconds'],challenge_each=True,
                           game_day_roster_evidence=None, focus_flex_ids=None,
                           reviewed_projection_evidence=None, scoped_missing_score_ids=None,
-                          verified_snapshot_aliases=False, confirmed_active_scope=False):
+                          verified_snapshot_aliases=False, confirmed_active_scope=False,
+                          pre_report_provisional=False):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
@@ -168,8 +196,10 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
     The confirmed-active scope can still compare scored players when other
     players or games await official reports. Every unresolved row stays held.
     """
-    if type(confirmed_active_scope) is not bool:
-        raise ValueError('Confirmed-active scope must be explicitly enabled or disabled')
+    if type(confirmed_active_scope) is not bool or type(pre_report_provisional) is not bool:
+        raise ValueError('NFL provisional scopes must be explicitly enabled or disabled')
+    if pre_report_provisional and (confirmed_active_scope or scoped_missing_score_ids is not None):
+        raise ValueError('Choose one NFL provisional scope for the current availability phase')
     if confirmed_active_scope and (game_day_roster_evidence is None or scoped_missing_score_ids is not None):
         raise ValueError('Confirmed-active scope requires game-day evidence and its own review scope')
     if focus_flex_ids is None:
@@ -189,7 +219,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         candidates=[],salary_cap=salary_cap,review_only=True,
         game_day_roster_evidence=game_day_roster_evidence,
         reviewed_projection_evidence=reviewed_projection_evidence,
-        verified_snapshot_aliases=verified_snapshot_aliases)
+        verified_snapshot_aliases=verified_snapshot_aliases,pre_report_provisional=pre_report_provisional)
     out=dict(review=report,format='NFL_SINGLE' if single_game else 'NFL_MAIN',objective='mean_fd',
              candidates=[],exclusion_challenges=[],flex_inclusions=[],certified=False,
              warning='Mean-point research challenger only; no official availability, ownership or payout certification.')
@@ -198,6 +228,14 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                                      roster_evidence_supplied=game_day_roster_evidence is not None,
                                      focus_flex_ids=list(focus_flex_ids))
     held = ()
+    if pre_report_provisional:
+        holds = {row['player_id']: row['reason'] for row in report['unresolved']}
+        held = sorted(holds)
+        out['execution_settings']['pre_report_provisional'] = True
+        out['scoped_fallback'] = dict(reason='pre_report_daily_only', held_ids=held,
+                                     held_reasons=dict(Counter(holds.values())), full_pool_review_ready=False,
+                                     official_availability_pending=True)
+        out['warning'] = 'Early provisional DAILY lineups. Official activity is unverified and must be reviewed when reports arrive.'
     if confirmed_active_scope:
         out['execution_settings']['confirmed_active_scope'] = True
     if confirmed_active_scope and not report['ready']:
@@ -228,14 +266,17 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
             out['scoped_fallback'] = dict(held_ids=held, reason='confirmed_active_missing_reviewed_scores',
                                           full_pool_review_ready=False)
             out['warning'] = 'Scoped mean-point research only. The complete pool is still unresolved.'
-    if not report['ready'] and not held:
+    if not report['ready'] and not held and not pre_report_provisional:
         out['status']='blocked_by_incomplete_review'
         return out
-    rows=_check_pool(report,single_game,held=held)
-    if held and (len(rows)<size or (single_game and len({r['team'] for r in rows})<2)):
+    scoped = bool(held or pre_report_provisional)
+    rows = report['accepted_players']
+    if scoped and (len(rows)<size or (single_game and len({r['team'] for r in rows})<2)):
         out['status'] = 'scoped_partial_pool_no_solution'
-        out['stopped_reason'] = 'insufficient_confirmed_active_scored_pool'
+        out['stopped_reason'] = ('insufficient_pre_report_scored_pool' if pre_report_provisional else
+                                 'insufficient_confirmed_active_scored_pool')
         return out
+    rows=_check_pool(report,single_game,held=held,pre_report_provisional=pre_report_provisional)
     deadline=monotonic()+time_budget_seconds; prior=[]
     for i in range(number):
         result=_solve(rows,single_game,salary_cap,prior,overlap,set(),deadline-monotonic())
@@ -243,7 +284,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
             out['stopped_reason']=result['status'];break
         out['candidates'].append(dict(candidate_id=f'candidate_{i+1}',**result))
         prior.append(set(result['player_ids']))
-    out['status'] = ('scoped_partial_pool' if prior else 'scoped_partial_pool_no_solution') if held else (
+    out['status'] = ('scoped_partial_pool' if prior else 'scoped_partial_pool_no_solution') if scoped else (
         'complete' if len(prior) == number else 'partial')
     if prior and challenge_each:
         best=out['candidates'][0]
