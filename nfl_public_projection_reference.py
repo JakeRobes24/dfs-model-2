@@ -31,6 +31,8 @@ DEFENSE_FIELDS = {
 DEFENSE_NAMES = {norm(name.split()[-1]): code for code, name in TEAMS.items()}
 MAX_HTML = 2 * 1024 * 1024
 FOURFORFOUR_HTML = '4for4_fanduel_html'
+DFF_NFL = 'https://www.dailyfantasyfuel.com/nfl/projections/fanduel/'
+DFF_NFL_HTML = 'dailyfantasyfuel_nfl_fanduel_html'
 
 
 def parse_4for4_page(html, *, season, week, position):
@@ -105,14 +107,15 @@ def _contest_keys(audit):
     return keys
 
 
-def _match_4for4_rows(audit, rows):
+def _match_fd_rows(audit, rows):
     keys = _contest_keys(audit)
     matches = []
     for row in rows:
         position = row['position']
         name = 'dst' if position == 'DEF' else norm(row['player'])
         hit = keys[name, row['team'], row['game']]
-        if len(hit) != 1 or position not in hit[0]['positions']:
+        if (len(hit) != 1 or position not in hit[0]['positions']
+                or ('provider_salary' in row and row['provider_salary'] != hit[0].get('salary'))):
             continue
         player = hit[0]
         if player['status'] not in {'out', 'inactive', 'ir', 'suspended'}:
@@ -133,7 +136,7 @@ def reparse_4for4_capture(raw, capture, audit):
     published, rows = parse_4for4_page(raw, season=season, week=week, position=position)
     if stamp(capture['published_at']) != published:
         raise ValueError('conflicting_publication_clock')
-    return published, _match_4for4_rows(audit, rows)
+    return published, _match_fd_rows(audit, rows)
 
 
 def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, include_originals=False):
@@ -171,7 +174,7 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
                     position=position, published_at=published.isoformat(), observed_at=observed.isoformat(),
                     sha256=token, payload_b64=b64encode(page).decode('ascii')))
                 capture['original_capture_sha256'] = token
-            hits = _match_4for4_rows(audit, rows) if status == 'Public reference read' else ()
+            hits = _match_fd_rows(audit, rows) if status == 'Public reference read' else ()
             for player, row in hits:
                 matches[player['player_id']].append({**row, **capture, 'source': url,
                     'published_at': published.isoformat(), 'observed_at': observed.isoformat(),
@@ -184,6 +187,75 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
                 ambiguous_ids=sorted(k for k, v in matches.items() if len(v) != 1),
                 **({'original_captures': originals} if include_originals else {}),
                 purpose='Public weekly comparison. No consensus vote or projection replacement.')
+
+
+def parse_dff_nfl_page(raw, *, slate_date, week):
+    soup = BeautifulSoup(raw, 'html.parser')
+    title = soup.find('h1')
+    clocks = soup.select('time[data-type="updated"][itemprop="dateModified"][datetime]')
+    if (title is None or title.get_text(' ', strip=True).casefold() != 'fanduel nfl projections'
+            or len(clocks) != 1 or not any(c.get_text(' ', strip=True) == 'FD FP PROJECTED' for c in soup.select('table th'))):
+        raise ValueError('Daily Fantasy Fuel publication or FanDuel board could not be verified.')
+    published = stamp(clocks[0]['datetime'])
+    et = published.astimezone(ZoneInfo('America/New_York'))
+    if clocks[0].get_text(' ', strip=True) != f'{et:%a, %b} {et.day}, {et:%Y}, {et.strftime("%I:%M").lstrip("0")} {et:%p} ET':
+        raise ValueError('Daily Fantasy Fuel publication clocks disagree.')
+    rows = []
+    for row in soup.select('tr.projections-listing'):
+        if row.get('data-start_date') != slate_date or row.get('data-week') != str(week):
+            continue
+        name, position = row.get('data-name', '').strip(), row.get('data-pos')
+        position = 'DEF' if position in {'D', 'DST', 'D/ST'} else position
+        own, opp = team(row.get('data-team')), team(row.get('data-opp'))
+        location = row.get('data-loc')
+        matchup = game(f'{own}@{opp}' if location == '@' else f'{opp}@{own}') if location in ('@', 'vs') else None
+        points, salary = number(row.get('data-ppg_proj')), number(row.get('data-salary'))
+        player_key = row.get('data-player_id', '')
+        if (not name or position not in POSITIONS or not matchup or points is None or not -30 <= points <= 150
+                or salary is None or not 0 < salary <= 60000 or int(salary) != salary
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', player_key)):
+            continue
+        rows.append(dict(player=name, team=own, game=matchup, position=position, provider_salary=int(salary),
+                         projection_fd=points, provider_player=player_key, components={},
+                         provider_injury_note=row.get('data-inj', '')))
+    return published, rows
+
+
+def reparse_dff_nfl_capture(raw, capture, audit):
+    if (capture.get('format') != DFF_NFL_HTML or capture['source'] != DFF_NFL or audit['single_game']
+            or type(capture.get('week')) is not int or not 1 <= capture['week'] <= 18
+            or any(capture.get(k) != audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256'))):
+        raise ValueError('invalid_original_dff_nfl_scope')
+    published, rows = parse_dff_nfl_page(raw, slate_date=capture['slate_date'], week=capture['week'])
+    if stamp(capture['published_at']) != published:
+        raise ValueError('conflicting_publication_clock')
+    return published, _match_fd_rows(audit, rows)
+
+
+def collect_dff_nfl_reference(audit, *, slate, season, week, cutoff_utc):
+    if audit['single_game'] or not 1 <= week <= 18:
+        raise ValueError('Daily Fantasy Fuel NFL reference requires an original Classic contest and regular-season week.')
+    with urlopen(Request(DFF_NFL, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+        if response.geturl() != DFF_NFL:
+            raise ValueError('Unexpected reference page redirect.')
+        raw = response.read(MAX_HTML+1)
+    observed = datetime.now(timezone.utc)
+    if len(raw) > MAX_HTML or observed > stamp(cutoff_utc):
+        raise ValueError('Daily Fantasy Fuel response missed size or decision limits.')
+    scope = {k: audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256')}
+    published, rows = parse_dff_nfl_page(raw, slate_date=slate.isoformat(), week=week)
+    if published > observed:
+        raise ValueError('Daily Fantasy Fuel publication postdates retrieval.')
+    token=sha256(raw).hexdigest()
+    original=dict(scope, source=DFF_NFL, format=DFF_NFL_HTML, season=season, week=week, slate_date=slate.isoformat(),
+                  published_at=published.isoformat(), observed_at=observed.isoformat(), sha256=token,
+                  payload_b64=b64encode(raw).decode('ascii'))
+    matches = defaultdict(list)
+    for p, row in _match_fd_rows(audit, rows):
+        matches[p['player_id']].append(dict(row, player_id=p['player_id'], source=DFF_NFL,
+            original_capture_sha256=token, published_at=original['published_at'], observed_at=original['observed_at']))
+    return dict(scope, season=season, week=week, cutoff_utc=cutoff_utc, rows=[r[0] for r in matches.values() if len(r)==1],
+                ambiguous_ids=sorted(pid for pid,r in matches.items() if len(r)!=1), original_captures=[original])
 
 
 PROPSIMS_FD = 'https://propsims.com/dfs/fanduel/'

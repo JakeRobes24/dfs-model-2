@@ -6,7 +6,7 @@ import math
 from nfl_daily_audit import game, team
 from nfl_projection_review import stamp
 
-SOURCES = {'4for4': 'projection_fd', 'PropSims': 'median_fd',
+SOURCES = {'4for4': 'projection_fd', 'Daily Fantasy Fuel': 'projection_fd', 'PropSims': 'median_fd',
            'DailyFantasy.tips': 'reference_fd'}
 UNAVAILABLE = {'out', 'inactive', 'ir', 'suspended'}
 

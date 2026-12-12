@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from cross_slate_identity import contest_identity_review, nfl_contest_name_keys
 from nfl_daily_audit import game, norm, team
-from nfl_public_projection_reference import FOURFORFOUR_HTML, reparse_4for4_capture
+from nfl_public_projection_reference import DFF_NFL_HTML, FOURFORFOUR_HTML, reparse_4for4_capture, reparse_dff_nfl_capture
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from slate_execution import POLICY
@@ -26,6 +26,7 @@ SCORE_BASIS = {
 # or that captured public reference pages qualify.
 REVIEWED_EXPORT_ORIGINS = {
     '4for4.com': '4for4',
+    'dailyfantasyfuel.com': 'daily-fantasy-fuel',
     'fantasysharks.com': 'fantasysharks',
     'rotowire.com': 'rotowire',
     'rotogrinders.com': 'rotogrinders',
@@ -37,7 +38,8 @@ REVIEWED_EXPORT_ORIGINS = {
 
 
 def _baseline_lineage(value):
-    return norm(value).startswith(('daily', 'numberfire', 'fanduel'))
+    key = norm(value)
+    return key.startswith(('numberfire', 'fanduel')) or (key.startswith('daily') and key != 'dailyfantasyfuel')
 
 
 def _capture(record, scope, cutoff, audit):
@@ -61,8 +63,12 @@ def _capture(record, scope, cutoff, audit):
     raw = b64decode(encoded, validate=True)
     if not raw or len(raw) > MAX_RESPONSE or sha256(raw).hexdigest() != token:
         raise ValueError('invalid_capture_bytes')
-    if record.get('format') == FOURFORFOUR_HTML:
-        published, matches = reparse_4for4_capture(raw, record, audit)
+    capture_format = record.get('format')
+    if capture_format in {FOURFORFOUR_HTML, DFF_NFL_HTML}:
+        parse = reparse_4for4_capture if capture_format == FOURFORFOUR_HTML else reparse_dff_nfl_capture
+        if capture_format == DFF_NFL_HTML and record.get('slate_date') != scope['slate_date']:
+            raise ValueError('capture_scope_mismatch')
+        published, matches = parse(raw, record, audit)
         if published > observed:
             raise ValueError('publication_after_retrieval')
         groups = defaultdict(list)
@@ -72,8 +78,8 @@ def _capture(record, scope, cutoff, audit):
                                     provider_player_id=row['provider_player'].rstrip('/').rsplit('/', 1)[-1]))
         return dict(token=token, source=record['source'], origin=origin, family=family,
                     observed=observed, published=published.isoformat(), rows=groups,
-                    original_format=FOURFORFOUR_HTML)
-    if record.get('format') not in (None, 'provider_json'):
+                    original_format=capture_format)
+    if capture_format not in (None, 'provider_json'):
         raise ValueError('unsupported_original_capture_format')
     document = json.loads(raw)
     if not isinstance(document, dict) or any(document.get(k) != v for k, v in scope.items()):
@@ -206,7 +212,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
 
     This offline check binds exact export bytes, scope, and the reviewed source.
     Provider authentication and access permission are operator-reviewed provenance.
-    Native provider exports and verified FanDuel 4for4 HTML are reparsed from
+    Native provider exports and verified FanDuel boards are reparsed from
     the preserved bytes. A parsed bridge summary alone is insufficient.
     """
     cutoff = stamp(cutoff_utc)
