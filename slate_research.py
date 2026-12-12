@@ -1306,6 +1306,13 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
         frame = dated_unconditional(frame, as_of)
         if 'fallback_basis_attested' in frame:
             frame = frame.loc[~frame.fallback_basis_attested.eq(False)]
+        if 'forecast_statistic' in frame:
+            statistic = frame.forecast_statistic.astype('string').str.strip().str.casefold().str.replace(' ', '_')
+            # Keep legacy verified rows and explicit means. An overall median
+            # or percentile can support review without becoming a baseline.
+            frame = frame.loc[statistic.isna() | statistic.isin({
+                'mean', 'average', 'expected_value', 'expected_points', 'expected_fd_points',
+            })]
     if frame.empty:
         return pd.DataFrame(columns=columns)
     frame['family'] = frame.source.map(POINT_SOURCE_GROUPS)

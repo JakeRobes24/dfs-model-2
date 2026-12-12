@@ -117,8 +117,7 @@ def apply_missing_baseline(scored, points, minute_records, as_of, cutoffs):
         if pd.notna(row.inputs_json):
             for item in json.loads(row.inputs_json):
                 if item['paired_minutes'] is not None:
-                    minute_records.append(dict(item, fanduel_id=player, minutes=item['paired_minutes'],
-                                               published_at=item['observed_at']))
+                    minute_records.append(dict(item, fanduel_id=player, minutes=item['paired_minutes']))
     minutes_by_id, minute_conflicts = _workload(minute_records, as_of, cutoffs)
     for row in missing.itertuples():
         player, index = row.fanduel_id, row.Index

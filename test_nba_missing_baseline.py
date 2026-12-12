@@ -88,6 +88,19 @@ def test_direct_fallback_times_and_duplicate_conflicts():
     assert pd.isna(scored.at[0, 'adjusted_fd_points'])
 
 
+@pytest.mark.parametrize('statistic', ['overall_median', 'conditional_median', 'fd_p85', 'unknown'])
+def test_incompatible_statistic_never_replaces_missing_daily(statistic):
+    forecasts = [points(DFF, 30, 28, forecast_statistic='expected_fd_points'),
+                 points(PROPSIMS, 32, 30, forecast_statistic=statistic)]
+    pool, history, _ = missing_pool()
+    scored, _ = score_slate(pool, history, [], forecasts, NOW)
+    assert pd.isna(scored.at[0, 'adjusted_fd_points'])
+    assert [item['family'] for item in json.loads(scored.at[0, 'fallback_inputs_json'])['points']]==['daily-fantasy-fuel']
+    daily, history, _ = inputs()
+    incumbent, _ = score_slate(daily, history, [], forecasts, NOW)
+    assert incumbent.at[0, 'adjusted_fd_points']==pytest.approx(.6*31.2+.4*31)
+
+
 def test_post_scratch_minutes_and_role_compatible_official_rate_can_replace_daily():
     pool, history, note = missing_pool()
     pool = pd.concat([pool, pool.assign(fanduel_id='100-2', fanduel_name='Teammate')], ignore_index=True)
