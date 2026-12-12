@@ -1,5 +1,11 @@
+from datetime import date, datetime, timezone
+
 import pandas as pd
-from cross_slate_identity import audit
+import pytest
+from cross_slate_identity import audit, contest_identity_review
+from slate_import import reconcile_exports
+from slate_research import historical_context, match_public, score_slate
+from test_nba_csv_pipeline_integration import synthetic_exports
 
 def test_matches_and_conflicts():
     a=pd.DataFrame({'fanduel_id':['111-1','111-2'],'name':['A Player','B Player']})
@@ -13,5 +19,62 @@ def test_reject_duplicate():
     try: audit(a,a)
     except ValueError: return
     raise AssertionError('Duplicate IDs accepted')
+
+
+def test_exact_research_binding_preserves_eligibility_until_current_id_is_verified():
+    contest, daily = synthetic_exports()
+    pool, _, _ = reconcile_exports(contest, daily)
+    player = pool.loc[pool.fanduel_id.eq('99999-1000')].iloc[0]
+    day = date(2026, 11, 28)
+    now = datetime(2026, 11, 28, 20, tzinfo=timezone.utc)
+    injury = dict(player=player.fanduel_name, team=player.team, game=player.game,
+                  fanduel_id=player.fanduel_id, slate_date=day.isoformat(),
+                  source='NBA fixture', independent_group='nba', observed_at=now.isoformat(),
+                  official=True, status='out', starter='', role='', minutes=None)
+    bad = [dict(injury, fanduel_id='88888-1000'), dict(injury, slate_date='2026-11-27'),
+           dict(injury, game_date='2026-11-27'), dict(injury, team='NYK'),
+           dict(injury, team=player.game.split('@')[1]), dict(injury, game='NYK@PHI')]
+    assert match_public(pool, bad, slate=day) == []
+    history = historical_context(pool, pd.DataFrame(), [], day)
+    before, _ = score_slate(pool, history, match_public(pool, bad, slate=day), [], now)
+    assert before.set_index('fanduel_id').at[player.fanduel_id, 'eligible']
+
+    legacy = {name: value for name, value in injury.items() if name not in {'fanduel_id', 'slate_date'}}
+    matched = match_public(pool, [legacy, injury], slate=day)
+    assert [item['fanduel_id'] for item in matched] == [player.fanduel_id] * 2
+    after, _ = score_slate(pool, history, matched, [], now)
+    assert after.set_index('fanduel_id').at[player.fanduel_id, 'prelock_status'] == 'out'
+
+
+@pytest.mark.parametrize('sport,team,game,name,player_id', [
+    ('NBA', 'NOP', 'NOP@MEM', 'Trey Murphy', '137688-157847'),
+    ('NFL', 'NE', 'MIN@NE', 'Official Player', '137700-17'),
+])
+def test_dated_provider_identity_keeps_scope_and_rejects_conflicts(sport, team, game, name, player_id):
+    slate = date(2026, 12, 10)
+    cutoff = '2026-12-10T23:00:00Z'
+    other_id = player_id.split('-')[0] + '-170'
+    pool = [dict(fanduel_id=player_id, player=name, team=team, game=game),
+            dict(fanduel_id=other_id, player='Other Person', team=team, game=game)]
+    row = dict(provider_player_id='00-0000001', source_family='verified_league',
+               source='Official optical archive', raw_sha256='a' * 64,
+               slate_date=slate.isoformat(), retrieved_at='2026-12-10T22:00:00Z',
+               player=name + (' III' if sport == 'NBA' else ''), team=team, game=game)
+    observations = [row, dict(row, provider_player_id='other'),
+                    dict(row, player='Other Person'), dict(row, fanduel_id='99999-17'),
+                    dict(row, game='DAL@ATL'), dict(row, slate_date='2026-12-11'),
+                    dict(row, retrieved_at='2026-12-11T00:00:00Z'), dict(row, raw_sha256='not archived')]
+    reviewed = contest_identity_review(sport, pool, observations, slate=slate, cutoff=cutoff)
+    assert [item['identity_review'] for item in reviewed] == [
+        'conflicting_provider_id', 'conflicting_provider_id', 'conflicting_provider_id',
+        'conflicting_contest_id', 'unmatched_name_team_game', 'wrong_slate',
+        'invalid_or_future_retrieval', 'missing_source_identity_or_provenance',
+    ]
+    assert all(item['matched_contest_id'] is None for item in reviewed)
+    assert contest_identity_review(sport, pool, [row, row], slate=slate, cutoff=cutoff) == [
+        dict(row, matched_contest_id=player_id, identity_review='matched_exact_identity')
+    ] * 2
+
+
 if __name__=='__main__':
     test_matches_and_conflicts();test_reject_duplicate();print('Cross-slate tests passed')

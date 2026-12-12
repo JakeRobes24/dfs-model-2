@@ -32,6 +32,13 @@ class ActualsTests(unittest.TestCase):
     def test_dnp_zero(self):
         self.actuals[1]["actual_fd"]="0"
         with self.assertRaises(ValueError):self.audit()
+    def test_negative_played_score_is_valid(self):
+        self.actuals[0]["actual_fd"]="-2"
+        r=self.audit()
+        self.assertEqual(r["paired"]["n"],1)
+        self.assertEqual(r["paired"]["daily_mae"],22)
+        self.assertEqual(r["paired"]["scenario_mae"],24)
+        self.assertEqual(r["coverage"]["played"],1)
     def test_nan(self):
         self.actuals[0]["actual_fd"]="nan"
         with self.assertRaises(ValueError):self.audit()

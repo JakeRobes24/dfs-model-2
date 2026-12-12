@@ -1,4 +1,6 @@
 """Apply dated, reviewed pre-lock evidence without replacing the contest pool."""
+from evidence import publication_times, source_family, unconditional_mask, retrieval_review
+
 import numpy as np
 import pandas as pd
 
@@ -7,6 +9,37 @@ REQUIRED = {'fanduel_id', 'source', 'independent_group', 'observed_at', 'officia
 OFFICIAL_OUT = {'out', 'inactive', 'suspended'}
 OFFICIAL_STATUS = OFFICIAL_OUT | {'available', 'probable', 'questionable', 'doubtful'}
 STARTING_STATUS = {'starter', 'bench'}
+
+
+def independent_workload_median(minutes):
+    """Native workload rule after identity, timing and source deduplication."""
+    if len(minutes) >= 2 and max(minutes) - min(minutes) <= 4:
+        return float(np.median(minutes))
+    return None
+
+
+def official_changes(notes):
+    """First observed state and actual transitions. Simultaneous conflicts form a distinct state."""
+    events = []
+    for field, allowed in [('status', OFFICIAL_STATUS), ('starter', STARTING_STATUS)]:
+        rows = notes.loc[notes.official & notes[field].str.casefold().isin(allowed)].copy()
+        rows['state'] = rows[field].str.casefold()
+        states = rows.groupby(['fanduel_id', 'observed_at']).state.agg(frozenset).reset_index()
+        previous = states.groupby('fanduel_id').state.shift()
+        states['transition'] = previous.notna()
+        events.append(states.loc[states.state.ne(previous)])
+    return pd.concat(events, ignore_index=True)
+
+
+def team_opportunity_changes(pool, changes):
+    """Include first official clearances that overturn an original contest hold."""
+    loss = changes.state.map(lambda state: bool(state & (OFFICIAL_OUT | {'doubtful'}))).astype(bool)
+    if 'injury_flag' not in pool:
+        return changes.loc[changes.transition | loss]
+    flags = pool.set_index('fanduel_id').injury_flag.astype('string').str.strip().str.upper()
+    original_hold = changes.fanduel_id.map(flags).isin({'O', 'OUT', 'D', 'DOUBTFUL', 'Q', 'GTD', 'QUESTIONABLE'})
+    clearance = changes.state.map(lambda state: state in ({'available'}, {'probable'})).astype(bool)
+    return changes.loc[changes.transition | loss | (original_hold & clearance)]
 
 
 def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
@@ -23,11 +56,12 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
         raise ValueError('Evidence age must be positive')
 
     notes = evidence.copy()
-    dated = notes.observed_at.astype('string').fillna('').astype(str).str.strip()
-    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
-    notes['observed_at'] = pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+    notes['observed_at'] = publication_times(notes.observed_at)
     notes['source'] = notes.source.astype('string').fillna('').astype(str).str.strip()
     notes['independent_group'] = notes.independent_group.astype('string').fillna('').astype(str).str.strip().str.casefold()
+    # Normalize declared provider families without inventing a missing declaration.
+    family = notes.source.map(source_family)
+    notes['independent_group'] = family.where(notes.independent_group.ne('') & family.notna(), notes.independent_group)
     notes['official'] = notes.official.astype('string').fillna('').astype(str).str.casefold().isin({'true', '1'})
     for col in ('status', 'starter', 'role'):
         notes[col] = notes[col].astype('string').fillna('').astype(str).str.strip()
@@ -38,7 +72,24 @@ def review_prelock_evidence(pool, evidence, as_of, max_age_hours=6):
         ['Unknown contest ID', 'Missing source', 'Missing/invalid timestamp', 'After as-of time', 'Stale'],
         default='Reviewed',
     )
+    # A conditional numeric estimate cannot corroborate ordinary minutes.
+    # Keep legacy notes without a declared basis under their existing contract.
+    conditional = notes.minutes.notna() & ~unconditional_mask(notes)
+    notes.loc[notes.review.eq('Reviewed') & conditional, 'review'] = 'Conditional minutes estimate'
+    retrieval = retrieval_review(notes, notes.observed_at, cutoff)
+    rejected = notes.review.eq('Reviewed') & retrieval.ne('')
+    notes.loc[rejected, 'review'] = retrieval.loc[rejected]
     return notes
+
+
+def official_state_history(reviewed, as_of):
+    """Retain valid stale official observations only for transition detection.
+
+    They cannot supply current status, role, minutes or eligibility. A report
+    aging out must not turn a later unchanged report into a new transition.
+    """
+    return reviewed.loc[reviewed.official & reviewed.review.isin(['Reviewed', 'Stale'])
+                        & retrieval_review(reviewed, reviewed.observed_at, as_of).eq('')].copy()
 
 
 def apply_prelock(pool, evidence, as_of, max_age_hours=6):
@@ -52,6 +103,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
     result['prelock_sources'] = ''
     reviewed = notes.loc[notes.review.eq('Reviewed')].sort_values('observed_at')
     by_id = dict(tuple(reviewed.groupby('fanduel_id')))
+    state_by_id = dict(tuple(official_state_history(notes, as_of).groupby('fanduel_id')))
     for idx, player in result.iterrows():
         entries = by_id.get(player.fanduel_id)
         if entries is None:
@@ -70,7 +122,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 labels.append(f'{column}: {distinct[0]}')
             else:
                 labels.append(f'Conflicting official {column}')
-                if column == 'status' and any(value in OFFICIAL_OUT for value in distinct):
+                if column == 'status':
                     result.at[idx, 'eligible'] = False
 
         roles = entries.loc[entries.role.ne(''), 'role'].unique()
@@ -105,16 +157,15 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
             estimates = entries[entries.minutes.notna() & entries.independent_group.ne('')]
             # Estimates predating a reviewed official role/status change
             # cannot confirm the player's current minutes.
-            changes = official.loc[official.status.str.casefold().isin(OFFICIAL_STATUS)
-                                   | official.starter.str.casefold().isin(STARTING_STATUS)]
+            changes = official_changes(state_by_id.get(player.fanduel_id, official))
             if not changes.empty:
                 estimates = estimates.loc[estimates.observed_at.ge(changes.observed_at.max())]
             latest = estimates.loc[estimates.observed_at.eq(
                 estimates.groupby('independent_group').observed_at.transform('max'))]
             conflict = latest.groupby('independent_group').minutes.nunique().gt(1).any()
             latest = latest.drop_duplicates('independent_group', keep='last')
-            if not conflict and len(latest) >= 2 and latest.minutes.max() - latest.minutes.min() <= 4:
-                minutes = float(latest.minutes.median())
+            minutes = None if conflict else independent_workload_median(latest.minutes)
+            if minutes is not None:
                 result.at[idx, 'adjusted_minutes'] = minutes
                 if pd.notna(player.fppm):
                     result.at[idx, 'adjusted_fd_points'] = float(player.fppm) * minutes

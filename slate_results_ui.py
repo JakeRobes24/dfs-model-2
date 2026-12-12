@@ -11,12 +11,12 @@ from history_intake_ui import _intake_token
 from history_panel import owner_can_view_history, render_history_panel
 from market_evidence import review_player_props, summarize_player_props
 from nba_ownership import OWNERSHIP_FIELDS, compare_ownership
-from nba_projection_review import compare_adjustment_methods, compare_frozen_projections
+from nba_projection_review import compare_adjustment_methods, compare_frozen_projections, grade_fallback_projections
 from nba_player_decision_audit import audit_player_decisions, summarize_player_decisions, summarize_error_attribution
 from slate_import import game_code, matchup_key
 from slate_replay_capture import build_replay_rows
 from slate_research import ET
-from slate_results import SOURCE_ERRORS, collect_final_boxes, compare_results
+from slate_results import SOURCE_ERRORS, collect_final_boxes, compare_results, lineup_review
 
 
 @st.cache_data(ttl=300, max_entries=12, show_spinner=False)
@@ -30,32 +30,6 @@ def recorded_scores(history, slate):
     rows = history.loc[history.slate_date.eq(slate.isoformat()), ['fanduel_id', 'actual_fd_points']]
     scores = rows.dropna().drop_duplicates()
     return scores.loc[~scores.fanduel_id.duplicated(keep=False)].set_index('fanduel_id').actual_fd_points
-
-
-def lineup_review(lineups, results):
-    if lineups is None or not {'lineup', 'fanduel_id'} <= set(lineups):
-        return pd.DataFrame()
-    joined = lineups[['lineup', 'fanduel_id']].merge(results, on='fanduel_id', how='left', validate='many_to_one')
-    joined['result_for_total'] = joined.nba_fd_points.where(joined.outcome.eq('Played')).mask(
-        joined.outcome.eq('Did not play'), 0)
-    scores = []
-    for label, players in joined.groupby('lineup', sort=False):
-        if len(players) != 9 or players.fanduel_id.nunique() != 9:
-            continue
-        daily = players.projected_fd_points.sum(min_count=9)
-        adjusted = players.adjusted_fd_points.sum(min_count=9)
-        actual = players.result_for_total.sum(min_count=9)
-        paired = pd.notna(daily) and pd.notna(adjusted) and pd.notna(actual)
-        scores.append({
-            'Lineup': label,
-            'DAILY projection': daily,
-            'Pre-lock projection': adjusted,
-            'NBA box-score FD': actual,
-            'DAILY absolute error': abs(daily - actual) if paired else None,
-            'Pre-lock absolute error': abs(adjusted - actual) if paired else None,
-            'Players still unresolved': int(players.result_for_total.isna().sum()),
-        })
-    return pd.DataFrame(scores)
 
 
 def new_actuals(results, history, slate):
@@ -118,6 +92,20 @@ def render_post_slate():
                     st.dataframe(details.round(2), hide_index=True)
                     st.download_button('Download multi-slate policy evaluation', aggregate.to_csv(index=False),
                                        'shadow_multislate_summary.csv', mime='text/csv')
+                    from nba_window_shadow import compare_frozen_history_windows, FROZEN_FIELDS
+                    cohort_reports=[]
+                    for day, packet in earlier.groupby('slate_date', sort=True):
+                        if set(FROZEN_FIELDS)<=set(packet):
+                            cohort=compare_frozen_history_windows(packet,by_projected_minutes=True)
+                            if 'Eligible pre-tip players' in cohort:
+                                cohort_reports.append(cohort.assign(Date=day))
+                    if cohort_reports:
+                        by_minutes=pd.concat(cohort_reports,ignore_index=True)
+                        st.caption('Historical-window challengers by projected minutes. Frozen support counts all eligible players with verified recorded forecasts; paired error counts only verified played outcomes. Missing support is not zero production.')
+                        st.dataframe(by_minutes.round(3),hide_index=True)
+                        st.download_button('Download workload cohort evaluation',by_minutes.to_csv(index=False),
+                                           'shadow_workload_cohorts.csv',mime='text/csv')
+
             except SOURCE_ERRORS:
                 st.warning('Multi-slate evidence could not be verified. No policy was changed.')
 
@@ -203,11 +191,33 @@ def render_post_slate():
         st.warning(f'{int(disagreements.sum())} NBA-calculated results differ from recorded results. Both values are preserved.')
     st.caption('NBA box-score points use FanDuel scoring weights. Recorded contest scores are shown separately when available.')
     render_actuals_save(results, history, slate, pool, lineups, _intake_token())
+    with st.expander('Grade original shared simulation outcomes'):
+        st.caption('Use the exact earlier checkpoint, not a newly generated simulation. The selected archived pool must contain identical reviewed projections. Only complete played rosters enter conditional range and pair accuracy.')
+        checkpoint = st.file_uploader('Original NBA simulation checkpoint ZIP',type=['zip'],
+                                      key=f'grade_simulation_{slate}_{contest}_{version[:12]}')
+        if checkpoint is not None:
+            try:
+                import json
+                from slate_execution import unpack
+                from nba_saved_simulation_grade import grade_saved_simulation
+                evidence=grade_saved_simulation(unpack(checkpoint.getvalue()),pool,results,
+                                                slate=slate,contest=contest)
+                payload=json.dumps(evidence,allow_nan=False,sort_keys=True,indent=2)
+            except (ValueError,TypeError,KeyError,AttributeError,OSError) as exc:
+                st.warning(f'Original simulation review unavailable: {exc}')
+            else:
+                st.write(evidence['summary'])
+                st.dataframe(pd.DataFrame(evidence['lineups']),hide_index=True)
+                if evidence['pairs']:
+                    st.dataframe(pd.DataFrame(evidence['pairs']),hide_index=True)
+                st.caption(evidence['warning'])
+                st.download_button('Download original simulation grade',payload,
+                                   f'{slate}-{contest}-simulation-grade.json',mime='application/json')
     summary = lineup_review(lineups, results)
     if not summary.empty:
         st.subheader('Saved lineups')
-        st.caption('Each row compares the two forecasts for the same nine players. Errors appear once both forecasts '
-                   'and all results are available. A confirmed did-not-play result contributes zero.')
+        st.caption('Paired errors use the same lineup players and both forecasts. A reviewed lineup using fallback points '
+                   'can be graded separately when all results are available. A confirmed did-not-play result contributes zero.')
         st.dataframe(summary.round(2), hide_index=True)
     if lineups is not None and not lineups.empty and set(finals) == set(games):
         with st.expander('Historical contest-field comparison'):
@@ -231,13 +241,110 @@ def render_post_slate():
     if not flags.empty:
         st.subheader('Results to review')
         st.dataframe(flags, hide_index=True)
-    gaps = results.loc[played & results.projected_fd_points.isna()].sort_values('nba_fd_points', ascending=False)
-    with st.expander(f'Played without a DAILY projection · {len(gaps)}'):
-        st.dataframe(gaps[['fanduel_name', 'team', 'nba_actual_minutes', 'nba_fd_points', 'nba_source']], hide_index=True)
+    missing_daily = ~results.daily_baseline_usable.astype('string').str.casefold().eq('true').fillna(False) if (
+        'daily_baseline_usable' in results) else results.projected_fd_points.isna()
+    gaps = results.loc[played & missing_daily].sort_values('nba_fd_points', ascending=False)
+    with st.expander(f'Played without a usable DAILY projection · {len(gaps)}'):
+        fields = ('fanduel_name', 'team', 'nba_actual_minutes', 'nba_fd_points', 'nba_source',
+                  'fallback_fd_points', 'fallback_method', 'fallback_reason')
+        st.dataframe(gaps[[field for field in fields if field in gaps]], hide_index=True)
     with st.expander(f'Full audit · {len(results)} players'):
         st.dataframe(results, hide_index=True)
     st.download_button('Download post-slate audit', results.to_csv(index=False),
                        f'{slate}_{contest}_post_slate_audit.csv', mime='text/csv')
+
+    with st.expander('Value, workload and actual entry diagnostics'):
+        st.caption('Read-only review of the selected saved pre-tip pool and official final boxes. '
+                   'Conflicting or unresolved outcomes are excluded. No live scoring changes.')
+        diag_key = f'{slate}_{contest}_{version[:12]}'
+        compatible = st.checkbox('Confirm the saved points and minutes use compatible conditional-on-playing bases',
+                                 value=False, key=f'workload_basis_{diag_key}',
+                                 help='Leave unchecked unless the saved projection bases are known to agree.')
+        entry_file = st.file_uploader('Actual final entries CSV (optional)', type='csv',
+                                      key=f'actual_entry_diagnostics_{diag_key}')
+        attested = False
+        if entry_file is not None:
+            from hashlib import sha256
+            entry_digest = sha256(entry_file.getvalue()).hexdigest()
+            st.caption('Use entry_id, group (model/personal/leader), source, slot and fanduel_id. '
+                       'Supply actual final receipts only, never generated candidates.')
+            attested = st.checkbox('I confirm these are actual final entries from the stated sources',
+                                   value=False, key=f'actual_entry_attest_{diag_key}_{entry_digest}')
+        if st.checkbox('Show value and workload evidence', value=False, key=f'run_diagnostics_{diag_key}'):
+            try:
+                import json
+                from nba_projection_review import grade_archive_diagnostics
+                entries = None
+                if entry_file is not None:
+                    if not attested:
+                        raise ValueError('Confirm actual final entry provenance or remove the upload.')
+                    if entry_file.size > MAX_PACKET:
+                        raise ValueError('Use an entry CSV smaller than 8 MiB.')
+                    entries = pd.read_csv(StringIO(entry_file.getvalue().decode('utf-8-sig')), dtype=str)
+                report = grade_archive_diagnostics(pool, results, slate, contest,
+                                                   compatible_workload=compatible, submitted_entries=entries)
+                report['archive_scope'].update(history_commit=commit, saved_version=version)
+                payload = json.dumps(report, allow_nan=False, sort_keys=True, indent=2)
+                value_rows = []
+                value = report['nba_value_diagnostics']
+                for scope in ('all_played', 'eligible_played'):
+                    for band, summary in (value[scope] or {}).items():
+                        for method, data in summary['forecasts'].items():
+                            value_rows.append({'Scope': scope, 'Salary band': band, 'Forecast': method,
+                                'Paired players': summary['outcomes']['n'], 'Value MAE': data['value_mae'],
+                                '6x rank AUC': data['auc6'], '8x rank AUC': data['auc8'],
+                                'Top slice players': summary['top_n'],
+                                'Top slice actual value': data['top_slice']['mean_value'],
+                                'Top slice 8x hits': data['top_slice']['hit8_n']})
+                st.dataframe(pd.DataFrame(value_rows).round(3), hide_index=True)
+                st.caption('Observed-player ranking and salary thresholds are descriptive, not calibrated ceiling odds.')
+                if 'workload_diagnostics' in report:
+                    w = report['workload_diagnostics']
+                    rows = []
+                    for label, group in [('All played', w['all_played']), *w['by_adjustment'].items()]:
+                        rows.append({'Scope': label, 'Paired players': group['n'],
+                                     'DAILY minutes MAE': (group['minutes_mae'] or {}).get('daily_minutes'),
+                                     'Reviewed minutes MAE': (group['minutes_mae'] or {}).get('reviewed_minutes'),
+                                     'Changed rates': group['rate_changed_n'],
+                                     'Minutes FD MAE contribution': (group['mae_reduction'] or {}).get('minutes'),
+                                     'Rate FD MAE contribution': (group['mae_reduction'] or {}).get('rate')})
+                    st.dataframe(pd.DataFrame(rows).round(3), hide_index=True)
+                    st.caption(f"{len(w['excluded'])} played outcomes lack compatible or verified workload inputs.")
+                if 'nba_entry_diagnostics' in report:
+                    for group, summary in report['nba_entry_diagnostics']['groups'].items():
+                        st.caption(f"{group}: {summary['complete_actual_entries_n']}/{summary['entries_n']} complete "
+                                   f"entries; {summary['unique_players']} distinct players.")
+                        st.dataframe(pd.DataFrame([{k: v for k, v in entry.items()
+                                                   if k not in {'salary_bands', 'core', 'noncore'}}
+                                                  for entry in summary['entries']]), hide_index=True)
+                        contributions = summary['salary_contributions']
+                        st.caption(f"Salary contributions: {contributions['complete_entries_n']} entries "
+                                   "with complete results and salaries.")
+                        st.dataframe(pd.DataFrame([
+                            {'Salary band': band, **values}
+                            for band, values in contributions['bands'].items()]).round(3), hide_index=True)
+                        if summary['core_noncore_residuals'] is not None:
+                            st.caption('Shared-core versus other-player forecast errors, using identical complete entries.')
+                            st.dataframe(pd.DataFrame([
+                                {'Forecast': forecast, **values}
+                                for forecast, values in summary['core_noncore_residuals'].items()
+                            ]).round(3), hide_index=True)
+                    gap = report['nba_entry_diagnostics']['leader_minus_model_salary_gap']
+                    if gap is not None:
+                        st.caption(f"Observed leader minus model scoring gap: {gap['actual_gap']:.2f} FD points. "
+                                   f"Complete entries: {gap['leader_complete_entries_n']} leader, "
+                                   f"{gap['model_complete_entries_n']} model.")
+                        st.dataframe(pd.DataFrame([
+                            {'Salary band': band, 'Leader minus model FD': value}
+                            for band, value in gap['band_gaps'].items()]).round(3), hide_index=True)
+                        st.caption(gap['warning'])
+                st.caption(report['archive_scope']['warning'])
+                st.caption('Full report retains exclusion IDs, coverage, provenance and exact row-level diagnostics.')
+                st.download_button('Download value and workload diagnostic report', payload,
+                                   f'{diag_key}_post_slate_diagnostics.json', mime='application/json',
+                                   key=f'download_diagnostics_{diag_key}')
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, pd.errors.ParserError) as exc:
+                st.warning(f'Diagnostics unavailable: {exc}')
 
     with st.expander('Pre-lock replay data'):
         try:
@@ -252,8 +359,23 @@ def render_post_slate():
                 st.info('Some games are pending. These errors cover currently verified results.')
             errors = compare_frozen_projections(replay)
             st.dataframe(errors.round(2), hide_index=True)
+            try:
+                fallback_grade = grade_fallback_projections(replay)
+            except ValueError as exc:
+                st.warning(str(exc))
+            else:
+                if not fallback_grade.empty:
+                    st.caption('Missing-DAILY fallback accuracy on verified played outcomes. Confirmed DNPs and unresolved outcomes are counted separately.')
+                    st.dataframe(fallback_grade.round(2), hide_index=True)
+                    st.download_button('Download fallback forecast accuracy', fallback_grade.to_csv(index=False),
+                                       f'{slate}_{contest}_{version[:12]}_fallback_accuracy.csv', mime='text/csv')
             from nba_shadow_research import compare_shadow_forecasts
             if len(finals) == len(games):
+                from nba_confirmed_role_shadow import compare_frozen_role_shadow
+                role_review = compare_frozen_role_shadow(replay)
+                if not role_review.empty:
+                    st.caption('Confirmed role experiment. Each comparison uses the same verified players who changed roles.')
+                    st.dataframe(role_review.round(2), hide_index=True)
                 shadow = compare_shadow_forecasts(replay)
                 if not shadow.empty:
                     st.caption('Exploratory fixed policies, compared on identical supported played-player rows. No scoring weights are changed. Coverage differs between policies; single-slate results do not validate a policy.')

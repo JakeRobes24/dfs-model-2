@@ -1,0 +1,238 @@
+"""Controlled acceptance for the opt-in NFL reviewed mean path."""
+import base64
+from hashlib import sha256
+import json
+
+import pytest
+
+from nfl_daily_audit import audit_nfl_daily
+from nfl_full_pool_challenger import optimize_reviewed_nfl
+from nfl_reviewed_evidence import REVIEWED_EXPORT_ORIGINS, SCORE_BASIS
+from test_nfl_full_pool_challenger import classic, single
+
+
+def digest(raw):
+    return sha256(raw).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def control_export_origins(monkeypatch):
+    monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'alpha.example', 'alpha')
+    monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'beta.example', 'beta')
+    monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'alpha-mirror.example', 'alpha')
+
+
+def roster_row(p, clock='2026-11-26T12:00:00Z', state='active'):
+    return dict(player_id=p['player_id'], team=p['team'], game=p['game'],
+                status=state, official=True, source='Controlled official roster fixture',
+                record_id=f"{p['player_id']}-{clock}-{state}", published_at=clock, observed_at=clock)
+
+
+def capture(fixture, row, value, domain, observed, published=None, **changes):
+    source = f'https://{domain}/fan-duel/export'
+    document = dict(contest_id=fixture['contest_id'], slate_date=fixture['slate_date'], **SCORE_BASIS,
+                    source_url=source, published_at=published, rows=[{**row, 'projection_fd': value, **changes}])
+    raw = json.dumps(document, sort_keys=True).encode()
+    return dict(source=source, sha256=digest(raw),
+                observed_at=observed, payload_b64=base64.b64encode(raw).decode())
+
+
+def source_row(pid, current, family, prior=None):
+    return dict(player_id=pid, capture_sha256=current['sha256'], source_family=family,
+                prior_capture_sha256=prior['sha256'] if prior else None, **SCORE_BASIS,
+                permission_reviewed=True, independence_reviewed=True, original_export_reviewed=True,
+                reviewer='Control reviewer', basis_evidence='Structured original FanDuel expected-points control',
+                original_export_evidence='Exact native export bytes in the controlled scenario',
+                lineage_evidence='Independently generated control exports',
+                projection_lineages=[family],
+                role_evidence='Verified current role in control')
+
+
+def setup(*, difference=1, sport_format='single', position='WR'):
+    if sport_format == 'single':
+        contest, daily, args = single()
+        contest = contest.replace(b'Player 6,WR,', f'Player 6,{position},'.encode())
+        daily = daily.rsplit(b'\n', 1)[0]
+        args['daily_capture']['daily_sha256'] = digest(daily)
+    else:
+        contest, daily, args = classic()
+    args['evidence'] = []
+    args.update(number=1, challenge_each=False)
+    audit = audit_nfl_daily(contest, daily, single_game=args['single_game'], contest_id=args['contest_id'])
+    players = audit['players']
+    (gap,) = [p for p in players if p['projection_fd'] is None]
+    pid = gap['player_id']
+    row = {k: gap[k] for k in ('player_id', 'player', 'team', 'game', 'salary')}
+    row.update(position=gap['positions'][0], provider_player_id=f'control-{pid}')
+    prior = capture(args, row, 7, 'alpha.example', '2026-11-26T13:10:00Z')
+    current = capture(args, row, 25, 'alpha.example', '2026-11-26T14:00:00Z')
+    corroborating = capture(args, row, 25 + difference, 'beta.example',
+                            '2026-11-26T14:03:00Z', '2026-11-26T13:30:00Z')
+    bundle = dict(contest_id=args['contest_id'], slate_date=args['slate_date'], cutoff_utc=args['cutoff_utc'],
+                  contest_sha256=digest(contest), daily_sha256=digest(daily), captures=[prior, current, corroborating],
+                  rows=[source_row(pid, current, 'alpha', prior), source_row(pid, corroborating, 'beta')])
+    args['game_day_roster_evidence'] = [roster_row(p) for p in players]
+    return contest, daily, args, bundle, pid, players, row
+
+
+@pytest.mark.parametrize(('sport_format', 'position'), [('single', 'K'), ('single', 'DEF'), ('classic', 'DEF')])
+def test_clockless_independent_gap_reaches_native_solver_and_original_daily_is_untouched(sport_format, position):
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, players, _ = setup(sport_format=sport_format, position=position)
+    strict = optimize_reviewed_nfl(contest, daily, **args)
+    assert strict['status'] == 'blocked_by_incomplete_review'
+    assert strict['review']['unresolved'][0]['reason'] == 'missing_reviewed_score'
+    assert 'reviewed_gap_evidence' not in strict['review']
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert result['status'] == 'complete'
+    accepted = {p['player_id']: p for p in result['review']['accepted_players']}
+    assert accepted[pid]['projection_fd'] == 25.5
+    assert accepted[pid]['score_origin'] == 'reviewed_independent_mean_gap'
+    assert digest(daily) == result['review']['daily_sha256']
+    assert all(accepted[p['player_id']]['projection_fd'] == p['projection_fd']
+               for p in players if p['player_id'] != pid)
+    audit = result['review']['reviewed_gap_evidence']['rows'][pid]
+    first, _ = audit['source_records']
+    assert first['published_at'] is None and first['freshness_basis'] == 'observed_value_change'
+    assert first['freshness_lower_bound'] == '2026-11-26T13:10:00+00:00'
+    candidate, = result['candidates']
+    assert pid in candidate['player_ids']
+    row, = reviewed_mean_effects(result)['players']
+    seat, = row['optimizer_seats']
+    assert row['applied_to_score'] and row['native_mean_fd']==25.5
+    assert row['source_records']==audit['source_records'] and row['original_daily_fd'] is None
+    assert seat['objective_fd']==pytest.approx(25.5*(1.5 if args['single_game'] else 1))
+    if args['single_game']:
+        assert next(e['id'] for e in candidate['entries'] if e['slot'] == 'MVP') == pid
+        assert candidate['salary'] == 34000
+        assert candidate['projected_fd'] == 88.25
+    else:
+        assert next(e['slot'] for e in candidate['entries'] if e['id'] == pid) == 'DEF'
+
+
+@pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [
+    (2, False, 'strong_agreement'), (2.25, False, 'moderate_agreement_needs_review'),
+    (3, False, 'moderate_agreement_needs_review'), (3, True, 'moderate_agreement_reviewed'),
+    (4, True, 'moderate_agreement_reviewed'), (4.01, True, 'heightened_scrutiny_required'),
+    (5, True, 'heightened_scrutiny_required'),
+])
+def test_review_bands_preserve_the_same_native_median_method(difference, reviewed, expected):
+    contest, daily, args, bundle, pid, _, _ = setup(difference=difference)
+    if reviewed:
+        bundle['moderate_reviews'] = [dict(player_id=pid, reviewer='Control', reason='Both methods compared',
+                                           source_record_ids=[r['capture_sha256'] for r in bundle['rows']])]
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    row = output['review']['reviewed_gap_evidence']['rows'][pid]
+    assert row['decision'] == expected
+    if expected in {'strong_agreement', 'moderate_agreement_reviewed'}:
+        assert row['reviewed_gap_fd'] == 25 + difference / 2
+        assert output['status'] == 'complete'
+    else:
+        assert row['reviewed_gap_fd'] is None
+        assert output['status'] == 'blocked_by_incomplete_review'
+
+
+@pytest.mark.parametrize(('fault', 'reason'), [
+    ('stale', 'stale_forecast_or_change_boundary'), ('future', 'future_capture'),
+    ('wrong_game', 'source_identity_or_salary_mismatch'), ('conditional', 'incompatible_forecast_basis'),
+    ('median', 'incompatible_forecast_basis'), ('P85', 'incompatible_forecast_basis'),
+    ('same_value', 'missing_verified_change_interval'), ('bad_hash', 'invalid_capture_bytes'),
+    ('same_family', 'conflicting_or_duplicate_family'), ('shared_upstream', 'shared_projection_lineage'),
+    ('baseline_lineage', 'unverified_independent_lineage'), ('unknown_origin', 'unsupported_original_export_origin'),
+    ('wrong_original_url', 'capture_source_mismatch'), ('missing_raw_basis', 'incompatible_forecast_basis'),
+    ('renamed_family', 'source_family_origin_mismatch'), ('missing_permission', 'missing_source_review'),
+    ('changed_provider_id', 'missing_or_conflicting_provider_identity'),
+    ('official_unknown', 'requires_confirmed_active'),
+    ('later_teammate_inactive', 'predates_official_team_news'),
+    ('later_teammate_clearance', 'predates_official_team_news'),
+])
+def test_unqualified_evidence_is_audited_without_solver_admission(fault, reason):
+    contest, daily, args, bundle, pid, players, row = setup()
+    prior, current, beta = bundle['captures']
+    if fault == 'stale':
+        prior['observed_at'] = '2026-11-25T12:00:00Z'
+    elif fault == 'future':
+        current['observed_at'] = '2026-11-26T16:01:00Z'
+    elif fault == 'wrong_game':
+        row['game'] = 'BUF@KC'
+        beta = capture(args, row, 26, 'beta.example', beta['observed_at'], '2026-11-26T13:30:00Z')
+        bundle['captures'][2] = beta
+        bundle['rows'][1] = source_row(pid, beta, 'beta')
+    elif fault in {'conditional', 'median', 'P85'}:
+        changes = {'conditional_on_playing': True} if fault == 'conditional' else {'forecast_statistic': fault}
+        beta = capture(args, row, 26, 'beta.example', beta['observed_at'], '2026-11-26T13:30:00Z',
+                       **changes)
+        bundle['captures'][2] = beta
+        bundle['rows'][1] = source_row(pid, beta, 'beta')
+    elif fault == 'same_value':
+        # Distinct raw bytes with no changed numerical value.
+        prior = capture(args, row, 25, 'alpha.example', prior['observed_at'], note='cosmetic refresh')
+        bundle['captures'][0] = prior
+        bundle['rows'][0] = source_row(pid, current, 'alpha', prior)
+    elif fault == 'bad_hash':
+        current['payload_b64'] = base64.b64encode(b'other source content').decode()
+    elif fault == 'same_family':
+        beta = capture(args, row, 26, 'alpha-mirror.example', beta['observed_at'], '2026-11-26T13:30:00Z')
+        bundle['captures'][2] = beta
+        bundle['rows'][1] = source_row(pid, beta, 'alpha')
+    elif fault == 'shared_upstream':
+        bundle['rows'][0]['projection_lineages'] = ['Alpha', 'Shared model']
+        bundle['rows'][1]['projection_lineages'] = ['Beta', 'shared-model']
+    elif fault == 'baseline_lineage':
+        bundle['rows'][1]['projection_lineages'] = ['numberFire derivative']
+    elif fault == 'unknown_origin':
+        beta['source'] = 'https://unknown.example/fan-duel/export'
+    elif fault == 'wrong_original_url':
+        beta['source'] += '?other-export=true'
+    elif fault == 'missing_raw_basis':
+        raw = json.loads(base64.b64decode(beta['payload_b64']))
+        del raw['forecast_statistic']
+        raw = json.dumps(raw).encode()
+        beta.update(sha256=digest(raw), payload_b64=base64.b64encode(raw).decode())
+        bundle['rows'][1] = source_row(pid, beta, 'beta')
+    elif fault == 'renamed_family':
+        bundle['rows'][1]['source_family'] = 'gamma'
+    elif fault == 'missing_permission':
+        bundle['rows'][1]['permission_reviewed'] = False
+    elif fault == 'changed_provider_id':
+        prior = capture(args, row, 7, 'alpha.example', prior['observed_at'], provider_player_id='different')
+        bundle['captures'][0] = prior
+        bundle['rows'][0] = source_row(pid, current, 'alpha', prior)
+    elif fault == 'official_unknown':
+        args['game_day_roster_evidence'] = [r for r in args['game_day_roster_evidence'] if r['player_id'] != pid]
+    elif fault == 'later_teammate_inactive':
+        mate = next(p for p in players if p['team'] == row['team'] and p['player_id'] != pid)
+        args['game_day_roster_evidence'].append(roster_row(mate, '2026-11-26T15:30:00Z', 'inactive'))
+    elif fault == 'later_teammate_clearance':
+        mate = next(p for p in players if p['team'] == row['team'] and p['player_id'] != pid)
+        original_lines = contest.decode().splitlines()
+        for i, line in enumerate(original_lines):
+            if line.startswith(mate['player_id'] + ','):
+                original_lines[i] = line.replace(',KC@BUF,,', ',KC@BUF,Q,')
+        contest = '\n'.join(original_lines).encode()
+        bundle['contest_sha256'] = digest(contest)
+        assert next(p for p in audit_nfl_daily(contest, daily, single_game=True, contest_id=args['contest_id'])['players']
+                    if p['player_id'] == mate['player_id'])['status'] == 'q'
+        args['game_day_roster_evidence'] = [r for r in args['game_day_roster_evidence']
+                                           if r['player_id'] != mate['player_id']]
+        args['game_day_roster_evidence'].append(roster_row(mate, '2026-11-26T15:30:00Z'))
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert output['status'] == 'blocked_by_incomplete_review'
+    assert not output['candidates']
+    audit = output['review']['reviewed_gap_evidence']
+    assert (reason in {record['reason'] for record in audit['rejected_evidence']}
+            or (pid in audit['rows'] and reason == audit['rows'][pid]['decision']))
+
+
+def test_scoped_nfl_missing_score_hold_keeps_rankings_provisional_and_cannot_hold_unverified_roster():
+    contest, daily, args, _, pid, _, _ = setup()
+    result = optimize_reviewed_nfl(contest, daily, **args, scoped_missing_score_ids=[pid])
+    assert result['status'] == 'scoped_partial_pool'
+    assert result['scoped_fallback']['held_ids'] == [pid]
+    assert not result['review']['ready'] and not result['certified']
+    assert pid not in result['candidates'][0]['player_ids']
+    args['game_day_roster_evidence'] = [r for r in args['game_day_roster_evidence'] if r['player_id'] != pid]
+    blocked = optimize_reviewed_nfl(contest, daily, **args, scoped_missing_score_ids=[pid])
+    assert blocked['status'] == 'blocked_by_incomplete_review'
+    assert not blocked['candidates']

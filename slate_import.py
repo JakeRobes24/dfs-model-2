@@ -94,13 +94,18 @@ VERIFIED_SUFFIX_ALIASES = {
     '188444': ('ggjackson', 'gregoryjackson'),
     '189467': ('craigporter', 'craigporterjr'),
     '203719': ('terrenceshannon', 'terrenceshannonjr'),
+    # December 1 original CSVs agree on player, team and game. DAILY lists the suffix.
+    '248944': ('labaronphilon', 'labaronphilonjr'),
     '248950': ('christiananderson', 'christianandersonjr'),
 }
 
 
 def contest_player_key(name, fanduel_id):
     key = player_key(name)
-    alias = VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1])
+    # December 7 exact original contest/DAILY pair; not a global player alias.
+    scoped = {'137688-157847': ('treymurphy', 'treymurphyiii'),
+              '137658-248954': ('dariusacuff', 'dariusacuffjr')}
+    alias = scoped.get(fanduel_id, VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1]))
     return alias[1] if alias and key == alias[0] else key
 
 
@@ -112,9 +117,50 @@ def matchup_key(game):
     return '/'.join(sorted(game.split('@'))) if game else ''
 
 
+NBA_SINGLE_GAME_ROLES = {'MVP - 1.5X POINTS': 'MVP', 'MVP': 'MVP', 'UTIL': 'UTIL'}
+NBA_SINGLE_GAME_SLOT_SET = {'MVP', 'UTIL'}
+CONTEST_SALARY_COLUMNS = {'contestid', 'fanduelcontestid', 'fdcontestid', 'mvp15xsalary', 'mvpsalary'}
+SALARY_TOKEN = r'\$?(?:[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.0+)?'
+
+
+def _single_game_columns(contest, pool):
+    """Use explicit FanDuel roster and salary fields to identify the format."""
+    headers = [norm(re.sub(r'\.\d+$', '', column.strip())) for column in contest]
+    salary_columns = [column for column, header in zip(contest, headers) if header == 'mvp15xsalary']
+    has_mvp = pool.roster_eligibility.str.contains(r'(?:^|/)\s*MVP\b', regex=True).any()
+    if not salary_columns and not has_mvp:
+        return False
+    if len(salary_columns) != 1:
+        raise ValueError('Expected one original FanDuel NBA single-game MVP 1.5x Salary column.')
+    if headers.count('salary') != 1 or not field(contest, 'Salary').str.fullmatch(SALARY_TOKEN).all():
+        raise ValueError('Invalid original FanDuel NBA single-game UTIL salary.')
+    if pool.game.nunique() != 1 or set(pool.team) != set(pool.game.iloc[0].split('@')):
+        raise ValueError('FanDuel NBA single-game contests require one exact matchup and both teams.')
+
+    eligibility = pool.roster_eligibility.map(
+        lambda text: {NBA_SINGLE_GAME_ROLES.get(role.strip(), '') for role in text.split('/')})
+    if (not eligibility.map(lambda roles: roles <= NBA_SINGLE_GAME_SLOT_SET).all()
+            or set().union(*eligibility) != NBA_SINGLE_GAME_SLOT_SET):
+        raise ValueError('Expected FanDuel NBA single-game MVP and UTIL roster eligibility.')
+
+    salary_text = contest[salary_columns[0]].str.strip().reset_index(drop=True)
+    valid_salary = salary_text.str.fullmatch(SALARY_TOKEN)
+    mvp_salary = number(salary_text.where(valid_salary))
+    needs_mvp_salary = eligibility.map(lambda roles: 'MVP' in roles) | salary_text.ne('')
+    if (needs_mvp_salary & ~mvp_salary.between(1, 60000)).any():
+        raise ValueError('Missing or invalid original FanDuel NBA single-game MVP salary.')
+
+    pool['contest_format'] = 'single_game'
+    pool['mvp_salary'] = mvp_salary.astype('Int64')
+    pool['roster_eligibility'] = eligibility.map(lambda roles: '/'.join(sorted(roles)))
+    return True
+
+
 def reconcile_exports(contest_raw, daily_raw):
     contest = read_export(contest_raw, {'id', 'salary', 'game'})
-    daily = read_export(daily_raw, {'player', 'minutes', 'fantasy'})
+    daily_omitted = daily_raw == b''
+    daily = (pd.DataFrame(columns=['Player', 'Team', 'GameInfo', 'Minutes', 'Fantasy'], dtype='str')
+             if daily_omitted else read_export(daily_raw, {'player', 'minutes', 'fantasy'}))
     # Some FanDuel templates carry entry fields to the left of the player list.
     id_columns = [col for col in contest if re.fullmatch(r'id(?:\.\d+)?', col.strip(), re.I)]
     player_id_columns = [col for col in id_columns if contest[col].str.fullmatch(r'\d+-\d+').any()]
@@ -141,14 +187,17 @@ def reconcile_exports(contest_raw, daily_raw):
         'roster_eligibility': field(contest, 'Roster Position', 'Roster Eligibility').str.upper(),
         'injury_flag': field(contest, 'Injury Indicator', 'Injury Flag', required=False).str.upper().replace('OUT', 'O'),
     }).reset_index(drop=True)
-    valid_slots = set(SLOTS)
     if (pool.fanduel_name.eq('').any() or pool.position.eq('').any() or not pool.salary.between(1, 60000).all()
             or pool.salary.mod(1).ne(0).any() or pool.game.eq('').any()
-            or not all(team in game.split('@') for team, game in zip(pool.team, pool.game))
-            or not pool.roster_eligibility.map(lambda value: bool(allowed_slots(value)) and
-                                              allowed_slots(value) <= valid_slots).all()
-            or set().union(*pool.roster_eligibility.map(allowed_slots)) != valid_slots):
-        raise ValueError('Contest rows must have valid NBA teams, games, salary, names and complete FanDuel NBA classic roster eligibility.')
+            or not all(team in game.split('@') for team, game in zip(pool.team, pool.game))):
+        raise ValueError('Contest rows must have valid NBA teams, games, salary, names and positions.')
+    single_game = _single_game_columns(contest, pool)
+    if not single_game:
+        valid_slots = set(SLOTS)
+        eligibility = pool.roster_eligibility.map(allowed_slots)
+        if (not eligibility.map(lambda slots: bool(slots) and slots <= valid_slots).all()
+                or set().union(*eligibility) != valid_slots):
+            raise ValueError('Contest rows must have complete FanDuel NBA classic roster eligibility.')
     pool['salary'] = pool.salary.astype(int)
     matchups = pool.game.map(matchup_key)
     original_keys = list(zip(pool.fanduel_name.map(player_key), pool.team, matchups))
@@ -163,18 +212,31 @@ def reconcile_exports(contest_raw, daily_raw):
     daily['daily_key'] = daily.daily_key.map(lambda key: scoped_aliases.get(key, key))
     daily['projected_minutes'] = number(field(daily, 'Minutes')).where(lambda x: x.gt(0) & x.le(48))
     daily['projected_fd_points'] = number(field(daily, 'Fantasy')).where(lambda x: x.ge(0))
-    daily['daily_salary'] = number(field(daily, 'Salary', required=False))
+    salary_text = field(daily, 'Salary', required=False)
+    missing_salary = salary_text.str.upper().isin({'', 'N/A', 'NA'})
+    valid_salary = salary_text.str.fullmatch(SALARY_TOKEN)
+    daily['daily_salary'] = number(salary_text.where(valid_salary))
+    daily['daily_salary_state'] = np.select([missing_salary, valid_salary & daily.daily_salary.between(1, 60000)],
+                                          ['missing', 'provided'], default='malformed')
     stat_columns = ['daily_points', 'daily_rebounds', 'daily_assists']
     for column in stat_columns:
         values = number(field(daily, column.removeprefix('daily_'), required=False))
         daily[column] = values.where(values.ge(0))
+    # Optional original component forecasts, distinct from replay daily_points (FD).
+    box_stats = ['points', 'rebounds', 'assists', 'steals', 'blocks', 'turnovers',
+                 'fieldGoalsAttempted', 'freeThrowsAttempted']
+    for stat in box_stats:
+        column = 'daily_box_' + stat
+        values = number(field(daily, stat, required=False))
+        daily[column] = values.where(values.between(0, 150))
+        stat_columns.append(column)
     daily['duplicate_daily'] = daily.daily_key.duplicated(keep=False) | daily.daily_key.isin(
         set(pool.loc[pool.daily_key.duplicated(keep=False), 'daily_key'])
     )
     duplicate_keys = set(daily.loc[daily.duplicate_daily, 'daily_key'])
     matched = pool.merge(
         daily.loc[~daily.duplicate_daily, ['daily_key', 'daily_name', 'projected_minutes',
-                                          'projected_fd_points', 'daily_salary', *stat_columns]],
+                                          'projected_fd_points', 'daily_salary', 'daily_salary_state', *stat_columns]],
         on='daily_key', how='left', validate='many_to_one',
     )
     unmatched = matched.daily_name.isna()
@@ -183,11 +245,23 @@ def reconcile_exports(contest_raw, daily_raw):
          matched.fanduel_name.map(norm).ne(matched.daily_name.map(norm))],
         ['ambiguous', 'unmatched', 'known_alias'], default='exact',
     )
+    # A slate-wide DAILY can provide the same player's forecast but price a
+    # different roster format. The original contest owns both single-game prices.
+    if single_game and not CONTEST_SALARY_COLUMNS.intersection(map(norm, daily.columns)):
+        unscoped_price = (matched.identity_match.isin({'exact', 'known_alias'})
+                          & matched.daily_salary_state.eq('provided') & matched.daily_salary.ne(matched.salary))
+        matched.loc[unscoped_price, 'daily_salary_state'] = 'unscoped_reference'
+    other_scope = unmatched & matched.daily_key.map(lambda key: key[0]).isin(set(daily.daily_name.map(player_key)))
     matched['import_issue'] = np.select([
-        matched.daily_key.isin(duplicate_keys), unmatched,
+        matched.daily_key.isin(duplicate_keys), other_scope, unmatched,
+        matched.daily_salary_state.eq('malformed'),
         matched.projected_minutes.isna() | matched.projected_fd_points.isna(),
+        matched.daily_salary_state.eq('unscoped_reference'),
         matched.daily_salary.notna() & matched.daily_salary.ne(matched.salary),
-    ], ['Ambiguous identity', 'No verified DAILY name/team/game match', 'Missing or invalid DAILY minutes/points',
+    ], ['Ambiguous identity', 'DAILY name found under a different team or game',
+        'DAILY export not provided' if daily_omitted else 'No verified DAILY name/team/game match',
+        'Malformed DAILY salary', 'Missing or invalid DAILY minutes/points',
+        'DAILY price has no contest scope. FanDuel single-game salary used.',
         'DAILY salary differs. FanDuel salary used.'], default='')
     extra_rows = int((~daily.daily_key.isin(set(pool.daily_key))).sum())
     return matched.drop(columns='daily_key'), str(contest_ids[0]), extra_rows

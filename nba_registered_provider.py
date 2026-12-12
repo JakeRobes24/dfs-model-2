@@ -1,0 +1,164 @@
+"""Typed, operator-reviewed current-slate provider capture. No invented timestamps or metrics.
+
+A registered provider is not necessarily an independent or accessible forecast.
+This is an isolated import route for actual authorized evidence, not an API client.
+"""
+from urllib.parse import urlsplit
+from hashlib import sha256
+import base64, math, re
+import pandas as pd
+from evidence import publication_times
+
+# Capability is deliberately per metric. Historical data and news do not vote as forecasts.
+# Percentile claims require the exact P85 basis, not an arbitrary "ceiling" label.
+CAPABILITIES = {
+ 'Fantasy Team Advisors': ('fantasyteamadvisors.com', 'fantasy-team-advisors', {'points','minutes','p85'}),
+ 'LineupExperts': ('lineupexperts.com', 'lineupexperts', {'points'}),
+ 'RotoGrinders': ('rotogrinders.com', 'rotogrinders', {'points','minutes','p85'}),
+ 'PropSims': ('propsims.com', 'propsims', {'points','minutes','p85'}),
+ 'Daily Fantasy Fuel': ('dailyfantasyfuel.com', 'daily-fantasy-fuel', {'points'}),
+ 'RotoWire': ('rotowire.com', 'rotowire', {'minutes'}),
+ 'NBA House': ('nbahouse.net', 'nba-house', {'minutes'}),
+ 'Edgehalla': ('edgehalla.com', 'edgehalla', {'points','minutes'}),
+ 'MatchWiz': ('matchwiz.ai', 'matchwiz', {'points','minutes'}),
+ 'KeelStats': ('keelstats.com', 'keelstats', {'minutes'}),
+ 'TheCapper': ('thecapper.io', 'thecapper', {'minutes'}),
+ 'Drop Coverage': ('thedropcoverage.com', 'drop-coverage', {'points','minutes'}),
+ 'DraftEdge': ('draftedge.com', 'draftedge', {'points'}),
+ 'RotoQL / stat-api': ('stat-api.com', 'rotoql-stat-api', {'points','minutes','p85'}),
+ 'SportsDataIO': ('sportsdata.io', 'sportsdataio', {'points','minutes'}),
+ 'Parlae': ('parlae.io', 'parlae', {'points','minutes'}),
+ 'Vektor Labs': ('vektorlabs.app', 'vektor-labs', {'minutes'}),
+ 'TipoffLab': ('tipofflab.com', 'tipofflab', {'minutes'}),
+ 'Courtside': ('courtside.higgsfield.app', 'courtside', {'minutes'}),
+ 'StatRankings': ('statrankings.com', 'statrankings', {'points','minutes'}),
+ # SpreadModel is conditional on playing by default. Only explicitly verified
+ # unconditional expected values may be imported; conditional P85 is NOT eligible.
+ 'SpreadModel': ('spreadmodel.com', 'spreadmodel', {'points','minutes'}),
+}
+# No generic automatic import for undisclosed aggregates or source identity ambiguity.
+
+
+def _host(url):
+    try:
+        u=urlsplit(url)
+        return (u.hostname or '').removeprefix('www.') if u.scheme=='https' and not u.username and not u.password else ''
+    except (ValueError,TypeError): return ''
+
+
+def family_for_provider_url(url):
+    host=_host(url)
+    for domain,family,_ in CAPABILITIES.values():
+        if host==domain or host.endswith('.'+domain): return family
+    return None
+
+
+def _number(value, lo, hi):
+    if isinstance(value,bool): return None
+    try: value=float(value)
+    except (TypeError,ValueError): return None
+    return value if math.isfinite(value) and lo<=value<=hi else None
+
+
+def _stamp(value):
+    return publication_times(pd.Series([value])).iloc[0]
+
+
+def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
+                            agreement_clockless=None):
+    """Convert actual reviewed rows to exact native evidence and audit every rejection.
+
+    The reviewer must establish role basis, independent lineage and source timing;
+    the code checks binding, source identity, range, bytes, and contest identity.
+    A same-day retrieval alone never stands in for a source publication.
+    """
+    from slate_research import match_public
+    cutoff=pd.Timestamp(cutoff)
+    if cutoff.tzinfo is None: raise ValueError('Aware cutoff required')
+    notes, points, ceilings, audit=[],[],[],[]
+    ids=pool.set_index('fanduel_id')
+    seen_keys=set()
+    for r in rows:
+        provider=r.get('provider'); metric=r.get('metric'); value=r.get('value'); pid=r.get('fanduel_id')
+        reason=''; cap=CAPABILITIES.get(provider); source=r.get('source'); capture=r.get('numerical_capture') or {}; review=r.get('review') or {}
+        from nba_snapshot_windows import reviewed_window
+        window=reviewed_window(r,snapshot_windows) if r.get('snapshot_window') is not None else None
+        agreement = agreement_clockless is not None
+        observed = agreement_clockless.get((provider, metric, pid, source, str(capture.get('sha256')),
+                                             str(capture.get('retrieved_at')))) if agreement else None
+        if observed is not None and observed['value'] != value:
+            observed = None
+        if agreement:
+            window = observed if r.get('snapshot_window') is None or window == observed else None
+        pub=_stamp(window['lower_bound'] if window else r.get('published_at')); seen=_stamp(capture.get('retrieved_at')); checked=_stamp(review.get('reviewed_at'))
+        n=_number(value,0,48 if metric=='minutes' else 150)
+        key=(provider,metric,pid,str(pub))
+        if not cap or metric not in cap[2] or family_for_provider_url(source)!=cap[1]: reason='Provider/metric not verified for this pathway'
+        elif r.get('platform')!='FanDuel' or r.get('slate_date')!=slate.isoformat() or not isinstance(pid,str) or pid not in ids.index: reason='Wrong platform/date/identity'
+        elif not match_public(pool,[r],slate=slate) or _number(r.get('salary'),0,60000)!=float(ids.loc[pid,'salary']): reason='Contest player/team/game/salary mismatch'
+        elif n is None or r.get('projection_basis')!='unconditional' or r.get('conditional_on_playing') is not False: reason='Invalid value or conditional/unknown role basis'
+        elif r.get('forecast_statistic') != {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[metric]: reason='Wrong metric semantics'
+        elif r.get('snapshot_window') is not None and (window is None or (not agreement and (provider!='LineupExperts' or metric!='points'))): reason='Unverified observation window'
+        elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
+        elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
+        elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
+        else:
+            try:
+                encoded=capture.get('payload_b64','')
+                if not isinstance(encoded,str) or len(encoded)>8*1024*1024: raise ValueError()
+                raw=base64.b64decode(encoded,validate=True)
+                if not raw or sha256(raw).hexdigest()!=capture['sha256']: raise ValueError()
+            except (ValueError,TypeError): reason='Capture bytes absent or digest mismatch'
+            if not reason and provider=='Fantasy Team Advisors':
+                from slate_research import FTA_NBA_PREVIEW, parse_fta_nba_capture, match_public
+                if source==FTA_NBA_PREVIEW:
+                    try:
+                        board, stamp, _, _=parse_fta_nba_capture(raw,slate,cutoff,sorted(set(pool.game)),capture)
+                        field={'points':'reference_points','minutes':'reference_minutes','p85':'reference_ceiling'}[metric]
+                        matches=[x for x in match_public(pool,board,slate=slate) if x['fanduel_id']==pid]
+                        if len(matches)!=1 or matches[0].get(field)!=n or matches[0].get('reference_salary')!=float(ids.loc[pid,'salary']) or pd.Timestamp(stamp)!=pub:
+                            raise ValueError('Value mismatch')
+                    except (ValueError,TypeError,KeyError,IndexError):reason='FTA raw capture does not reproduce the reviewed value'
+        if key in seen_keys: reason='Duplicate provider/metric/player publication'
+        seen_keys.add(key)
+        audit.append(dict(provider=provider,metric=metric,fanduel_id=pid,value=value,status=reason or 'Validated operator capture',family=cap[1] if cap else None))
+        if reason: continue
+        clean_capture={k:v for k,v in capture.items() if k!='payload_b64'}
+        common=dict(fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],source=source,slate_date=slate.isoformat(),published_at=pub.isoformat(),observed_at=pub.isoformat(),retrieved_at=seen.isoformat(),projection_basis='unconditional',conditional_on_playing=False,registered_review_family=cap[1],numerical_capture=clean_capture,registered_review=review)
+        if window:
+            common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window', snapshot_window=window)
+        if agreement and observed is not None:
+            common['observed_freshness'] = observed
+        if agreement:
+            common.update({key: r[key] for key in ('status', 'evidence_status', 'play_probability', 'reliable') if key in r})
+        if metric=='points':
+            points.append(dict(common,points=n,forecast_statistic='expected_fd_points',fallback_basis_attested=False,operator_consensus_review=dict(decision='reviewed_ordinary_fd_points',slate_date=slate.isoformat(),fanduel_id=pid,source=source,capture_sha256=capture['sha256'],points=n,reason=review['reason'])))
+        elif metric=='minutes':
+            notes.append(dict(common,minutes=n,official=False,status=common.get('status', ''),starter='',role='',independent_group=cap[1],
+                              **({'forecast_statistic': 'expected_minutes'} if agreement else {})))
+        else:
+            ceilings.append(dict(common,fd_p85=n,forecast_statistic='fd_p85',ceiling_percentile=85,registered_p85=True))
+    # Contradictory duplicate observations cannot silently revive earlier rows.
+    duplicates={ (a['provider'],a['metric'],a['fanduel_id']) for a in audit if a['status'].startswith('Duplicate') }
+    if duplicates:
+        def keep(rs,metric):return [r for r in rs if (r['registered_review']['provider'],metric,r['fanduel_id']) not in duplicates]
+        notes,points,ceilings=keep(notes,'minutes'),keep(points,'points'),keep(ceilings,'p85')
+    return notes,points,ceilings,pd.DataFrame(audit,columns=['provider','metric','fanduel_id','value','status','family'])
+
+
+def fta_pending_review(references, captures, pool, slate, cutoff):
+    """Build source-bound review candidates from an actual FTA capture; never auto-attest basis."""
+    from slate_research import match_public, FTA_NBA_PREVIEW
+    records=references.get('Fantasy Team Advisors', ([],None))[0]
+    ids=pool.set_index('fanduel_id'); result=[]
+    for r in match_public(pool,records,slate=slate):
+        capture=r.get('numerical_capture') or {}; raw=captures.get(capture.get('sha256'))
+        if not raw or raw.get('url')!=FTA_NBA_PREVIEW or r.get('platform')!='FanDuel' or r.get('ceiling_percentile')!=85:
+            continue
+        pid=r['fanduel_id']; salary=ids.loc[pid,'salary']
+        if r.get('reference_salary')!=salary:continue
+        for metric,field,semantic,upper in [('points','reference_points','expected_fd_points',150),('minutes','reference_minutes','expected_minutes',48),('p85','reference_ceiling','fd_p85',150)]:
+            val=_number(r.get(field),0,upper)
+            if val is None:continue
+            result.append(dict(provider='Fantasy Team Advisors',metric=metric,value=val,platform='FanDuel',fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],salary=int(salary),source=FTA_NBA_PREVIEW,slate_date=slate.isoformat(),forecast_statistic=semantic,published_at=r['published_at'],capture_sha256=capture['sha256'],projection_basis='unknown',conditional_on_playing=None,review_status='Requires explicit role basis, lineage and pre-lock timestamp review; not scoring evidence'))
+    return result

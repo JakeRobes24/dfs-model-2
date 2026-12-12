@@ -1,0 +1,35 @@
+name: NBA historical SportsDataverse capture
+on:
+  pull_request:
+    paths:
+      - 'nba_hoopr_history.py'
+      - 'test_nba_hoopr_history.py'
+      - 'nba_hoopr_participation.py'
+      - 'test_nba_hoopr_participation.py'
+      - '.github/workflows/nba-hoopr-history.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Capture the published asset versions and run the fixed-cutoff replay
+        env:
+          DFS_RELEASE_METADATA_TOKEN: ${{ github.token }}
+        run: python nba_hoopr_history.py --profile release --output research-output
+      - name: Preserve acquisition and evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nba-hoopr-history
+          path: research-output/
+          retention-days: 14
+          if-no-files-found: warn

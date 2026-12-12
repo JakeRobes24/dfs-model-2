@@ -4,7 +4,7 @@ This checks lineup legality, diversity, and objective ordering, not slate accura
 """
 import unittest
 import pandas as pd
-from model import SLOTS, allowed_slots, optimize, optimize_late_swap
+from model import SLOTS, allowed_slots, optimize, optimize_late_swap, optimizer_pool_report
 
 
 def fixture_pool():
@@ -127,6 +127,64 @@ class OptimizerIntegrationTests(unittest.TestCase):
         entered = optimize(pool, number=1).head(8)
         with self.assertRaisesRegex(ValueError, "nine FanDuel slots"):
             optimize_late_swap(pool, entered, {entered.iloc[0].fanduel_id})
+
+    def test_late_swap_uses_reviewed_objective_with_immutable_locked_scratch(self):
+        pool = fixture_pool()
+        entered = pd.DataFrame({'slot': SLOTS, 'fanduel_id': pool.fanduel_id.iloc[:9]})
+        locked = {'fixture-0'}
+        pool['ceiling_fd_points'] = pool.adjusted_fd_points
+        pool.loc[35, 'ceiling_fd_points'] = 200
+        pool['gpp_objective'] = .75 * pool.adjusted_fd_points + .25 * pool.ceiling_fd_points
+        pool.loc[0, ['eligible', 'gpp_objective']] = [False, float('nan')]
+        pool.loc[0, 'injury_flag'] = 'O'
+
+        mean = optimize_late_swap(pool, entered, locked)
+        self.assertNotIn('fixture-35', set(mean.fanduel_id))
+        self.assertTrue(mean.execution_mode.eq('no_change').all())
+        self.assertNotIn('objective_column', mean)
+
+        weighted = optimize_late_swap(pool, entered, locked, objective_column='gpp_objective')
+        self.assertEqual(weighted.iloc[0].fanduel_id, 'fixture-0')
+        self.assertEqual(weighted.iloc[0].slot, 'PG')
+        self.assertTrue(weighted.iloc[0].locked)
+        self.assertTrue(pd.isna(weighted.iloc[0].objective_value))
+        self.assertIn('fixture-35', set(weighted.fanduel_id))
+        self.assertTrue(weighted.objective_column.eq('gpp_objective').all())
+        self.assertGreater(weighted.objective_delta.sum(), 0)
+        self.assertLess(weighted.fd_points_delta.sum(), 0)
+
+    def test_late_swap_respects_exact_submitted_peer_rosters(self):
+        pool = fixture_pool()
+        entered = pd.DataFrame({'slot': SLOTS, 'fanduel_id': pool.fanduel_id.iloc[:9]})
+        peers = [pd.DataFrame({'slot': SLOTS, 'fanduel_id': pool.fanduel_id.iloc[indices].tolist()})
+                 for indices in [list(range(8)) + [9], list(range(1, 9)) + [10]]]
+        swapped = optimize_late_swap(pool, entered, {'fixture-0'}, peer_rosters=peers, max_overlap=7)
+        self.assertEqual(swapped.iloc[0].fanduel_id, 'fixture-0')
+        self.assertTrue(swapped.peer_overlap_cap.eq(7).all())
+        self.assertTrue(swapped.max_peer_overlap.le(7).all())
+        for peer in peers:
+            self.assertLessEqual(len(set(peer.fanduel_id) & set(swapped.fanduel_id)), 7)
+
+        with self.assertRaisesRegex(ValueError, 'No legal late-swap'):
+            optimize_late_swap(pool, entered, set(entered.fanduel_id.iloc[:8]), peer_rosters=peers, max_overlap=7)
+        with self.assertRaisesRegex(ValueError, 'nine unique players from this contest'):
+            optimize_late_swap(pool, entered, {'fixture-0'}, peer_rosters=[peers[0].assign(fanduel_id='other')])
+        with self.assertRaisesRegex(ValueError, 'active reviewed projection objective'):
+            optimize_late_swap(pool, entered, {'fixture-0'}, objective_column='gpp_objective')
+
+    def test_reviewed_fringe_ceiling_hold_cannot_be_pinned_open(self):
+        pool = fixture_pool()
+        pool['ceiling_delivery_hold'] = False
+        pool.loc[:1, 'ceiling_delivery_hold'] = True
+        pool.loc[1, 'eligible'] = False
+        decisions = optimizer_pool_report(pool).set_index('fanduel_id').solver_decision
+        self.assertEqual(decisions['fixture-0'], 'reviewed_fringe_ceiling_hold')
+        self.assertEqual(decisions['fixture-1'], 'ineligible')
+        self.assertNotIn('fixture-0', set(optimize(pool, number=1).fanduel_id))
+        with self.assertRaisesRegex(ValueError, 'Open-game pinned players require'):
+            optimize(pool, number=1, fixed_slots={0: 'fixture-0'})
+        locked = optimize(pool, number=1, fixed_slots={0: 'fixture-0'}, closed_players={'fixture-0'})
+        self.assertEqual(locked.iloc[0].fanduel_id, 'fixture-0')
 
     def test_started_out_player_remains_locked(self):
         pool = fixture_pool()

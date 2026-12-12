@@ -101,3 +101,34 @@ def test_retained_open_ineligible_player_rejected():
     with pytest.raises(ValueError,match="retained open"):
         plan_direct_swaps(p,b,b)
     assert plan_direct_swaps(p,b,b,{"0"})==[]
+
+
+def test_direct_replacements_preserve_salary_room_and_exclude_holds():
+    from nba_swap_execution import LABELS, direct_replacement_options
+
+    pool, ids = fixture()
+    pool['adjusted_fd_points'] = 25.
+    pool['questionable_hold'] = False
+    pool['prelock_status'] = ''
+    pool.loc[pool.fanduel_id.eq('4'), ['eligible', 'adjusted_fd_points']] = [False, 0.]
+    outgoing = pool.loc[pool.fanduel_id.eq('4')].iloc[0].to_dict()
+    candidates = pd.DataFrame([
+        dict(outgoing, fanduel_id='cheap', salary=6000, eligible=True, adjusted_fd_points=38.),
+        dict(outgoing, fanduel_id='dear', salary=6500, eligible=True, adjusted_fd_points=33.),
+        dict(outgoing, fanduel_id='over-cap', salary=8000, eligible=True, adjusted_fd_points=50.),
+        dict(outgoing, fanduel_id='closed', salary=5000, eligible=True, adjusted_fd_points=58.),
+        dict(outgoing, fanduel_id='hold', eligible=True, adjusted_fd_points=42., questionable_hold=True),
+        dict(outgoing, fanduel_id='doubtful', eligible=True, adjusted_fd_points=44., prelock_status='doubtful'),
+        dict(outgoing, fanduel_id='wrong-slot', eligible=True, adjusted_fd_points=48., roster_eligibility='UTIL'),
+    ])
+    pool = pd.concat([pool, candidates], ignore_index=True)
+    entered = pd.DataFrame({'slot': LABELS, 'fanduel_id': ids}).iloc[::-1]
+    options = direct_replacement_options(pool, entered, 'C', {'0', 'closed'})
+    assert options.in_id.tolist() == ['cheap', 'dear']
+    assert options.remaining_salary.tolist() == [1500, 1000]
+    assert options.fd_points_delta.tolist() == [38., 33.]
+    with pytest.raises(ValueError, match='locked'):
+        direct_replacement_options(pool, entered, 'C', {'4'})
+    pool.loc[pool.fanduel_id.eq('0'), 'eligible'] = False
+    with pytest.raises(ValueError, match='Another open slot'):
+        direct_replacement_options(pool, entered, 'C')

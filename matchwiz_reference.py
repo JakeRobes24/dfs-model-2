@@ -76,8 +76,12 @@ def parse_matchwiz(raw, slate, as_of):
     return records
 
 
-def matchwiz_reference(slate, as_of):
-    return parse_matchwiz(fetch(MATCHWIZ), slate, as_of)
+def matchwiz_reference(slate, as_of, *, capture_sink=None):
+    from slate_research import archive_reference_rows, _numerical_capture
+    raw = fetch(MATCHWIZ)
+    capture = _numerical_capture(raw, MATCHWIZ, slate)
+    return archive_reference_rows(raw, MATCHWIZ, slate, parse_matchwiz(raw, slate, as_of),
+                                  capture_sink, capture=capture)
 
 
 def freeze_matchwiz_reference(pool, rows, slate, as_of):

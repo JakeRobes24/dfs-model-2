@@ -1,0 +1,296 @@
+"""Synthetic source captures exercise the actual scorer, optimizer and replay."""
+from base64 import b64encode
+from datetime import datetime, timedelta
+from hashlib import sha256
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from model import optimize
+from nba_reviewed_agreement import ARTIFACT, review_scope
+from nba_scoring_inputs import (agreement_review_widget_key, agreement_widget_key, capture_scoring_inputs,
+                                replay_scoring_inputs)
+from nba_simulation import simulate_reviewed_candidates
+from slate_import import reconcile_exports
+from slate_research import DFF, ET, LINEUPEXPERTS_TODAY, NBA_HOUSE, RW_MINUTES, historical_context, score_slate
+from test_nba_csv_pipeline_integration import synthetic_exports
+
+
+NOW = datetime(2026, 11, 24, 17, tzinfo=ET)
+TIP = NOW + timedelta(hours=2)
+
+
+@pytest.fixture
+def slate_inputs():
+    contest, daily = synthetic_exports()
+    pool, _, _ = reconcile_exports(contest, daily)
+    player = pool.iloc[0]
+    schedule = [dict(awayTeam={'teamTricode': 'ATL'}, homeTeam={'teamTricode': 'BOS'},
+                     gameStatus=1, gameTimeUtc=TIP.isoformat())]
+    history = historical_context(pool, pd.DataFrame(), [], NOW.date())
+    return contest, daily, pool, player, schedule, history
+
+
+def workload_body(provider, player, value):
+    if provider == 'NBA House':
+        return f'''<div class="minutes-page"><h1>Tuesday 24 November 2026</h1>
+        <article class="mins-card" id="atl-at-bos"><header><time datetime="{TIP.isoformat()}"></time></header>
+        <section class="mins-team" data-mins-side="away"><table class="mins-table"><tbody><tr>
+        <td class="nm-t">{player.fanduel_name}</td><td class="mproj"><b>{value}</b></td>
+        </tr></tbody></table></section></article></div>'''.encode()
+    return f'''<main data-gamedate="2026-11-24"><div class="proj-min-box">
+    <div class="lineup__team"><img alt="ATL"></div><div>
+    <div class="lineups-viz__title">Starters</div><div><div class="lineups-viz__player">
+    <div class="lineups-viz__player-name"><a>{player.fanduel_name}</a></div>
+    <span data-proj="{value}"></span></div></div></div></div></main>'''.encode()
+
+
+def capture(raw, url, stamp):
+    return dict(url=url, retrieved_at=stamp.isoformat(), slate_date=NOW.date().isoformat(),
+                sha256=sha256(raw).hexdigest(), payload_b64=b64encode(raw).decode())
+
+
+def reviewed_row(player, provider, family, source, value, capture, *, metric='minutes', published=None,
+                 method='bounded_agreement'):
+    statistic = {'minutes': 'expected_minutes', 'points': 'expected_fd_points'}[metric]
+    row = dict(provider=provider, source=source, value=value, metric=metric, platform='FanDuel',
+               player=player.fanduel_name, fanduel_id=player.fanduel_id, game=player.game, team=player.team,
+               salary=int(player.salary), slate_date=NOW.date().isoformat(), numerical_capture=capture,
+               projection_basis='unconditional', conditional_on_playing=False,
+               forecast_statistic=statistic, published_at=published)
+    row['review'] = dict(decision='verified_current_slate_metric', provider=provider, metric=metric,
+                         fanduel_id=player.fanduel_id, value=value, capture_sha256=capture['sha256'],
+                         independent_family=family, reviewed_at=NOW.isoformat(), reason='Synthetic control',
+                         basis_evidence='Documented unconditional expectation in this control',
+                         lineage_evidence='Separate independent forecast in this control',
+                         cache_and_update_evidence='Changed exact value in distinct captured bodies',
+                         role_and_availability_evidence='Established unchanged rotation in this control',
+                         permitted_access_evidence='Synthetic public response control',
+                         agreement_decision=method)
+    return row
+
+
+def workload_packet(slate_inputs, house=33, wire=34, *, method='bounded_agreement'):
+    contest, daily, _, player, _, _ = slate_inputs
+    scope = review_scope(contest, daily, NOW.date())
+    events, rows = [], []
+    for provider, family, url, value in (('NBA House', 'nba-house', f'{NBA_HOUSE}/{NOW.date()}', house),
+                                         ('RotoWire', 'rotowire', RW_MINUTES, wire)):
+        before = capture(workload_body(provider, player, value-4), url, NOW-timedelta(minutes=25))
+        after = capture(workload_body(provider, player, value), url, NOW-timedelta(minutes=5))
+        events.extend(dict(provider=provider, capture=event, rows=[]) for event in (before, after))
+        rows.append(reviewed_row(player, provider, family, url, value, after, method=method))
+    return dict(scope, rows=rows, snapshot_history=events)
+
+
+def score(inputs, packet=None, notes=(), agreement=True):
+    _, _, pool, _, schedule, history = inputs
+    result, _ = score_slate(pool, history, list(notes), [], NOW,
+                            numerical_policy='agreement' if agreement else 'strict',
+                            agreement_review=packet, agreement_schedule=schedule)
+    return result
+
+
+def test_opt_in_raw_clockless_observations_reach_receipt_optimizer_and_simulation(slate_inputs):
+    contest, daily, _, player, schedule, history = slate_inputs
+    strict, previous = score(slate_inputs, agreement=False), score(slate_inputs)
+    pd.testing.assert_series_equal(previous.adjusted_fd_points, strict.adjusted_fd_points)
+    packet = workload_packet(slate_inputs)
+    updated = score(slate_inputs, packet)
+    row = updated.iloc[0]
+    expected_minutes = .6 * player.projected_minutes + .4 * 33.5
+    expected_fd = (player.projected_fd_points / player.projected_minutes) * expected_minutes
+    assert row.agreement_channel == 'minutes'
+    assert row.agreement_weight == .4
+    assert row.adjusted_minutes == pytest.approx(expected_minutes)
+    assert row.adjusted_fd_points == pytest.approx(expected_fd)
+    pd.testing.assert_series_equal(updated.projected_fd_points, strict.projected_fd_points)
+    audit = json.loads(row.agreement_evidence_json)
+    assert {entry['family'] for entry in audit['observations']['minutes']} == {'nba-house', 'rotowire'}
+    for entry in audit['observations']['minutes']:
+        assert entry['published_at'] is None
+        assert entry['freshness_lower_bound'] < entry['retrieved_at']
+        assert entry['observed_freshness']['before_sha256'] != entry['capture_sha256']
+    raw = capture_scoring_inputs(contest, daily, NOW.date(), NOW, history, [], [],
+                                 numerical_policy='agreement', agreement_review=packet, agreement_schedule=schedule)
+    replay, _ = replay_scoring_inputs(raw, contest, daily, NOW.date())
+    assert replay.agreement_evidence_json.tolist() == updated.agreement_evidence_json.tolist()
+    assert replay.adjusted_fd_points.tolist() == pytest.approx(updated.adjusted_fd_points.tolist())
+    candidates = optimize(replay, number=4, max_overlap=7)
+    chosen = candidates.loc[candidates.fanduel_id.eq(player.fanduel_id)]
+    assert len(candidates) == 36 and len(chosen) >= 1
+    assert chosen.adjusted_fd_points.eq(round(expected_fd, 2)).all()
+    outcomes = pd.DataFrame(dict(slate_date='2026-11-22', fanduel_id=[f'old-{i}' for i in range(24)],
+                                 eligible=True, daily_minutes=30, daily_points=30, actual_minutes=30,
+                                 actual_points=30, verified_outcome='played', nba_source='NBA official box',
+                                 replay_before_full_slate_tip=True,
+                                 replay_captured_at_utc='2026-11-22T18:00:00Z',
+                                 replay_cutoff_utc='2026-11-22T23:00:00Z'))
+    ranges, _, count = simulate_reviewed_candidates(outcomes, replay, candidates, NOW.date(), draws=32)
+    assert count == 24 and len(ranges) == 4
+    assert ranges.fd_p50.tolist() == pytest.approx(ranges.reviewed_fd.tolist())
+    unrounded = candidates.assign(fd=candidates.fanduel_id.map(replay.set_index('fanduel_id').adjusted_fd_points))
+    assert ranges.reviewed_fd.tolist() == pytest.approx(unrounded.groupby('lineup').fd.sum().tolist())
+
+
+@pytest.mark.parametrize(('wire', 'method', 'reason'), [
+    (36, 'bounded_agreement', 'Reasonable agreement'),
+    (37, 'bounded_agreement', 'Decent agreement requires documented reconciliation'),
+    (37, 'native_minutes_median', 'documented native minutes review'),
+    (38, 'native_minutes_median', 'requires deeper review'),
+])
+def test_review_bands_keep_experimental_weights_and_route_eligible_workload(slate_inputs, wire, method, reason):
+    row = score(slate_inputs, workload_packet(slate_inputs, wire=wire, method=method)).iloc[0]
+    assert reason in row.agreement_reason
+    if wire == 37 and method == 'native_minutes_median':
+        assert row.adjusted_minutes == 35
+        assert row.agreement_channel == 'minutes'
+        assert pd.isna(row.agreement_weight)
+    elif wire == 36:
+        assert row.agreement_weight == .20
+    else:
+        assert row.agreement_weight == 0
+
+
+@pytest.mark.parametrize('problem', ['unchanged', 'stale', 'future', 'duplicate', 'wrong_team', 'wrong_game',
+                                    'median', 'p85', 'conditional', 'unreliable', 'raw_mismatch'])
+def test_invalid_clockless_records_cannot_corroborate(slate_inputs, problem):
+    packet = workload_packet(slate_inputs)
+    wire = packet['rows'][1]
+    if problem == 'unchanged':
+        packet['snapshot_history'].pop(2)
+    elif problem in {'stale', 'future'}:
+        delta = timedelta(minutes=-75 if problem == 'stale' else 10)
+        for event in packet['snapshot_history'][2:]:
+            clock = event['capture']
+            clock['retrieved_at'] = (pd.Timestamp(clock['retrieved_at']) + delta).isoformat()
+    elif problem == 'duplicate':
+        packet['rows'][1] = dict(packet['rows'][0])
+    elif problem == 'wrong_team':
+        wire['team'] = 'BOS'
+    elif problem == 'wrong_game':
+        wire['game'] = 'TOR@NYK'
+    elif problem == 'median':
+        wire['forecast_statistic'] = 'overall_median'
+    elif problem == 'p85':
+        wire['forecast_statistic'] = 'fd_p85'
+    elif problem == 'conditional':
+        wire['conditional_on_playing'] = True
+    elif problem == 'unreliable':
+        wire['reliable'] = False
+    else:
+        wire['value'] += 1
+        wire['review']['value'] += 1
+    target = score(slate_inputs, packet).iloc[0]
+    assert target.agreement_weight == 0
+    assert target.adjusted_fd_points == target.agreement_strict_fd_points
+
+
+@pytest.mark.parametrize('clearance', [False, True])
+def test_after_news_lock_missing_baseline_and_scope(slate_inputs, clearance):
+    contest, daily, pool, player, schedule, history = slate_inputs
+    packet = workload_packet(slate_inputs)
+    team_change = dict(fanduel_id=pool.iloc[4].fanduel_id, source='Official synthetic fixture',
+                       independent_group='nba', official=True, status='out', starter='', role='',
+                       minutes=None, observed_at=(NOW-timedelta(minutes=15)).isoformat())
+    news = [team_change]
+    if clearance:
+        news = [dict(team_change, observed_at=(NOW-timedelta(minutes=30)).isoformat()),
+                dict(team_change, status='available')]
+    stale = score(slate_inputs, packet, news).iloc[0]
+    assert stale.agreement_weight == 0
+    assert all(entry['reason'] == 'Predates reviewed player or team change'
+               for entry in json.loads(stale.agreement_evidence_json)['observations']['minutes'])
+    started = [dict(schedule[0], gameStatus=2, actualStartTimeUTC=(NOW-timedelta(minutes=1)).isoformat())]
+    assert score((contest, daily, pool, player, started, history), packet).iloc[0].agreement_weight == 0
+    changed_pool = pool.copy()
+    changed_pool.loc[0, 'projected_fd_points'] = None
+    missing = score((contest, daily, changed_pool, player, schedule, history), packet).iloc[0]
+    assert missing.agreement_weight == 0 and missing.agreement_reason == 'No usable DAILY baseline'
+    with pytest.raises(ValueError, match='original contest'):
+        capture_scoring_inputs(contest, daily + b'\n', NOW.date(), NOW, history, [], [],
+                               numerical_policy='agreement', agreement_review=packet, agreement_schedule=schedule)
+
+
+def test_clockless_fd_points_use_exact_reparsed_stats_and_native_bounded_blend(slate_inputs):
+    contest, daily, pool, player, schedule, history = slate_inputs
+    provider, url = 'LineupExperts', LINEUPEXPERTS_TODAY
+
+    def page(points):
+        return f'''<title>NBA Projections for Today</title>Today (11/24)
+        <table><thead><tr><th>Player</th><th>Game Details</th>
+        <th>PTS</th><th>RB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th></tr></thead>
+        <tbody><tr><td class="projectionsPlayerCell"><span class="hideForMobile">{player.fanduel_name}</span>
+        <small>(ATL)</small></td><td><ul><li>@ BOS</li></ul></td><td>{points}</td><td>0</td><td>0</td>
+        <td>0</td><td>0</td><td>0</td></tr></tbody></table>'''.encode()
+
+    before = capture(page(51), url, NOW-timedelta(minutes=20))
+    after = capture(page(54), url, NOW-timedelta(minutes=5))
+    row = reviewed_row(player, provider, 'lineupexperts', url, 54, after, metric='points')
+    packet = dict(review_scope(contest, daily, NOW.date()), rows=[row], snapshot_history=[
+        dict(provider=provider, capture=event, rows=[]) for event in (before, after)])
+    published = (NOW-timedelta(minutes=6)).isoformat()
+    dated = dict(fanduel_id=player.fanduel_id, player=player.fanduel_name, team=player.team, game=player.game,
+                 source=DFF, points=55, projection_basis='unconditional', forecast_statistic='mean',
+                 published_at=published, retrieved_at=NOW.isoformat())
+    native, _ = score_slate(pool, history, [], [], NOW, numerical_policy='agreement', agreement_points=[dated],
+                            agreement_review=packet, agreement_schedule=schedule)
+    baseline = native.iloc[0]
+    assert baseline.agreement_channel == 'points' and baseline.agreement_weight == .40
+    assert baseline.adjusted_fd_points == pytest.approx(.60 * 50 + .40 * 54.5)
+    votes = json.loads(baseline.agreement_evidence_json)['lanes']['points'][0]['votes']
+    assert next(vote for vote in votes if vote['source'] == url)['published_at'] is None
+    assert next(vote for vote in votes if vote['source'] == DFF)['published_at'] is not None
+
+
+def test_website_opt_in_reaches_candidates_and_recovered_checkpoint(slate_inputs, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from slate_execution import pack
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+    contest, daily, pool, player, schedule, _ = slate_inputs
+    schedule = [dict(awayTeam={'teamTricode': away}, homeTeam={'teamTricode': home}, gameStatus=1,
+                     gameTimeUtc=TIP.isoformat())
+                for away, home in (game.split('@') for game in pool.game.unique())]
+    monkeypatch.setattr('site_ui.datetime', Clock)
+    monkeypatch.setattr('site_ui.public_research', lambda *_: ([], [], []))
+    monkeypatch.setattr('site_ui.public_rotations', lambda *_: ([], 'Fixture rotations'))
+    monkeypatch.setattr('site_ui.extended_rotations', lambda *_: ([], 'Fixture extended rotations'))
+    monkeypatch.setattr('slate_research.get_reference_research', lambda *_: ({}, {}))
+    monkeypatch.setattr('site_ui.public_slate_schedule', lambda _: schedule)
+    monkeypatch.setattr('slate_execution_ui._model_revision', lambda: 'a' * 40)
+    path = str(Path(__file__).with_name('app_staging.py'))
+    first = AppTest.from_file(path, default_timeout=12).run()
+    first.file_uploader(key='slate_contest').upload('2026-11-24-contest.csv', contest, 'text/csv')
+    first.file_uploader(key='slate_daily').upload('daily.csv', daily, 'text/csv').run()
+    experiment = agreement_widget_key(NOW.date(), contest, daily)
+    review = agreement_review_widget_key(NOW.date(), contest, daily)
+    assert not first.exception and not first.checkbox(key=experiment).value
+    assert review not in {widget.key for widget in first.file_uploader}
+    first.checkbox(key=experiment).check().run()
+    raw = json.dumps(workload_packet(slate_inputs)).encode()
+    first.file_uploader(key=review).upload('review.json', raw, 'application/json').run()
+    first.button(key='slate_optimize').click().run()
+    assert not first.exception
+    files = first.session_state['nba_execution'][1]
+    assert files[ARTIFACT] == raw
+    scores, _ = replay_scoring_inputs(files['nba_scoring_inputs.json'], contest, daily, NOW.date())
+    expected = scores.loc[scores.fanduel_id.eq(player.fanduel_id), 'adjusted_fd_points'].item()
+    assert expected == pytest.approx(52.333333333333336) and b'52.33' in files['nba_candidates.csv']
+
+    checkpoint = pack(first.session_state['nba_execution'])
+    fresh = AppTest.from_file(path, default_timeout=12).run()
+    fresh.file_uploader(key='nba_checkpoint_upload').upload('checkpoint.zip', checkpoint, 'application/zip').run()
+    fresh.button(key='nba_checkpoint_recover').click().run()
+    fresh.button(key='nba_checkpoint_continue').click().run()
+    assert not fresh.exception and fresh.checkbox(key=experiment).value
+    files = fresh.session_state['nba_execution'][1]
+    assert files[ARTIFACT] == raw and (files['contest.csv'], files['daily.csv']) == (contest, daily)
+    recovered_scores, _ = replay_scoring_inputs(files['nba_scoring_inputs.json'], contest, daily, NOW.date())
+    pd.testing.assert_series_equal(scores.adjusted_fd_points, recovered_scores.adjusted_fd_points)

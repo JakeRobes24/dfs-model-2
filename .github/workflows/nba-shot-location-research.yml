@@ -1,0 +1,30 @@
+name: NBA public shot-location research capture
+on:
+  pull_request:
+    paths:
+      - 'nba_shot_location_*.py'
+      - 'nba_hoopr_history.py'
+      - '.github/workflows/nba-shot-location-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pyarrow
+      - name: Verify and capture published shot locations and final boxes
+        run: python nba_shot_location_capture.py --output research-output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nba-shot-location-source
+          path: research-output/
+          retention-days: 14
