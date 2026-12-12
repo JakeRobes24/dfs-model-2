@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from cross_slate_identity import contest_identity_review, nfl_contest_name_keys
 from nfl_daily_audit import game, norm, team
+from nfl_public_projection_reference import FOURFORFOUR_HTML, reparse_4for4_capture
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from slate_execution import POLICY
@@ -39,7 +40,7 @@ def _baseline_lineage(value):
     return norm(value).startswith(('daily', 'numberfire', 'fanduel'))
 
 
-def _capture(record, scope, cutoff):
+def _capture(record, scope, cutoff, audit):
     address = urlsplit(record['source'])
     origin = (address.hostname or '').removeprefix('www.')
     if (address.scheme != 'https' or not origin or address.username or address.password
@@ -60,6 +61,20 @@ def _capture(record, scope, cutoff):
     raw = b64decode(encoded, validate=True)
     if not raw or len(raw) > MAX_RESPONSE or sha256(raw).hexdigest() != token:
         raise ValueError('invalid_capture_bytes')
+    if record.get('format') == FOURFORFOUR_HTML:
+        published, matches = reparse_4for4_capture(raw, record, audit)
+        if published > observed:
+            raise ValueError('publication_after_retrieval')
+        groups = defaultdict(list)
+        for player, row in matches:
+            pid = player['player_id']
+            groups[pid].append(dict(row, player_id=pid, salary=player['salary'],
+                                    provider_player_id=row['provider_player'].rstrip('/').rsplit('/', 1)[-1]))
+        return dict(token=token, source=record['source'], origin=origin, family=family,
+                    observed=observed, published=published.isoformat(), rows=groups,
+                    original_format=FOURFORFOUR_HTML)
+    if record.get('format') not in (None, 'provider_json'):
+        raise ValueError('unsupported_original_capture_format')
     document = json.loads(raw)
     if not isinstance(document, dict) or any(document.get(k) != v for k, v in scope.items()):
         raise ValueError('capture_scope_mismatch')
@@ -149,6 +164,8 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
         raise ValueError('unverified_independent_lineage')
     source_row = _value(capture, player)
     value = source_row['projection_fd']
+    if 'captured_projection_fd' in row and row['captured_projection_fd'] != value:
+        raise ValueError('review_value_differs_from_original')
     published = capture['published']
     prior_token = row.get('prior_capture_sha256')
     if published is not None:
@@ -178,7 +195,10 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                 lineage_evidence=row['lineage_evidence'], role_evidence=row['role_evidence'],
                 projection_lineages=sorted({norm(item) for item in lineages}),
                 original_export_evidence=row['original_export_evidence'],
-                provenance='operator_reviewed_original_export')
+                provenance='operator_reviewed_original_export',
+                **({'original_format': capture['original_format'],
+                    'provider_components': source_row['components']}
+                   if 'original_format' in capture else {}))
 
 
 def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_evidence, roster):
@@ -186,7 +206,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
 
     This offline check binds exact export bytes, scope, and the reviewed source.
     Provider authentication and access permission are operator-reviewed provenance.
-    Normalized bridge reports and rendered reference pages are unsupported.
+    Native provider exports and verified FanDuel 4for4 HTML are reparsed from
+    the preserved bytes. A parsed bridge summary alone is insufficient.
     """
     cutoff = stamp(cutoff_utc)
     scope = dict(contest_id=audit['contest_id'], slate_date=slate_date)
@@ -218,7 +239,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             raise ValueError('Duplicate original NFL capture digest')
         seen.add(token)
         try:
-            captures[token] = _capture(record, scope, cutoff)
+            captures[token] = _capture(record, scope, cutoff, audit)
         except (KeyError, TypeError, ValueError) as exc:
             rejected.append(dict(capture_sha256=token, reason=str(exc)))
     observed = []

@@ -1,8 +1,10 @@
 """Public 4for4 weekly FanDuel reference, with exact contest reconciliation."""
 
 from collections import defaultdict
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 import re
@@ -17,7 +19,7 @@ POSITIONS = ('QB', 'RB', 'WR', 'TE', 'K', 'DEF')
 PAGES = 'https://www.4for4.com/fantasy-football-projections/fanduel'
 FIELDS = {
     'ffpts': 'projection_fd', 'ruatt': 'rushing_attempts', 'ruydsrushing': 'rushing_yards',
-    'rutd': 'rushing_td', 'rec': 'receptions', 'recydsreceiving': 'receiving_yards',
+    'rutd': 'rushing_td', 'rec': 'receptions', 'tgt': 'targets', 'recydsreceiving': 'receiving_yards',
     'rectd': 'receiving_td', 'att': 'pass_attempts', 'payds': 'passing_yards',
     'patdpassing': 'passing_td', 'int': 'interceptions',
 }
@@ -28,6 +30,7 @@ DEFENSE_FIELDS = {
 }
 DEFENSE_NAMES = {norm(name.split()[-1]): code for code, name in TEAMS.items()}
 MAX_HTML = 2 * 1024 * 1024
+FOURFORFOUR_HTML = '4for4_fanduel_html'
 
 
 def parse_4for4_page(html, *, season, week, position):
@@ -102,7 +105,38 @@ def _contest_keys(audit):
     return keys
 
 
-def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None):
+def _match_4for4_rows(audit, rows):
+    keys = _contest_keys(audit)
+    matches = []
+    for row in rows:
+        position = row['position']
+        name = 'dst' if position == 'DEF' else norm(row['player'])
+        hit = keys[name, row['team'], row['game']]
+        if len(hit) != 1 or position not in hit[0]['positions']:
+            continue
+        player = hit[0]
+        if player['status'] not in {'out', 'inactive', 'ir', 'suspended'}:
+            matches.append((player, row))
+    return matches
+
+
+def reparse_4for4_capture(raw, capture, audit):
+    """Bind exact provider HTML to official contest rows without certifying its basis."""
+    season, week, position = (capture[k] for k in ('season', 'week', 'position'))
+    if (capture.get('format') != FOURFORFOUR_HTML or type(season) is not int or not 2000 <= season <= 2100
+            or type(week) is not int or not 1 <= week <= 18 or position not in POSITIONS
+            or capture['source'] != f'{PAGES}/{position.lower()}/{season}/week{week}'):
+        raise ValueError('invalid_original_4for4_scope')
+    binding = ('contest_id', 'contest_sha256', 'daily_sha256')
+    if any(capture.get(k) != audit[k] for k in binding):
+        raise ValueError('capture_scope_mismatch')
+    published, rows = parse_4for4_page(raw, season=season, week=week, position=position)
+    if stamp(capture['published_at']) != published:
+        raise ValueError('conflicting_publication_clock')
+    return published, _match_4for4_rows(audit, rows)
+
+
+def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, include_originals=False):
     """Collect the publicly visible rows at a known time. Never backdate observation."""
     if type(season) is not int or not 2000 <= season <= 2100 or type(week) is not int or not 1 <= week <= 18:
         raise ValueError('Use an NFL season and regular-season week.')
@@ -121,37 +155,34 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None):
                 raise ValueError('Public page exceeds size limit.')
             published, rows = parse_4for4_page(page, season=season, week=week, position=position)
         except (OSError, ValueError):
-            return position, url, None, None, [], 'Public page unavailable or invalid'
+            return position, url, None, None, [], 'Public page unavailable or invalid', None
         if not published <= observed <= cutoff or cutoff - published > timedelta(hours=24):
-            return position, url, published, observed, rows, 'Outside decision window'
-        return position, url, published, observed, rows, 'Public reference read'
+            return position, url, published, observed, rows, 'Outside decision window', page
+        return position, url, published, observed, rows, 'Public reference read', page
 
-    keys = _contest_keys(audit)
-
-    coverage, matches = [], defaultdict(list)
+    scope = {k: audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256')}
+    coverage, matches, originals = [], defaultdict(list), []
     with ThreadPoolExecutor(max_workers=len(POSITIONS)) as pool:
-        for position, url, published, observed, rows, status in pool.map(read, POSITIONS):
-            matched = 0
-            for row in rows if status == 'Public reference read' else ():
-                name = 'dst' if position == 'DEF' else norm(row['player'])
-                hit = keys[name, row['team'], row['game']]
-                if len(hit) == 1 and position in hit[0]['positions']:
-                    player = hit[0]
-                    if player['status'] in {'out', 'inactive', 'ir', 'suspended'}:
-                        continue
-                    matches[player['player_id']].append({
-                        **row, 'source': url, 'published_at': published.isoformat(),
-                        'observed_at': observed.isoformat(), 'player_id': player['player_id'],
-                        'daily_fd': player['projection_fd'],
-                    })
-                    matched += 1
+        for position, url, published, observed, rows, status, page in pool.map(read, POSITIONS):
+            capture = {}
+            if include_originals and page:
+                token = sha256(page).hexdigest()
+                originals.append(dict(scope, source=url, format=FOURFORFOUR_HTML, season=season, week=week,
+                    position=position, published_at=published.isoformat(), observed_at=observed.isoformat(),
+                    sha256=token, payload_b64=b64encode(page).decode('ascii')))
+                capture['original_capture_sha256'] = token
+            hits = _match_4for4_rows(audit, rows) if status == 'Public reference read' else ()
+            for player, row in hits:
+                matches[player['player_id']].append({**row, **capture, 'source': url,
+                    'published_at': published.isoformat(), 'observed_at': observed.isoformat(),
+                    'player_id': player['player_id'], 'daily_fd': player['projection_fd']})
             coverage.append(dict(position=position, url=url, status=status, visible_rows=len(rows),
-                                 matched_rows=matched, published_at=published.isoformat() if published else None,
+                                 matched_rows=len(hits), published_at=published.isoformat() if published else None,
                                  observed_at=observed.isoformat() if observed else None))
-    return dict(contest_id=audit['contest_id'], cutoff_utc=cutoff_utc, season=season, week=week,
-                contest_sha256=audit['contest_sha256'], daily_sha256=audit['daily_sha256'],
+    return dict(scope, cutoff_utc=cutoff_utc, season=season, week=week,
                 coverage=coverage, rows=[v[0] for v in matches.values() if len(v) == 1],
                 ambiguous_ids=sorted(k for k, v in matches.items() if len(v) != 1),
+                **({'original_captures': originals} if include_originals else {}),
                 purpose='Public weekly comparison. No consensus vote or projection replacement.')
 
 
@@ -206,7 +237,7 @@ def compare_daily_tips(html, audit):
                 coverage=dict(counts, eligible_matches=len(rows)), rows=rows)
 
 
-def collect_daily_tips(audit):
+def collect_daily_tips(audit, *, cutoff_utc=None, now=None, include_originals=False):
     """Read the public comparison board and retain an actual observation time."""
     try:
         with urlopen(Request(DAILY_TIPS, headers={'User-Agent': 'DFSModelReference/2.0'}),
@@ -216,10 +247,17 @@ def collect_daily_tips(audit):
             body = response.read(MAX_HTML + 1)
     except OSError as exc:
         raise ValueError('DailyFantasy.tips public board is unavailable.') from exc
-    observed = datetime.now(timezone.utc).isoformat()
+    clock = now if now is not None else lambda: datetime.now(timezone.utc)
+    observed = clock().isoformat()
     if len(body) > MAX_HTML:
         raise ValueError('Public page exceeds size limit.')
-    return dict(compare_daily_tips(body, audit), observed_at=observed)
+    if cutoff_utc is not None and stamp(observed) > stamp(cutoff_utc):
+        raise ValueError('Reference observation missed the decision window.')
+    extra = {'cutoff_utc': cutoff_utc} if cutoff_utc is not None else {}
+    if include_originals:
+        extra['advisory_original'] = dict(source=DAILY_TIPS, observed_at=observed, sha256=sha256(body).hexdigest(),
+                                           payload_b64=b64encode(body).decode('ascii'))
+    return dict(compare_daily_tips(body, audit), observed_at=observed, **extra)
 
 
 def parse_propsims_fanduel(html, *, week, observed_at, games):
@@ -308,7 +346,7 @@ def match_propsims_contest(audit, rows):
             sorted(pid for pid, records in matches.items() if len(records) != 1))
 
 
-def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=None):
+def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=None, include_originals=False):
     """Collect a Sunday FanDuel reference with full contest schedule verification."""
     from nfl_weather import SCOREBOARD, ET, fetch_json, match_schedule
 
@@ -350,11 +388,13 @@ def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=No
     rows = parse_propsims_fanduel(page, week=week, observed_at=observed.isoformat(), games=games)
     fresh = [row for row in rows if observed - timedelta(hours=24) <= stamp(row['published_at'])]
     matched, ambiguous = match_propsims_contest(audit, fresh)
+    extras = {'advisory_original': dict(source=PROPSIMS_FD, observed_at=observed.isoformat(),
+        sha256=sha256(page).hexdigest(), payload_b64=b64encode(page).decode('ascii'))} if include_originals else {}
     return dict(contest_id=audit['contest_id'], contest_sha256=audit['contest_sha256'],
                 daily_sha256=audit['daily_sha256'], season=season, week=week, slate_date=slate.isoformat(),
                 cutoff_utc=cutoff_utc, decision_deadline=deadline.isoformat(), observed_at=observed.isoformat(),
                 schedule_source=schedule_url, source=PROPSIMS_FD,
                 coverage=dict(eligible_games=len(games), schedule_matched_rows=len(rows),
                               fresh_rows=len(fresh), contest_matched_rows=len(matched)),
-                rows=matched, ambiguous_ids=ambiguous,
+                rows=matched, ambiguous_ids=ambiguous, **extras,
                 purpose='Market-informed median and 85th percentile for research only.')
