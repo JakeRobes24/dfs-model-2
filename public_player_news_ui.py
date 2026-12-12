@@ -157,6 +157,9 @@ def _render_supplemental(packet, sport, cutoff, names, contest_rows):
                 st.warning(f'The saved {name} check is over 15 minutes old.')
         try:
             if name == 'Bleacher Report':
+                attempt = capture.get('latest_attempt', {})
+                if attempt.get('outcome') not in (None, 'captured'):
+                    st.warning(f"Bleacher Report latest check · {attempt.get('reason', attempt['outcome'])}")
                 matches = bleacher_contest_hints(capture, sport, names, as_of=cutoff)
                 st.caption(f'{name} · {len(matches)} recent headlines matched to unique contest names')
                 for row in matches[:10]:
@@ -169,7 +172,9 @@ def _render_supplemental(packet, sport, cutoff, names, contest_rows):
                 for endpoint, attempt in capture['sources'].items():
                     if attempt['outcome'] == 'unavailable':
                         st.warning(f"Sleeper {endpoint} · {attempt['reason']}")
-                matches = contest_sleeper_hints(capture, contest_rows)
+                    elif (latest := attempt.get('latest_attempt', {})).get('outcome') not in (None, 'captured'):
+                        st.warning(f"Sleeper {endpoint} latest check · {latest.get('reason', latest['outcome'])}")
+                matches = contest_sleeper_hints(capture, contest_rows, as_of=cutoff)
                 st.caption(f"{capture['attribution']} · {len(matches)} name and team matches")
                 for row in matches[:10]:
                     st.text(row['headline'])

@@ -109,6 +109,47 @@ def test_rate_limit_and_unavailable_map_do_not_turn_trends_into_news():
     assert client.acquire('NBA') == capture and len(calls) == 2
 
 
+def test_durable_daily_changes_cover_non_trending_players_and_preserve_failed_attempt(tmp_path):
+    clock = [NOW]
+    body = supplied_players()
+    calls = []
+    failed = [False]
+
+    def load(url, limit):
+        calls.append(url)
+        if '/trending/' in url:
+            return b'[]', None
+        if failed[0]:
+            raise HTTPError(url, 429, 'Rate limit', None, None)
+        return json.dumps(body).encode(), None
+
+    def restarted():
+        return SleeperAcquirer(load=load, clock=lambda: clock[0], cache_dir=tmp_path).acquire('NFL')
+
+    first = restarted()
+    clock[0] += timedelta(minutes=6)
+    assert restarted()['sources']['map']['retrieved_at'] == first['retrieved_at']
+    assert sum('/trending/' not in call for call in calls) == 1
+    clock[0] = NOW + timedelta(days=1)
+    body['1']['injury_status'] = None
+    del body['1']['injury_body_part']
+    changed = restarted()
+    row, = changed['map_changes']
+    assert row['previous_observed_at'] == first['retrieved_at'] and row['published_at'] is None
+    assert row['changed_map_fields']['injury_status']['current_present'] is True
+    assert row['changed_map_fields']['injury_body_part']['current_present'] is False
+    assert not changed['items']
+    assert len(contest_sleeper_hints(changed, [dict(player='Exact Name', team='JAX', game='JAX@NE',
+                                                      contest_id='123-456')])) == 1
+    clock[0] += timedelta(days=1)
+    failed[0] = True
+    retry = restarted()['sources']['map']
+    assert retry['latest_attempt']['reason'] == 'HTTP 429'
+    assert retry['retrieved_at'] == changed['sources']['map']['retrieved_at']
+    assert restarted()['sources']['map'] == retry
+    assert sum('/trending/' not in call for call in calls) == 3
+
+
 @pytest.mark.parametrize('mode', ['malformed', 'timeout', 'oversized', 'too-many-rows'])
 def test_individual_endpoint_failure_preserves_other_capture(mode):
     def load(url, limit):

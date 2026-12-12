@@ -78,3 +78,37 @@ def test_empty_and_malformed_are_distinguished():
         parse(feed(title='Other Feed'))
     with pytest.raises(ValueError, match='Unsupported'):
         parse(b'<!DOCTYPE rss>' + feed())
+
+
+def test_owner_clearance_wording_matches_only_unambiguous_scoped_aliases():
+    capture = parse(feed(item(12345678, 'Wemby, Harper Playing in Final')))
+    names = ['Victor Wembanyama', 'Dylan Harper']
+    row, = bleacher_contest_hints(capture, 'NBA', names)
+    assert row['players'] == names and 'status' not in row
+    row, = bleacher_contest_hints(capture, 'NBA', [*names, 'Ron Harper Jr.'])
+    assert row['players'] == ['Victor Wembanyama']
+
+
+def test_cross_process_capture_preserves_article_revisions_and_observation_clocks(tmp_path):
+    clock = [NOW]
+    headline = ['Victor Wembanyama Injury Update']
+    calls = []
+
+    def load(_):
+        calls.append(headline[0])
+        return feed(item(12345678, headline[0])), '12'
+
+    def restarted():
+        return acquire_bleacher_news(load=load, clock=lambda: clock[0], cache_dir=tmp_path)
+
+    first = restarted()
+    clock[0] += timedelta(minutes=5)
+    assert restarted()['retrieved_at'] == first['retrieved_at'] and len(calls) == 1
+    clock[0] += timedelta(minutes=5)
+    headline[0] = 'Victor Wembanyama Cleared'
+    second = restarted()
+    updated, = second['revised_articles']
+    assert updated['previous_observed_at'] == first['retrieved_at']
+    assert updated['retrieved_at'] == second['retrieved_at']
+    assert updated['published_at'] == first['items'][0]['published_at']
+    assert updated['previous_raw_sha256'] != updated['raw_sha256']
