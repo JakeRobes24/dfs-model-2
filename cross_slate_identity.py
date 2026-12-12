@@ -92,7 +92,7 @@ def contest_identity_review(sport, pool, observations, *, slate, cutoff):
         matches = by_key.get(key, set())
         if row.get('slate_date') != slate.isoformat():
             reason = 'wrong_slate'
-        elif (not isinstance(family, str) or not re.fullmatch(r'[a-z][a-z0-9_-]*', family)
+        elif (not isinstance(family, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', family)
               or not isinstance(provider_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', provider_id)
               or not isinstance(row.get('source'), str) or not row['source'].strip()
               or not re.fullmatch(r'[a-f0-9]{64}', str(row.get('raw_sha256', '')))):

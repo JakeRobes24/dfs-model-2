@@ -58,6 +58,17 @@ def test_known_nba_alias_works_when_original_contest_uses_the_long_name():
     assert reconcile_exports(contest, wrong)[0].iloc[0].identity_match == 'unmatched'
 
 
+def test_registered_4for4_family_passes_nfl_identity_provenance():
+    day = date(2026, 12, 6)
+    pool = [dict(fanduel_id='137393-88297', player='Chig Okonkwo', team='WAS', game='WAS@TEN', positions=['TE'])]
+    row = dict(player='Chigoziem Okonkwo', team='WSH', game='WSH@TEN', source_family='4for4',
+               source='https://www.4for4.com/fantasy-football-projections/fanduel', provider_player_id='1234',
+               raw_sha256='1'*64, retrieved_at='2026-12-06T14:30:00Z', slate_date=day.isoformat())
+    result, = contest_identity_review('NFL', pool, [row], slate=day, cutoff='2026-12-06T15:00:00Z')
+    assert result['identity_review'] == 'matched_exact_identity'
+    assert result['matched_contest_id'] == '137393-88297'
+
+
 @pytest.mark.parametrize('sport,team,game,name,player_id', [
     ('NBA', 'NOP', 'NOP@MEM', 'Trey Murphy', '137688-157847'),
     ('NFL', 'NE', 'MIN@NE', 'Official Player', '137700-17'),
