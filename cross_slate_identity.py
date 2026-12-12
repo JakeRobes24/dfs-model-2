@@ -5,6 +5,33 @@ import pandas as pd
 
 from slate_import import contest_player_keys, game_code, matchup_key, player_key, team_code
 
+# Stable FanDuel player suffix, confirmed NFL roster position and display variants.
+# Each join still binds the current original contest team and game independently.
+NFL_NAME_VARIANTS = {
+    '91626': ('RB', 'James Cook III', 'James Cook'),
+    '89956': ('RB', 'Travis Etienne Jr.', 'Travis Etienne'),
+    '40442': ('RB', 'Aaron Jones Sr.', 'Aaron Jones'),
+    '55635': ('WR', 'Chris Godwin Jr.', 'Chris Godwin'),
+    '86080': ('TE', 'Kyle Pitts Sr.', 'Kyle Pitts'),
+    '88297': ('TE', 'Chig Okonkwo', 'Chigoziem Okonkwo'),
+    '120093': ('WR', 'Marvin Mims Jr.', 'Marvin Mims'),
+    '128912': ('WR', 'Mitch Tinsley', 'Mitchell Tinsley'),
+    '70661': ('WR', 'Velus Jones Jr.', 'Velus Jones'),
+}
+
+
+def nfl_contest_name_keys(row):
+    from nfl_daily_audit import norm
+
+    name = norm(row['player'])
+    player_id = row.get('player_id') or row.get('fanduel_id') or ''
+    variant = NFL_NAME_VARIANTS.get(player_id.rsplit('-', 1)[-1])
+    if variant and row.get('positions') == [variant[0]]:
+        keys = {norm(value) for value in variant[1:]}
+        if name in keys:
+            return keys
+    return {name}
+
 
 def nba_roster_key(name_key, team, game):
     """Canonical name key, club and matchup from one dated roster."""
@@ -45,7 +72,7 @@ def contest_identity_review(sport, pool, observations, *, slate, cutoff):
             raise ValueError('Use one authoritative pool with distinct contest identities.')
         contest_ids.add(pid)
         keys = (contest_player_keys(row['player'], pid) if sport == 'NBA'
-                else {nfl_name(row['player'])})
+                else nfl_contest_name_keys(row))
         for name in keys:
             key = identity(name, row['team'], row['game'])
             if key is None:

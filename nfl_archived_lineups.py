@@ -12,7 +12,8 @@ import pandas as pd
 
 from nba_group_dependence import normal_scores
 from nfl_contest_import import NFL_SLOTS, import_nfl_contest
-from nfl_daily_audit import ALIASES, game, norm, team
+from cross_slate_identity import nfl_contest_name_keys
+from nfl_daily_audit import game, norm, team
 from nfl_dst_results import FIELDS, final_dst_scores
 from nfl_role_dependence import fit_role_dependence, offensive_history, prior_game_forecasts
 
@@ -72,12 +73,6 @@ def _game_key(game_id):
     return game('@'.join(game_id.split('_')[2:]))
 
 
-def _original_name(row):
-    name = norm(row['player'])
-    alias = ALIASES.get(row['player_id'].split('-')[1])
-    return alias[1] if alias and (name, team(row['team'])) == (alias[0], alias[2]) else name
-
-
 def _resolve_results(lineups, offense, defense, *, day):
     results = {}
     for row in (row for lineup in lineups for row in lineup['roster']):
@@ -88,7 +83,7 @@ def _resolve_results(lineups, offense, defense, *, day):
         history = defense if position == 'DEF' else offense.loc[offense.position.eq(position)]
         history = history.loc[history.team.map(team).eq(team(row['team']))]
         if position != 'DEF':
-            names = history.loc[history.gameday.eq(day) & history.player.map(norm).eq(_original_name(row))]
+            names = history.loc[history.gameday.eq(day) & history.player.map(norm).isin(nfl_contest_name_keys(row))]
             ids = names.loc[names.game_id.map(_game_key).eq(game(row['game'])), 'gsis_id'].unique()
             if len(ids) != 1:
                 raise ValueError(f'Cannot establish a unique outcome identity for {row["player"]}.')

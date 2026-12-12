@@ -46,6 +46,18 @@ def test_exact_research_binding_preserves_eligibility_until_current_id_is_verifi
     assert after.set_index('fanduel_id').at[player.fanduel_id, 'prelock_status'] == 'out'
 
 
+def test_known_nba_alias_works_when_original_contest_uses_the_long_name():
+    contest, daily = synthetic_exports()
+    contest = contest.replace(b'99999-1000,Fixture Player 0,', b'99999-84676,Wendell Carter Jr.,')
+    daily = daily.replace(b'Fixture Player 0,', b'Wendell Carter,')
+    rows, _, _ = reconcile_exports(contest, daily)
+    row = rows.set_index('fanduel_id').loc['99999-84676']
+    assert row.identity_match == 'known_alias' and row.projected_fd_points == 50
+    assert match_public(rows, [dict(player='Wendell Carter', team=row.team, game=row.game)])[0]['fanduel_id']=='99999-84676'
+    wrong = daily.replace(b'Wendell Carter,ATL,ATL@BOS,', b'Wendell Carter,BOS,ATL@BOS,')
+    assert reconcile_exports(contest, wrong)[0].iloc[0].identity_match == 'unmatched'
+
+
 @pytest.mark.parametrize('sport,team,game,name,player_id', [
     ('NBA', 'NOP', 'NOP@MEM', 'Trey Murphy', '137688-157847'),
     ('NFL', 'NE', 'MIN@NE', 'Official Player', '137700-17'),

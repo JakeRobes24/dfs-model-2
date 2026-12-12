@@ -7,8 +7,8 @@ import json
 from statistics import median
 from urllib.parse import urlsplit
 
-from cross_slate_identity import contest_identity_review
-from nfl_daily_audit import norm
+from cross_slate_identity import contest_identity_review, nfl_contest_name_keys
+from nfl_daily_audit import game, norm, team
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from slate_execution import POLICY
@@ -84,8 +84,8 @@ def _value(capture, player):
     if len(rows) != 1:
         raise ValueError('missing_or_ambiguous_source_identity')
     row = rows[0]
-    if (row.get('player') != player['player'] or row.get('team') != player['team']
-            or row.get('game') != player['game'] or row.get('position') not in player['positions']
+    if (norm(row.get('player', '')) not in nfl_contest_name_keys(player) or team(row.get('team')) != team(player['team'])
+            or game(row.get('game')) != game(player['game']) or row.get('position') not in player['positions']
             or type(row.get('salary')) is not int or row['salary'] != player['salary']):
         raise ValueError('source_identity_or_salary_mismatch')
     if capture['identities'].get(pid) != 'matched_exact_identity':
@@ -182,7 +182,7 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
 
 
 def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_evidence, roster):
-    """Reparse operator-reviewed original FD mean exports for explicitly active gaps.
+    """Reparse original FD means for explicit active gaps or reviewed baselines.
 
     This offline check binds exact export bytes, scope, and the reviewed source.
     Provider authentication and access permission are operator-reviewed provenance.
@@ -197,6 +197,16 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
     if roster is None:
         raise ValueError('Reviewed NFL evidence requires explicit game-day roster evidence')
     players = {p['player_id']: p for p in audit['players']}
+    baseline_reviews = {}
+    for decision in bundle.get('baseline_reviews', []):
+        pid = decision.get('player_id')
+        if (pid not in players or pid in baseline_reviews or decision.get('decision') != 'use_reviewed_mean'
+                or not valid_points(decision.get('daily_fd'))
+                or decision['daily_fd'] != players[pid]['projection_fd']
+                or not isinstance(decision.get('source_record_ids'), list)
+                or not all(nonempty(decision.get(k)) for k in ('reviewer', 'reason'))):
+            raise ValueError('Invalid NFL baseline review or changed original DAILY projection')
+        baseline_reviews[pid] = decision
     status = {r['player_id']: r['decision'] for r in roster['rows']}
     news = _team_news(players.values(), roster_evidence, roster)
     freshness_start = cutoff - timedelta(hours=POLICY['NFL']['source_max_age_hours'])
@@ -231,7 +241,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
         try:
             if player is None:
                 raise ValueError('unknown_contest_player')
-            if player['projection_fd'] is not None:
+            if player['projection_fd'] is not None and pid not in baseline_reviews:
                 raise ValueError('baseline_score_already_available')
             if status[pid] != 'confirmed_active':
                 raise ValueError('requires_confirmed_active')
@@ -274,6 +284,19 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                     'moderate_agreement_reviewed' if spread <= 4 and reviewed else
                     'moderate_agreement_needs_review' if spread <= 4 else 'heightened_scrutiny_required')
         qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed'}
+        if pid in baseline_reviews:
+            baseline = baseline_reviews[pid]
+            expected_ids = sorted(item['source_record_id'] for item in distinct)
+            value = median(samples) if qualified else None
+            if qualified and (not all(isinstance(k, str) for k in baseline['source_record_ids'])
+                              or sorted(baseline['source_record_ids']) != expected_ids):
+                decision, value = 'baseline_review_source_binding_failed', None
+            elif qualified and abs(value - baseline['daily_fd']) > 4:
+                decision, value = 'baseline_disagreement_requires_deeper_review', None
+            rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
+                             moderate_review=approval if reviewed else None, baseline_review=baseline,
+                             reviewed_gap_fd=None, reviewed_baseline_fd=value)
+            continue
         rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
                          moderate_review=approval if reviewed else None,
                          reviewed_gap_fd=median(samples) if qualified else None)

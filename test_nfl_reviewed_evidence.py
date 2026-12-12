@@ -111,6 +111,30 @@ def test_clockless_independent_gap_reaches_native_solver_and_original_daily_is_u
         assert next(e['slot'] for e in candidate['entries'] if e['id'] == pid) == 'DEF'
 
 
+@pytest.mark.parametrize(('daily_fd','bound','expected'), [(23, True, 25.5), (10, True, 10), (23, False, 23)])
+def test_explicit_baseline_review_reaches_native_score_and_seat(daily_fd, bound, expected):
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, _, _ = setup()
+    daily += f'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,{daily_fd},,,'.encode()
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    old = optimize_reviewed_nfl(contest, daily, **args)
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=daily_fd, decision='use_reviewed_mean',
+        reviewer='Control reviewer', reason='Explicit test of a reviewed baseline',
+        source_record_ids=[row['capture_sha256'] for row in bundle['rows']] if bound else ['bad-capture'])]
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    after = {r['player_id']:r for r in result['review']['accepted_players']}
+    assert after[pid]['projection_fd'] == expected
+    assert result['review']['daily_sha256'] == digest(daily)
+    row, = reviewed_mean_effects(result)['players']
+    if expected != daily_fd:
+        assert row['applied_to_score'] and row['delta_fd'] == 2.5
+        assert row['optimizer_seats'][0]['objective_fd'] == 25.5*1.5
+        assert result['candidates'][0]['projected_fd'] > old['candidates'][0]['projected_fd']
+    else:
+        assert not row['applied_to_score'] and result['candidates'] == old['candidates']
+
+
 @pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [
     (2, False, 'strong_agreement'), (2.25, False, 'moderate_agreement_needs_review'),
     (3, False, 'moderate_agreement_needs_review'), (3, True, 'moderate_agreement_reviewed'),

@@ -114,3 +114,16 @@ def test_duplicate_defense_variants_are_held_as_one_conflicting_identity():
     report = audit_nfl_daily(sample(),export(DST,DST.replace('Buffalo D/ST','Buffalo Bills')),contest_id='136799')
     assert report['players'][2]['issues']==['ambiguous_identity']
     assert report['players'][2]['projection_fd'] is None
+
+
+def test_stable_nfl_alias_uses_current_contest_team_position_and_unique_price():
+    contest = sample(['136799-88297,Chig Okonkwo,TE,TE/FLEX,4900,WAS,WAS@TEN,'])
+    daily = OFF.replace('Dak Prescott,Dallas Cowboys,DAL @ NYG,$8200', 'Chigoziem Okonkwo,Washington Commanders,WSH @ TEN,$4900')
+    accepted = audit_nfl_daily(contest, export(daily), contest_id='136799')
+    assert accepted['players'][0]['projection_fd'] == 20.8
+    assert accepted['verified_identity_aliases'][0]['player_id'] == '136799-88297'
+    assert audit_nfl_daily(contest, export(daily.replace('$4900', '$5000')), contest_id='136799')['players'][0]['projection_fd'] is None
+    assert audit_nfl_daily(contest.replace(',TE,TE/FLEX,', ',WR,WR/FLEX,'), export(daily),
+                           contest_id='136799')['players'][0]['projection_fd'] is None
+    duplicate = export(daily, daily.replace('Chigoziem Okonkwo', 'Chig Okonkwo'))
+    assert audit_nfl_daily(contest, duplicate, contest_id='136799')['players'][0]['issues'] == ['ambiguous_identity']

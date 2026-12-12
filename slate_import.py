@@ -100,17 +100,23 @@ VERIFIED_SUFFIX_ALIASES = {
 }
 
 
-def contest_player_key(name, fanduel_id):
-    key = player_key(name)
+def _verified_name_variants(fanduel_id):
     # December 7 exact original contest/DAILY pair; not a global player alias.
     scoped = {'137688-157847': ('treymurphy', 'treymurphyiii'),
               '137658-248954': ('dariusacuff', 'dariusacuffjr')}
-    alias = scoped.get(fanduel_id, VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1]))
-    return alias[1] if alias and key == alias[0] else key
+    return scoped.get(fanduel_id, VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1]))
+
+
+def contest_player_key(name, fanduel_id):
+    key = player_key(name)
+    alias = _verified_name_variants(fanduel_id)
+    return alias[1] if alias and key in alias else key
 
 
 def contest_player_keys(name, fanduel_id):
-    return {player_key(name), contest_player_key(name, fanduel_id)}
+    key = player_key(name)
+    alias = _verified_name_variants(fanduel_id)
+    return set(alias) if alias and key in alias else {key}
 
 
 def matchup_key(game):
@@ -200,10 +206,11 @@ def reconcile_exports(contest_raw, daily_raw):
             raise ValueError('Contest rows must have complete FanDuel NBA classic roster eligibility.')
     pool['salary'] = pool.salary.astype(int)
     matchups = pool.game.map(matchup_key)
-    original_keys = list(zip(pool.fanduel_name.map(player_key), pool.team, matchups))
     canonical = [contest_player_key(name, pid) for name, pid in zip(pool.fanduel_name, pool.fanduel_id)]
     pool['daily_key'] = list(zip(canonical, pool.team, matchups))
-    scoped_aliases = {old: new for old, new in zip(original_keys, pool.daily_key) if old != new}
+    scoped_aliases = {(alias, key[1], key[2]): key
+                      for name, pid, key in zip(pool.fanduel_name, pool.fanduel_id, pool.daily_key)
+                      for alias in contest_player_keys(name, pid) if alias != key[0]}
     # A second contest player with the same short key makes the mapping ambiguous.
     pool['daily_key'] = pool.daily_key.map(lambda key: scoped_aliases.get(key, key))
     daily['daily_name'] = field(daily, 'Player')

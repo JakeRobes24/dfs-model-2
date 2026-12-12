@@ -9,7 +9,8 @@ import re
 
 from bs4 import BeautifulSoup
 
-from nfl_daily_audit import ALIASES, TEAMS, game, norm, number, team
+from cross_slate_identity import nfl_contest_name_keys
+from nfl_daily_audit import TEAMS, game, norm, number, team
 from nfl_projection_review import stamp
 
 POSITIONS = ('QB', 'RB', 'WR', 'TE', 'K', 'DEF')
@@ -94,12 +95,8 @@ def parse_4for4_page(html, *, season, week, position):
 def _contest_keys(audit):
     keys = defaultdict(list)
     for player in audit['players']:
-        player_id = player['player_id']
-        name, club = norm(player['player']), team(player['team'])
-        names = {'dst'} if player['positions'] == ['DEF'] else {name}
-        alias = ALIASES.get(player_id.rsplit('-', 1)[-1])
-        if alias and (name, club) == (alias[0], alias[2]):
-            names.add(alias[1])
+        club = team(player['team'])
+        names = {'dst'} if player['positions'] == ['DEF'] else nfl_contest_name_keys(player)
         for name_key in names:
             keys[name_key, club, game(player['game'])].append(player)
     return keys

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
+from cross_slate_identity import nfl_contest_name_keys
 from nfl_contest_import import import_nfl_contest
 from nfl_daily_audit import TEAMS, game, norm, raw_bytes, team
 from nfl_projection_review import stamp
@@ -211,7 +212,8 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
     by_identity = defaultdict(list)
     for player in pool:
         if player.get('positions') != ['DEF']:
-            by_identity[team(player['team']), norm(player['player'])].append(player)
+            for name in nfl_contest_name_keys(player):
+                by_identity[team(player['team']), name].append(player)
     report_sha256 = sha256(raw).hexdigest()
     rows = _listed_players(soup, away, home) if league else _team_listed_players(soup, away, home, slate)
     evidence = []

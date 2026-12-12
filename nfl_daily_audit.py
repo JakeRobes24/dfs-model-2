@@ -4,8 +4,9 @@ import hashlib
 import io
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_HALF_UP
+from cross_slate_identity import nfl_contest_name_keys
 from nfl_contest_import import import_nfl_contest
 
 TEAMS = dict(item.split(":") for item in (
@@ -26,9 +27,6 @@ TEAM_KEYS = {norm(v): k for k, v in TEAMS.items()}
 TEAM_KEYS.update({norm(k): k for k in TEAMS})
 TEAM_KEYS.update({"la": "LAR", "jac": "JAX", "wsh": "WAS"})
 
-# Verified against the original Nov 26 contest and DAILY files; never strip
-# suffixes indiscriminately or apply NBA aliases to NFL names.
-ALIASES = {"91626": ("jamescookiii", "jamescook", "BUF")}
 # Operator-verified exact Dec 10 FanDuel and DAILY pair. The same provider
 # suffix can be used elsewhere, so this exception never follows that suffix.
 VERIFIED_SNAPSHOT_ALIASES = {
@@ -157,9 +155,6 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
         if not t or not g:
             raise ValueError("Unrecognized contest team or game")
         k = "DST" if p["positions"] == ["DEF"] else norm(p["player"])
-        alias = ALIASES.get(p["player_id"].split("-")[-1])
-        if alias and (k, t) == (alias[0], alias[2]):
-            k = alias[1]
         approved = snapshot_aliases.get(p["player_id"]) if verified_snapshot_aliases else None
         if approved:
             contest_name, export_name, club, matchup, position, salary = approved
@@ -173,15 +168,16 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
             alias_receipts.append({"player_id": p["player_id"], "contest_name": p["player"],
                                    "daily_name": prospects[0]["name"], "daily_row": prospects[0]["row"],
                                    "team": t, "game": g, "position": position, "salary": salary})
-        contest_keys.append((k, t, g))
-    counts = {k: contest_keys.count(k) for k in set(contest_keys)}
+        names = {k} if approved or k == "DST" else nfl_contest_name_keys(p)
+        contest_keys.append([(name, t, g) for name in sorted(names)])
+    counts = Counter(key for keys in contest_keys for key in keys)
     used = set()
     output = []
-    for p, key in zip(pool, contest_keys):
-        matches = keyed.get(key, [])
+    for p, keys in zip(pool, contest_keys):
+        matches = [row for key in keys for row in keyed.get(key, [])]
         issues = []
         d = None
-        if len(matches) > 1 or counts[key] > 1:
+        if len(matches) > 1 or any(counts[key] > 1 and keyed.get(key) for key in keys):
             issues.append("ambiguous_identity")
         elif not matches:
             issues.append("missing_identity")
@@ -200,13 +196,21 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
                 issues.append(d["layout_issue"])
             elif d["projection_fd"] is None:
                 issues.append("invalid_or_missing_score")
+            if (not (verified_snapshot_aliases and p["player_id"] in snapshot_aliases)
+                    and p["positions"] != ["DEF"] and norm(d["name"]) != norm(p["player"])
+                    and d["salary"] == p["salary"] and not issues):
+                alias_receipts.append({"player_id": p["player_id"], "contest_name": p["player"],
+                                       "daily_name": d["name"], "daily_row": d["row"], "team": d["team"],
+                                       "game": d["game"], "position": position, "salary": p["salary"]})
         layout_matches = d is not None and "position_layout_mismatch" not in issues
         salary_matches = layout_matches and d["salary"] == p["salary"]
         special = d["special_projection_field"] if layout_matches else None
         output.append({**p, "daily_name": d["name"] if d else None,
                        "daily_row": d["row"] if d else None,
                        "daily_salary": d["salary"] if d else None,
-                       "projection_fd": d["projection_fd"] if layout_matches and (special is None or salary_matches) else None,
+                       "projection_fd": d["projection_fd"] if layout_matches and (
+                           salary_matches or special is None and norm(d["name"]) == norm(p["player"])
+                       ) else None,
                        "unlabeled_fd_candidate": None,
                        **({"daily_special_projection_field": special} if special is not None else {}),
                        "rushing_attempts": d["rushing_attempts"] if d else None,
@@ -224,5 +228,5 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
             "certified": False, "players": output,
             "warning": "Coverage audit only. Special-position DAILY fields use the owner-approved layout."}
     if alias_receipts:
-        report["verified_snapshot_aliases"] = alias_receipts
+        report["verified_snapshot_aliases" if verified_snapshot_aliases else "verified_identity_aliases"] = alias_receipts
     return report

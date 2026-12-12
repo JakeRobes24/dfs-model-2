@@ -4,7 +4,8 @@ from datetime import date,timedelta
 from zoneinfo import ZoneInfo
 import math
 
-from nfl_daily_audit import game,team,norm,ALIASES
+from cross_slate_identity import nfl_contest_name_keys
+from nfl_daily_audit import game,team,norm
 from nfl_projection_review import stamp
 from nfl_player_market_review import MARKETS,review_player_markets
 
@@ -29,14 +30,11 @@ def import_player_markets(audit,events,*,slate_date,cutoff_utc,observed_at):
         if pid in players:
             raise ValueError('Duplicate contest identity')
         players[pid]=p
-        name=norm(p['player'])
         g=game(p['game'])
-        if not name or not g:
+        if not g:
             continue
-        identities[g,name].add(pid)
-        alias=ALIASES.get(pid.split('-')[-1])
-        if alias and (name,team(p['team']))==(alias[0],alias[2]):
-            identities[g,alias[1]].add(pid)
+        for name in nfl_contest_name_keys(p) - {''}:
+            identities[g,name].add(pid)
     games={game(p['game']) for p in players.values()}
     event_groups=defaultdict(list); skipped=[]
     for i,e in enumerate(events,1):

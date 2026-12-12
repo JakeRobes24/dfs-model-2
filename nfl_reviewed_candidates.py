@@ -16,8 +16,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
-    Original DAILY scores stay unchanged. Missing scores require two
-    reviewed independent families; unresolved source conflicts block ranking.
+    Strict DAILY is preserved. Exact, explicit baseline reviews and missing
+    scores both require two independent compatible source families.
     This is a research-only comparison, not an official availability check,
     contest-rule certification, optimizer or live release. Supplied game-day
     evidence enables strict roster review before any ranking.
@@ -93,7 +93,13 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             unresolved.append({"player_id":pid,"player":p["player"],"reason":r["decision"]})
             continue
         new_review = reviewed_gaps['rows'].get(pid) if reviewed_gaps else None
-        if score is None and new_review is not None:
+        if score is not None and new_review is not None and new_review.get('reviewed_baseline_fd') is not None:
+            score = new_review['reviewed_baseline_fd']
+            origin = 'reviewed_independent_mean_baseline'
+            records = new_review['source_records']
+            score_observed_at = max((record['observed_at'] for record in records), key=stamp)
+            score_records = [record['source_record_id'] for record in records]
+        elif score is None and new_review is not None:
             score = new_review['reviewed_gap_fd']
             if score is None:
                 unresolved.append({"player_id": pid, "player": p["player"], "reason": new_review['decision']})
@@ -129,8 +135,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             "warning":"Experimental fixed-roster comparison only. No official status certification, full contest-rule certification or live recommendation."}
     if reviewed_gaps is not None:
         report['reviewed_gap_evidence'] = reviewed_gaps
-    if 'verified_snapshot_aliases' in audit:
-        report['verified_snapshot_aliases'] = audit['verified_snapshot_aliases']
+    for alias_key in ('verified_snapshot_aliases', 'verified_identity_aliases'):
+        if alias_key in audit:
+            report[alias_key] = audit[alias_key]
     if pre_report_provisional or unresolved or not accepted or len(accepted)!=report["eligible_players"]:
         return report
     if review_only:
