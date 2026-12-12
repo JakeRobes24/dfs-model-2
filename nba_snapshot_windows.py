@@ -54,6 +54,23 @@ def board_snapshots(references,captures):
     return events
 
 
+def workload_snapshots(notes, captures):
+    """Bridge dated minutes to reviewed observation windows from original bytes."""
+    from slate_research import NBA_HOUSE, RW_MINUTES
+
+    providers = {NBA_HOUSE: 'NBA House', RW_MINUTES: 'RotoWire'}
+    groups = defaultdict(list)
+    for row in notes:
+        provider = providers.get(row.get('source'))
+        meta = row.get('numerical_capture') or {}
+        raw = captures.get(meta.get('sha256'))
+        if provider and raw and all(raw.get(key) == meta.get(key) for key in
+                                    ('url', 'sha256', 'retrieved_at', 'slate_date')):
+            groups[(provider, meta['sha256'])].append(row)
+    return [dict(provider=provider, capture=captures[token], rows=rows)
+            for (provider, token), rows in groups.items()]
+
+
 def event_key(event):
     c=event['capture'];return (event['provider'],c.get('url'),c.get('retrieved_at'),c.get('sha256'))
 

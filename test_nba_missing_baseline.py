@@ -178,6 +178,39 @@ def test_live_injury_comparison_keeps_repeat_provenance_without_reviving_omitted
     assert not scored.at[1, 'eligible']
 
 
+def test_injury_history_reaches_behind_two_repeated_reports(monkeypatch):
+    from prelock import official_changes, official_state_history, review_prelock_evidence
+
+    pool, _, note = missing_pool()
+    second = pool.assign(fanduel_id='100-2', fanduel_name='Teammate')
+    pool = pd.concat([pool, second], ignore_index=True)
+    stamps = [pd.Timestamp(value) for value in ('2026-11-24T20:30Z', '2026-11-24T20:15Z',
+                                                '2026-11-24T20:00Z', '2026-11-24T19:45Z')]
+    monkeypatch.setattr('slate_research.report_links', lambda *_: [(stamp, str(i)) for i, stamp in enumerate(stamps)])
+    monkeypatch.setattr('slate_research.fetch', lambda url: url.encode())
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.to_pydatetime().astimezone(tz)
+
+    monkeypatch.setattr('slate_research.datetime', Clock)
+
+    def report(document, slate, stamp, url):
+        base = dict(note(url, 'nba', None), team='BOS', game='BOS@ATL', official=True,
+                    observed_at=stamp.isoformat(), status='out')
+        return [dict(base, fanduel_id=PLAYER, player='Example Player'),
+                dict(base, fanduel_id='100-2', player='Teammate',
+                     status='questionable' if document == b'3' else 'out')]
+
+    monkeypatch.setattr('slate_research.injury_records', report)
+    rows, _ = league_injuries(NOW.date(), NOW)
+    reviewed = review_prelock_evidence(pool, pd.DataFrame(rows), NOW)
+    events = official_changes(official_state_history(reviewed, NOW))
+    assert len({row['raw_sha256'] for row in rows}) == 4
+    assert events.groupby('fanduel_id').observed_at.max().to_dict() == {PLAYER: stamps[3], '100-2': stamps[2]}
+
+
 def test_latest_official_injury_report_retries_transient_failures_at_the_same_cutoff(monkeypatch):
     calls = []
     stamp = pd.Timestamp('2026-11-24T20:30:00Z')

@@ -167,22 +167,31 @@ def league_injuries(slate, as_of):
     stamp, url = reports[0]
     rows = read_report(stamp, url, lambda address: _retry_transient(fetch, address))
     detail = f'{len(rows)} entries · issued {stamp:%b %d %I:%M %p ET}'
-    # A repeated listing is not new team news. Compare one earlier report for
-    # the same identities, without reviving a player absent from the latest PDF.
+    # Preserve the transition history for the forecast window. A repeated
+    # listing in the two newest reports cannot date the first announcement.
     def identity(row):
         return (player_key(row['player']), row['team'], matchup_key(row['game']))
 
     current = {identity(row) for row in rows}
-    for prior_stamp, prior_url in reports[1:3]:
-        if prior_stamp < as_of - timedelta(hours=6):
-            break
+    if not current:
+        return rows, detail
+    start = as_of - timedelta(hours=6)
+    earlier = [report for report in reports[1:] if report[0] >= start]
+    anchor = next((report for report in reports[1:] if report[0] < start), None)
+    if anchor is not None:
+        earlier.append(anchor)
+
+    def read_prior(report):
+        prior_stamp, prior_url = report
         try:
-            earlier = read_report(prior_stamp, prior_url, fetch)
+            return [row for row in read_report(prior_stamp, prior_url, fetch) if identity(row) in current]
         except (OSError, ValueError, KeyError, TypeError):
-            continue
-        prior = [row for row in earlier if identity(row) in current]
-        if prior:
-            return prior + rows, detail + f' · compared with {prior_stamp:%I:%M %p ET}'
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        history = [group for group in workers.map(read_prior, reversed(earlier)) if group]
+    if history:
+        return [row for group in history for row in group] + rows, detail + f' · compared with {len(history)} earlier reports'
     return rows, detail
 
 
@@ -402,17 +411,21 @@ def rotowire_research(slate, as_of):
         return notes, f'{len(notes)} starters reported confirmed · public minutes unavailable'
     workload, dated = parse_rotowire_minutes(raw_minutes, slate, pretip_teams)
     # The independently dated lineup page cannot date a different response.
-    shadow = {'numerical_capture': capture} if dated else {}
-    notes.extend(dict(row, source=RW_MINUTES, independent_group='rotowire', observed_at=as_of.isoformat(),
-                      retrieved_at=as_of.isoformat(), published_at=None, official=False, status='', starter='',
-                      **shadow) for row in workload)
-    return notes, f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed · {len(workload)} public minutes estimates'
+    provenance = {'numerical_capture': capture} if dated else {'reference_capture': capture}
+    notes.extend(dict(row, source=RW_MINUTES, independent_group='rotowire', observed_at=None,
+                      retrieved_at=capture['retrieved_at'], published_at=None, official=False, status='', starter='',
+                      slate_scope_verified=dated, **provenance) for row in workload)
+    basis = 'dated, publication unverified' if dated else 'reference only, board date unverified'
+    return notes, (f'{sum(bool(row["starter"]) for row in notes)} starters reported confirmed'
+                   f' · {len(workload)} public minutes estimates ({basis})')
 
 
 def parse_rotowire_minutes(raw, slate, games_by_team):
     """Reproduce workload from provider bytes and report if that board identifies the date."""
     minutes_page = BeautifulSoup(raw, 'html.parser')
     dated_minutes = minutes_page.select_one('main[data-gamedate]')
+    if dated_minutes is not None and dated_minutes['data-gamedate'] != slate.isoformat():
+        return [], False
     dated = dated_minutes is not None and dated_minutes['data-gamedate'] == slate.isoformat()
     notes = []
     for club in minutes_page.select('.proj-min-box'):
@@ -652,8 +665,8 @@ def nba_house_minutes(slate, as_of):
     url = f'{NBA_HOUSE}/{slate.isoformat()}'
     raw = fetch(url)
     capture = _numerical_capture(raw, url, slate)
-    notes = [dict(row, source=NBA_HOUSE, observed_at=as_of.isoformat(), independent_group='nba-house',
-                  retrieved_at=as_of.isoformat(), published_at=None, official=False, status='', starter='', role='',
+    notes = [dict(row, source=NBA_HOUSE, observed_at=None, independent_group='nba-house',
+                  retrieved_at=capture['retrieved_at'], published_at=None, official=False, status='', starter='', role='',
                   numerical_capture=capture) for row in parse_nba_house_minutes(raw, slate, as_of)]
     return (notes, []), f'{len(notes)} pre-tip minutes estimates · observed {as_of:%I:%M %p ET}'
 
