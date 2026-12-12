@@ -13,6 +13,7 @@ from scipy.sparse import coo_matrix
 
 from nfl_reviewed_candidates import compare_reviewed_nfl
 from nfl_projection_review import stamp
+from nfl_roster_evidence import ROSTER_SELECTABLE
 from nfl_workload_scenarios import compare_mvp_assignments
 from slate_execution import POLICY
 
@@ -240,14 +241,14 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         out['execution_settings']['confirmed_active_scope'] = True
     if confirmed_active_scope and not report['ready']:
         active = {row['player_id'] for row in report['roster_review']['rows']
-                  if row['decision'] == 'confirmed_active'}
+                  if row['decision'] in ROSTER_SELECTABLE}
         if report['accepted_players'] and all(row['player_id'] in active for row in report['accepted_players']):
             holds = {row['player_id']: row['reason'] for row in report['unresolved']}
             held = sorted(holds)
             if held:
                 out['scoped_fallback'] = dict(held_ids=held, held_reasons=dict(Counter(holds.values())),
                                               reason='confirmed_active_scored_pool', full_pool_review_ready=False)
-                out['warning'] = 'Provisional comparison among confirmed active players with reviewed scores.'
+                out['warning'] = 'Provisional comparison among confirmed active players and verified team defenses with reviewed scores.'
     elif scoped_missing_score_ids is not None:
         if (not isinstance(scoped_missing_score_ids, list) or not scoped_missing_score_ids
                 or any(not isinstance(pid, str) for pid in scoped_missing_score_ids)
@@ -258,10 +259,11 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         unresolved = {row['player_id']: row['reason'] for row in report['unresolved']}
         roster = report['roster_review'] or {}
         active = {r['player_id'] for r in roster.get('rows', []) if r['decision'] == 'confirmed_active'}
+        scored_scope = {r['player_id'] for r in roster.get('rows', []) if r['decision'] in ROSTER_SELECTABLE}
         approved = set(scoped_missing_score_ids)
         if (unresolved.keys() == approved and approved <= active and report['accepted_players']
                 and all(reason == 'missing_reviewed_score' for reason in unresolved.values())
-                and all(r['player_id'] in active for r in report['accepted_players'])):
+                and all(r['player_id'] in scored_scope for r in report['accepted_players'])):
             held = sorted(approved)
             out['scoped_fallback'] = dict(held_ids=held, reason='confirmed_active_missing_reviewed_scores',
                                           full_pool_review_ready=False)

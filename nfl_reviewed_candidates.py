@@ -6,7 +6,7 @@ from nfl_projection_review import stamp, nonempty, review_nfl_projections
 from nfl_reviewed_evidence import review_nfl_mean_gaps
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
-from nfl_roster_evidence import reconcile_roster
+from nfl_roster_evidence import ROSTER_SELECTABLE, reconcile_roster
 from nfl_workload_scenarios import compare_mvp_assignments
 
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
@@ -16,7 +16,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     """Rank fixed rosters only after every eligible player has a reviewed score.
 
     Capture provenance is caller-attested, not authenticated by this tool.
-    Header-labeled DAILY scores stay unchanged. Missing scores require two
+    Original DAILY scores stay unchanged. Missing scores require two
     reviewed independent families; unresolved source conflicts block ranking.
     This is a research-only comparison, not an official availability check,
     contest-rule certification, optimizer or live release. Supplied game-day
@@ -49,7 +49,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
                 or any(not isinstance(row, dict) for row in game_day_roster_evidence)):
             raise ValueError("Game-day roster evidence must be a list of records")
         roster_review = reconcile_roster([
-            dict(player_id=p["player_id"], team=p["team"], game=p["game"], contest_status=p["status"])
+            dict(player_id=p["player_id"], team=p["team"], game=p["game"], contest_status=p["status"],
+                 positions=p["positions"])
             for p in audit["players"]
         ], game_day_roster_evidence, cutoff_utc=cutoff_utc)
         roster_decisions = {r["player_id"]:r["decision"] for r in roster_review["rows"]}
@@ -71,14 +72,16 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         if pre_report_provisional and p['injury_flag']:
             unresolved.append({"player_id":pid,"player":p["player"],"reason":"contest_injury_flag_requires_review"})
             continue
-        if not pre_report_provisional and decision is not None and decision != "confirmed_active":
+        if not pre_report_provisional and decision is not None and decision not in ROSTER_SELECTABLE:
             unresolved.append({"player_id": pid, "player": p["player"], "reason": decision})
             continue
         r=by_id[pid]
         # A numeric score does not resolve conflicting contest/export identity
         # or price evidence. Keep the contest price authoritative, but require
         # explicit reconciliation before using the potentially mismatched export.
-        hard_issues=sorted(set(p["issues"]) & {"ambiguous_identity","position_layout_mismatch","daily_salary_mismatch"})
+        hard_issues=sorted(set(p["issues"]) & {"ambiguous_identity","position_layout_mismatch","daily_salary_mismatch",
+                                             "invalid_daily_special_layout","invalid_daily_special_salary",
+                                             "daily_special_value_mismatch"})
         if hard_issues:
             unresolved.append({"player_id":pid,"player":p["player"],"reason":"contest_daily_conflict","issues":hard_issues})
             continue
@@ -99,7 +102,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
             score_records = [record['source_record_id'] for record in records]
-        elif not pre_report_provisional and score is None and r["decision"]=="corroborated_gap_review":
+        elif (not pre_report_provisional and decision != "verified_team_unit" and score is None
+              and r["decision"]=="corroborated_gap_review"):
             score=r["review_consensus_fd"]
             origin="experimental_independent_consensus"
             records=r["accepted_source_records"]

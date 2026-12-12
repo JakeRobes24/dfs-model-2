@@ -5,6 +5,7 @@ import io
 import math
 import re
 from collections import defaultdict
+from decimal import Decimal, ROUND_HALF_UP
 from nfl_contest_import import import_nfl_contest
 
 TEAMS = dict(item.split(":") for item in (
@@ -36,6 +37,7 @@ VERIFIED_SNAPSHOT_ALIASES = {
         "137700-40442": ("aaronjonessr", "aaronjones", "MIN", "MIN@NE", "RB", 10200),
     },
 }
+SPECIAL_LAYOUTS = {"DEF": "dst_owner_approved", "K": "kicker_owner_approved"}
 
 def team(value):
     return TEAM_KEYS.get(norm(value), "")
@@ -57,6 +59,34 @@ def raw_bytes(raw):
     if not isinstance(raw, bytes) or len(raw) > 8 * 1024 * 1024:
         raise ValueError("Expected CSV below 8 MiB")
     return raw
+
+
+def defense_name_matches(name, club):
+    full_name = TEAMS[club]
+    if norm(name) == norm(full_name):
+        return True
+    city, nickname = full_name.rsplit(" ", 1)
+    return any(norm(name) == norm(label) + "dst" for label in (club, full_name, city, nickname))
+
+
+def special_projection(row, index):
+    """Check the owner-approved field against the original displayed FD value."""
+    if row[-2:] != ["", ""] or not all(re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)", cell)
+                                          and number(cell) is not None for cell in row[5:index+1]):
+        return None, "invalid_daily_special_layout"
+    salary = number(row[3])
+    if salary is None or not re.fullmatch(r"\$?(?:\d+|\d{1,3}(?:,\d{3})+)", row[3]) or not 0 < salary <= 60000:
+        return None, "invalid_daily_special_salary"
+    if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})", row[4]):
+        return None, "daily_special_value_mismatch"
+    points = Decimal(row[index])
+    if not -30 <= points <= 150:
+        return None, "invalid_daily_special_layout"
+    expected = (points * 1000 / Decimal(int(salary))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if Decimal(row[4]) != expected:
+        return None, "daily_special_value_mismatch"
+    return float(points), None
+
 
 def read_daily(raw):
     raw = raw_bytes(raw)
@@ -80,17 +110,16 @@ def read_daily(raw):
         t, g = team(raw_team), game(raw_game)
         if not name or not t or not g or t not in g.split("@"):
             raise ValueError(f"Invalid DAILY identity at row {i}")
-        layout, points, candidate = "unrecognized", None, None
-        # The original provider export uses a common offense header but
-        # ragged 14-field DST / 17-field K rows. Preserve the candidate
-        # value separately; no unlabeled field is silently certified.
+        defense = defense_name_matches(name, t)
+        layout, points, field = "unrecognized", None, None
+        layout_issue = None
         if len(row) == 20 and re.fullmatch(r"\d+(?:\.\d+)?/\d+(?:\.\d+)?", row[5]):
             layout = "offense_header"
             points = number(row[16])
-        elif len(row) == 14 and norm(name).endswith("dst") and row[-2:] == ["", ""] and all(number(x) is not None for x in row[5:12]):
-            layout, candidate = "dst_unlabeled", number(row[11])
-        elif len(row) == 17 and row[-2:] == ["", ""] and all(number(x) is not None for x in row[5:15]):
-            layout, candidate = "kicker_unlabeled", number(row[14])
+        elif (defense and len(row) == 14) or (not defense and len(row) == 17):
+            layout, index = (SPECIAL_LAYOUTS["DEF"], 11) if defense else (SPECIAL_LAYOUTS["K"], 14)
+            points, layout_issue = special_projection(row, index)
+            field = {"schema": layout, "field_index": index, "raw": row[index], "displayed_value": row[4]}
         components = {}
         if layout == "offense_header":
             completions, attempts = (number(x) for x in row[5].split("/"))
@@ -101,7 +130,7 @@ def read_daily(raw):
         out.append({"row": i, "name": name, "team": t, "game": g,
                     "offensive_components": components,
                     "salary": number(sal), "layout": layout, "projection_fd": points,
-                    "unlabeled_fd_candidate": candidate,
+                    "defense": defense, "special_projection_field": field, "layout_issue": layout_issue,
                     "rushing_attempts": number(row[9]) if layout == "offense_header" else None,
                     "targets": number(row[13]) if layout == "offense_header" else None})
     return out
@@ -119,7 +148,7 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
     daily = read_daily(daily_raw)
     keyed = defaultdict(list)
     for d in daily:
-        key = "DST" if d["layout"] == "dst_unlabeled" else norm(d["name"])
+        key = "DST" if d["defense"] else norm(d["name"])
         keyed[(key, d["team"], d["game"])].append(d)
     contest_keys = []
     alias_receipts = []
@@ -160,22 +189,26 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
             d = matches[0]
             used.add(d["row"])
             position = p["positions"][0]
-            expected = {"DEF": "dst_unlabeled", "K": "kicker_unlabeled"}.get(position, "offense_header")
+            expected = SPECIAL_LAYOUTS.get(position, "offense_header")
             if d["layout"] != expected:
                 issues.append("position_layout_mismatch")
             if d["salary"] is None:
                 issues.append("daily_salary_missing")
             elif d["salary"] != p["salary"]:
                 issues.append("daily_salary_mismatch")
-            if d["layout"] in {"dst_unlabeled", "kicker_unlabeled"}:
-                issues.append("unlabeled_score_requires_review")
+            if d["layout_issue"]:
+                issues.append(d["layout_issue"])
             elif d["projection_fd"] is None:
                 issues.append("invalid_or_missing_score")
+        layout_matches = d is not None and "position_layout_mismatch" not in issues
+        salary_matches = layout_matches and d["salary"] == p["salary"]
+        special = d["special_projection_field"] if layout_matches else None
         output.append({**p, "daily_name": d["name"] if d else None,
                        "daily_row": d["row"] if d else None,
                        "daily_salary": d["salary"] if d else None,
-                       "projection_fd": d["projection_fd"] if d and "position_layout_mismatch" not in issues else None,
-                       "unlabeled_fd_candidate": d["unlabeled_fd_candidate"] if d and "position_layout_mismatch" not in issues else None,
+                       "projection_fd": d["projection_fd"] if layout_matches and (special is None or salary_matches) else None,
+                       "unlabeled_fd_candidate": None,
+                       **({"daily_special_projection_field": special} if special is not None else {}),
                        "rushing_attempts": d["rushing_attempts"] if d else None,
                        "targets": d["targets"] if d else None,
                        "offensive_components": d["offensive_components"] if d and "position_layout_mismatch" not in issues else {},
@@ -185,11 +218,11 @@ def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, ve
             "contest_sha256": contest_hash, "daily_sha256": daily_hash,
             "contest_players": len(pool), "eligible_players": len(active),
             "daily_rows": len(daily), "matched": sum(p["daily_row"] is not None for p in output),
-            "eligible_header_scores": sum(p["projection_fd"] is not None for p in active),
-            "eligible_unlabeled_candidates": sum(p["unlabeled_fd_candidate"] is not None for p in active),
+            "eligible_header_scores": sum(p["projection_fd"] is not None and "daily_special_projection_field" not in p for p in active),
+            "eligible_special_scores": sum(p["projection_fd"] is not None and "daily_special_projection_field" in p for p in active),
             "unused_daily_rows": [d["row"] for d in daily if d["row"] not in used],
             "certified": False, "players": output,
-            "warning": "Coverage audit only. Capture time, official availability, independent research and unlabeled fields not certified."}
+            "warning": "Coverage audit only. Special-position DAILY fields use the owner-approved layout."}
     if alias_receipts:
         report["verified_snapshot_aliases"] = alias_receipts
     return report

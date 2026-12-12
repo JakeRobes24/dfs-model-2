@@ -2,6 +2,9 @@
 from datetime import datetime, timedelta
 from collections import defaultdict
 
+ROSTER_SELECTABLE = {'confirmed_active', 'verified_team_unit'}
+ROSTER_RESOLVED = ROSTER_SELECTABLE | {'confirmed_inactive', 'contest_out_unverified'}
+
 
 def _stamp(value):
     if not isinstance(value, str):
@@ -15,12 +18,15 @@ def _stamp(value):
 def reconcile_roster(players, evidence, *, cutoff_utc):
     """Only explicit, exact-identity official game-day status can supersede stale roster labels.
 
-    Players: player_id, team, game, contest_status, roster_status. Evidence:
+    Players: player_id, team, game, contest_status, roster_status and optional
+    positions. Evidence:
     player_id, team, game, status (active/inactive), official, source, record_id,
     published_at, observed_at. Caller must attest the source and game scope.
     A publication must fall within 24 hours before cutoff. Missing status, practice
     squad elevation, or late outcomes cannot certify activity.
     A contest OUT conflict requires review; never silently unlock an entry.
+    An unflagged DST can use a positive official report for an individual on
+    its exact team and game. Record team-unit verification separately.
     """
     cutoff = _stamp(cutoff_utc)
     earliest = cutoff - timedelta(hours=24)
@@ -69,4 +75,16 @@ def reconcile_roster(players, evidence, *, cutoff_utc):
             decision = 'unresolved_requires_game_day_evidence'
         rows.append({'player_id': pid, 'roster_status': p.get('roster_status'), 'decision': decision,
                      'latest_record_ids': sorted({e['record_id'] for e in latest})})
+    active_by_team = defaultdict(set)
+    for row in rows:
+        p = pool[row['player_id']]
+        if row['decision'] == 'confirmed_active' and p.get('positions') != ['DEF']:
+            active_by_team[p['team'], p['game']].update(row['latest_record_ids'])
+    for row in rows:
+        p = pool[row['player_id']]
+        team_records = active_by_team.get((p['team'], p['game']))
+        if (p.get('positions') == ['DEF'] and row['decision'] == 'unresolved_requires_game_day_evidence'
+                and p.get('contest_status') in ('', 'unknown', None) and team_records):
+            row['decision'] = 'verified_team_unit'
+            row['team_confirmation_record_ids'] = sorted(team_records)
     return {'rows': rows, 'rejected': rejected, 'advisory_only': True}

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from nfl_contest_import import import_nfl_contest, attach_nfl_projections
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
-from nfl_roster_evidence import reconcile_roster
+from nfl_roster_evidence import ROSTER_SELECTABLE, reconcile_roster
 from nfl_candidate_receipt import build_nfl_candidate_receipt
 
 
@@ -66,7 +66,7 @@ def run_nfl_prelock_pipeline(contest_csv, projections, candidates, *,
             raise ValueError("Roster labels must use exact contest player IDs")
         roster_review = reconcile_roster([
             dict(player_id=p["player_id"], team=p["team"], game=p["game"],
-                 contest_status=p["status"], roster_status=labels.get(p["player_id"]))
+                 contest_status=p["status"], roster_status=labels.get(p["player_id"]), positions=p["positions"])
             for p in reconciled
         ], game_day_roster_evidence, cutoff_utc=cutoff_utc)
         decisions = {r["player_id"]: r["decision"] for r in roster_review["rows"]}
@@ -75,7 +75,7 @@ def run_nfl_prelock_pipeline(contest_csv, projections, candidates, *,
         contested_out = [p["player_id"] for p in reconciled
                          if decisions[p["player_id"]] == "contest_out_conflict_review"]
         uncertain_status = [p["player_id"] for p in active
-                            if decisions[p["player_id"]] != "confirmed_active"]
+                            if decisions[p["player_id"]] not in ROSTER_SELECTABLE]
         roster_conflicts = [pid for pid, decision in decisions.items()
                             if decision == "conflicting_official_status_review"]
     else:

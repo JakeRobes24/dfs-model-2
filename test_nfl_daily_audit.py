@@ -32,21 +32,25 @@ def test_verified_snapshot_alias_requires_both_original_hashes_and_explicit_opt_
         audit_nfl_daily(contest, daily + b'\n', contest_id='137123', verified_snapshot_aliases=True)
 
 class NFLDailyAuditTests(unittest.TestCase):
-    def test_full_pool_missing_preserved_and_dst_not_misread(self):
+    def test_full_pool_missing_preserved_and_dst_reads_original_baseline(self):
         result=audit_nfl_daily(sample(),export(OFF,DST),contest_id="136799")
         self.assertEqual(result["contest_players"],3)
         self.assertEqual(result["matched"],2)
         self.assertEqual(result["eligible_header_scores"],1)
         self.assertIsNone(result["players"][1]["projection_fd"])
-        self.assertEqual(result["players"][2]["unlabeled_fd_candidate"],4.9)
-        self.assertIsNone(result["players"][2]["projection_fd"])
+        self.assertIsNone(result["players"][2]["unlabeled_fd_candidate"])
+        self.assertEqual(result["players"][2]["projection_fd"],4.9)
+        self.assertEqual(result["players"][2]["daily_row"],3)
+        self.assertEqual(result["players"][2]["daily_special_projection_field"],
+                         dict(schema="dst_owner_approved",field_index=11,raw="4.9",displayed_value="1"))
+        self.assertEqual(result["players"][2]["status"],"out")
         self.assertFalse(result["certified"])
 
     def test_kicker_layout_and_la_alias(self):
         r=read_daily(export(K))[0]
         self.assertEqual(r["game"],"GB@LAR")
-        self.assertEqual(r["layout"],"kicker_unlabeled")
-        self.assertEqual(r["unlabeled_fd_candidate"],7.6)
+        self.assertEqual(r["layout"],"kicker_owner_approved")
+        self.assertEqual(r["layout_issue"],"invalid_daily_special_salary")
         self.assertIsNone(r["projection_fd"])
 
     def test_wrong_team_not_joined(self):
@@ -83,3 +87,30 @@ class NFLDailyAuditTests(unittest.TestCase):
         r=audit_nfl_daily(c,export(K),contest_id="137104")
         self.assertIn("position_layout_mismatch",r["players"][0]["issues"])
         self.assertIsNone(r["players"][0]["unlabeled_fd_candidate"])
+
+
+def test_single_game_kicker_value_rounding_matches_exact_salary_and_native_mvp():
+    header = 'Id,Nickname,Position,Roster Position,Salary,Team,Game,Injury Indicator,MVP 1.5x Salary'
+    contest = header+'\n137104-1,Trey Smack,K,MVP - 1.5X Points/AnyFLEX,6400,GB,GB@LAR,,9600'
+    valid = K.replace('N/A,N/A','$6400,1.38').replace('7.6,,','8.8,,')
+    read = audit_nfl_daily(contest,export(valid),contest_id='137104',single_game=True)
+    player, = read['players']
+    assert read['eligible_special_scores']==1 and player['projection_fd']==8.8 and player['mvp_salary']==9600
+    assert player['daily_special_projection_field']['field_index']==14
+    wrong = audit_nfl_daily(contest,export(valid.replace('$6400,1.38','$8000,1.10')),contest_id='137104',single_game=True)
+    player, = wrong['players']
+    assert player['projection_fd'] is None and 'daily_salary_mismatch' in player['issues']
+
+
+@pytest.mark.parametrize(('raw_score','value','expected'), [('0','0',0), ('-4.9','-1',-4.9), ('4.9','1.07',None),
+                                                          ('NaN','1',None), ('4.9,extra','1',None)])
+def test_exact_defense_layout_score_and_value_are_checked(raw_score, value, expected):
+    row = DST.replace('Buffalo D/ST','Buffalo Bills').replace('$4900,1,',f'$4900,{value},').replace('4.9,,',f'{raw_score},,')
+    defender = audit_nfl_daily(sample(),export(OFF,row),contest_id='136799')['players'][2]
+    assert defender['projection_fd']==expected
+
+
+def test_duplicate_defense_variants_are_held_as_one_conflicting_identity():
+    report = audit_nfl_daily(sample(),export(DST,DST.replace('Buffalo D/ST','Buffalo Bills')),contest_id='136799')
+    assert report['players'][2]['issues']==['ambiguous_identity']
+    assert report['players'][2]['projection_fd'] is None

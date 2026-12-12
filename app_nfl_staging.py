@@ -14,6 +14,7 @@ from nfl_projection_review import review_nfl_projections
 from nfl_reference_coverage import coverage_checkpoint, coverage_checkpoint_bytes
 from public_player_news_ui import news_artifact, render_public_player_news, supplemental_news_artifact
 from research_source_registry import predictive_coverage, research_checklist
+from nfl_roster_evidence import ROSTER_RESOLVED
 from slate_execution_ui import render_operator_entry_status, restore_controls, save_stage, show_checkpoint, start
 from slate_upload_session import SlateUpload, select_upload_pair
 
@@ -108,7 +109,7 @@ if contest and daily and contest_id:
         st.metric("Contest players",report["contest_players"])
         st.metric("Matched identities",report["matched"])
         st.metric("Eligible header-labeled scores",report["eligible_header_scores"])
-        st.metric("Eligible unlabeled score candidates",report["eligible_unlabeled_candidates"])
+        st.metric("Eligible owner-approved DST/K scores",report["eligible_special_scores"])
         st.warning(report["warning"])
         st.dataframe(pd.DataFrame(report["players"]),hide_index=True)
         st.download_button("Download coverage audit",json.dumps(report,indent=2),
@@ -416,7 +417,7 @@ if contest and daily and contest_id:
                     reviewed = result['review']
                     strict = reviewed['roster_review'] is not None
                     roster_ready = strict and not any(
-                        row['decision'] not in {'confirmed_active','confirmed_inactive','contest_out_unverified'}
+                        row['decision'] not in ROSTER_RESOLVED
                         for row in reviewed['roster_review']['rows'])
                     save_stage('NFL','eligibility','passed' if roster_ready else 'partial',
                                {'nfl_reviewed_roster.json':json.dumps(reviewed['roster_review']).encode()},

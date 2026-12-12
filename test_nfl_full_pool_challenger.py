@@ -186,6 +186,28 @@ def test_early_daily_draft_holds_injuries_and_never_certifies_activity(fixture_f
         optimize_reviewed_nfl(c,d,**kw,game_day_roster_evidence=roster,pre_report_provisional=True)
 
 
+def test_qualified_team_unit_uses_daily_and_never_infers_individual_activity():
+    c,d,kw = classic()
+    d += b'\nKansas City Chiefs,KC,KC@BUF,5000,1.6,20,300,2,1,0.2,0.1,8,,'
+    kw['daily_capture']['daily_sha256'] = sha256(d).hexdigest()
+    kw['evidence'] = []
+    initial = optimize_reviewed_nfl(c,d,**kw,number=1)
+    dst = '137123-9'
+    roster = [r for r in roster_rows(initial['review']['accepted_players'],inactive_id=None) if r['player_id'] != dst]
+    strict = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster)
+    reviewed = {r['player_id']:r for r in strict['review']['roster_review']['rows']}
+    assert strict['status']=='complete'
+    assert reviewed[dst]['decision']=='verified_team_unit' and not reviewed[dst]['latest_record_ids']
+    assert reviewed[dst]['team_confirmation_record_ids']==['official-1']
+    assert {'slot':'DEF','id':dst} in strict['candidates'][0]['entries']
+    assert strict['review']['accepted_players'][8]['projection_fd']==8
+    opposing = [r for r in roster if r['team']!='KC']
+    held = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=opposing)
+    assert dst in {r['player_id'] for r in held['review']['unresolved']}
+    scope = optimize_reviewed_nfl(c,d,**kw,number=1,game_day_roster_evidence=roster[:-1],confirmed_active_scope=True)
+    assert scope['status']=='scoped_partial_pool' and {'slot':'DEF','id':dst} in scope['candidates'][0]['entries']
+
+
 def test_nfl_staging_exposes_exact_single_game_alternatives():
     from streamlit.testing.v1 import AppTest
 
