@@ -21,6 +21,8 @@ SCORE_BASIS = {
     'forecast_statistic': 'mean',
     'availability_basis': 'unconditional',
 }
+PUBLISHED_BASIS = dict(scoring='FanDuel', forecast_statistic='published_fd_projection',
+                       availability_basis='undocumented')
 # These registered origins can be reviewed only when their original structured
 # export satisfies this parser. This does not assert that they offer that export
 # or that captured public reference pages qualify.
@@ -86,7 +88,12 @@ def _capture(record, scope, cutoff, audit):
         raise ValueError('capture_scope_mismatch')
     if document.get('source_url') != record['source']:
         raise ValueError('capture_source_mismatch')
-    if any(document.get(k) != v for k, v in SCORE_BASIS.items()):
+    documented_mean = all(document.get(k) == v for k, v in SCORE_BASIS.items())
+    generic_projection = (document.get('scoring') == 'FanDuel'
+                          and document.get('forecast_statistic') in (None, 'projection', 'published_fd_projection')
+                          and document.get('availability_basis') in (None, 'unknown', 'undocumented')
+                          and document.get('conditional_on_playing') in (None, False))
+    if not (documented_mean or generic_projection):
         raise ValueError('incompatible_forecast_basis')
     groups = defaultdict(list)
     for row in document['rows']:
@@ -96,7 +103,8 @@ def _capture(record, scope, cutoff, audit):
     if published is not None and stamp(published) > observed:
         raise ValueError('publication_after_retrieval')
     return dict(token=token, source=record['source'], origin=origin, family=family,
-                observed=observed, published=published, rows=groups)
+                observed=observed, published=published, rows=groups,
+                declared_basis=SCORE_BASIS if documented_mean else PUBLISHED_BASIS)
 
 
 def _value(capture, player):
@@ -111,7 +119,10 @@ def _value(capture, player):
         raise ValueError('source_identity_or_salary_mismatch')
     if capture['identities'].get(pid) != 'matched_exact_identity':
         raise ValueError('missing_or_conflicting_provider_identity')
-    if (any(row.get(k) not in (None, v) for k, v in SCORE_BASIS.items())
+    acceptable = (dict(scoring=('FanDuel',), forecast_statistic=('projection', 'published_fd_projection'),
+                       availability_basis=('unknown', 'undocumented'))
+                  if capture.get('declared_basis') == PUBLISHED_BASIS else {k: (v,) for k,v in SCORE_BASIS.items()})
+    if (any(row.get(k) not in (None, *allowed) for k, allowed in acceptable.items())
             or row.get('conditional_on_playing') not in (None, False)):
         raise ValueError('incompatible_forecast_basis')
     if any(row.get(field) not in (None, capture['published']) for field in ('published_at', 'asof_utc')):
@@ -157,18 +168,28 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
             or any(not nonempty(row.get(k)) for k in ('reviewer', 'source_family', 'basis_evidence',
                                                       'lineage_evidence', 'role_evidence', 'original_export_evidence'))):
         raise ValueError('missing_source_review')
-    if any(row.get(k) != v for k, v in SCORE_BASIS.items()):
+    basis = PUBLISHED_BASIS if row.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic'] else SCORE_BASIS
+    if any(row.get(k) != v for k, v in basis.items()):
         raise ValueError('incompatible_forecast_basis')
     family = row['source_family'].strip().casefold()
     capture = captures[row['capture_sha256']]
     if family != capture['family']:
         raise ValueError('source_family_origin_mismatch')
+    if capture.get('declared_basis') not in (None, basis):
+        raise ValueError('incompatible_forecast_basis')
+    if basis is PUBLISHED_BASIS and ((capture.get('declared_basis') != PUBLISHED_BASIS and
+            capture.get('original_format') not in {FOURFORFOUR_HTML, DFF_NFL_HTML})
+            or not all(nonempty(row.get(k)) for k in ('comparability_evidence', 'workload_evidence'))):
+        raise ValueError('published_projection_requires_original_board_and_workload_review')
     lineages = row.get('projection_lineages')
     if (not isinstance(lineages, list) or not lineages
             or any(not nonempty(item) or not norm(item) or _baseline_lineage(item)
                    or norm(item) in {'unknown', 'unverified'} for item in lineages)):
         raise ValueError('unverified_independent_lineage')
     source_row = _value(capture, player)
+    if basis is PUBLISHED_BASIS and norm(source_row.get('provider_injury_note') or '') in {
+            'out', 'inactive', 'ir', 'injuredreserve', 'doubtful', 'questionable', 'q', 'd', 'o'}:
+        raise ValueError('published_projection_has_unresolved_source_availability')
     value = source_row['projection_fd']
     if 'captured_projection_fd' in row and row['captured_projection_fd'] != value:
         raise ValueError('review_value_differs_from_original')
@@ -202,6 +223,8 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                 projection_lineages=sorted({norm(item) for item in lineages}),
                 original_export_evidence=row['original_export_evidence'],
                 provenance='operator_reviewed_original_export',
+                **(dict(PUBLISHED_BASIS, comparability_evidence=row['comparability_evidence'],
+                        workload_evidence=row['workload_evidence']) if basis is PUBLISHED_BASIS else {}),
                 **({'original_format': capture['original_format'],
                     'provider_components': source_row['components']}
                    if 'original_format' in capture else {}))
@@ -228,7 +251,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
     baseline_reviews = {}
     for decision in bundle.get('baseline_reviews', []):
         pid = decision.get('player_id')
-        if (pid not in players or pid in baseline_reviews or decision.get('decision') != 'use_reviewed_mean'
+        if (pid not in players or pid in baseline_reviews or decision.get('decision') not in
+                {'use_reviewed_mean', 'use_reviewed_projection'}
                 or not valid_points(decision.get('daily_fd'))
                 or decision['daily_fd'] != players[pid]['projection_fd']
                 or not isinstance(decision.get('source_record_ids'), list)
@@ -305,6 +329,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
         shared_lineage = len(lineages) != len(set(lineages))
         samples = [value['projection_fd'] for value in distinct]
         spread = max(samples) - min(samples)
+        uncertain_basis = any(item.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic'] for item in distinct)
         approval = approvals.get(pid)
         reviewed = approval and sorted(approval['source_record_ids']) == sorted(
             item['source_record_id'] for item in distinct)
@@ -316,7 +341,14 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                     'moderate_agreement_needs_review' if spread <= 4 else
                     'deeper_disagreement_reviewed' if reviewed and nonempty(approval.get('disagreement_evidence'))
                     else 'heightened_scrutiny_required')
-        qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed'}
+        if uncertain_basis and decision in {'strong_agreement', 'moderate_agreement_reviewed', 'moderate_agreement_needs_review',
+                                            'deeper_disagreement_reviewed', 'heightened_scrutiny_required'}:
+            if spread <= 2 and baseline_reviews.get(pid, {}).get('decision') == 'use_reviewed_projection':
+                decision = 'strong_published_projection_consensus'
+            else:
+                decision = 'published_projection_requires_strong_agreement_and_daily_baseline'
+        qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed',
+                                 'strong_published_projection_consensus'}
         if pid in baseline_reviews:
             baseline = baseline_reviews[pid]
             expected_ids = sorted(item['source_record_id'] for item in distinct)

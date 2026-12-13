@@ -93,7 +93,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         new_review = reviewed_gaps['rows'].get(pid) if reviewed_gaps else None
         if score is not None and new_review is not None and new_review.get('reviewed_baseline_fd') is not None:
             score = new_review['reviewed_baseline_fd']
-            origin = 'reviewed_independent_mean_baseline'
+            origin = ('reviewed_published_projection_baseline'
+                      if new_review['decision'] == 'strong_published_projection_consensus'
+                      else 'reviewed_independent_mean_baseline')
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
             score_records = [record['source_record_id'] for record in records]

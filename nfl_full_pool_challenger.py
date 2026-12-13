@@ -70,18 +70,22 @@ def reviewed_mean_effects(result):
         original = row.get('baseline_review', {}).get('daily_fd')
         reviewed_value = row.get('reviewed_baseline_fd') if original is not None else row['reviewed_gap_fd']
         applied = bool(score and score['score_origin'] in {'reviewed_independent_mean_gap',
-                                                          'reviewed_independent_mean_baseline'})
+                                                          'reviewed_independent_mean_baseline',
+                                                          'reviewed_published_projection_baseline'})
         if applied and (score['projection_fd'] != reviewed_value or
                         set(score['score_source_record_ids']) != {r['source_record_id'] for r in row['source_records']}):
             raise ValueError('Native NFL reviewed score does not reconcile to the reviewed mean evidence')
         seats = [dict(candidate_id=candidate, slot=slot,
                       objective_fd=score['projection_fd'] * (1.5 if slot == 'MVP' else 1))
                  for candidate, slot in slots.get(pid, [])] if applied else []
+        semantic = ({'native_mean_fd': None, 'native_published_projection_fd': score['projection_fd']}
+                    if applied and score['score_origin'] == 'reviewed_published_projection_baseline'
+                    else {'native_mean_fd': score['projection_fd'] if applied else None})
         effects.append(dict(player_id=pid, mean_review=row['decision'], source_records=row['source_records'],
                             original_daily_fd=original, reviewed_gap_fd=row['reviewed_gap_fd'],
                             reviewed_baseline_fd=row.get('reviewed_baseline_fd'),
                             delta_fd=reviewed_value-original if applied and original is not None else None,
-                            applied_to_score=applied, native_mean_fd=score['projection_fd'] if applied else None,
+                            applied_to_score=applied, **semantic,
                             native_hold=held.get(pid), optimizer_seats=seats))
     return dict(players=effects, rejected_evidence=review['rejected_evidence'])
 
@@ -244,12 +248,12 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         holds = {row['player_id']: row['reason'] for row in report['unresolved']}
         held = sorted(holds)
         out['execution_settings']['pre_report_provisional'] = True
-        has_reviewed_means = any(row['score_origin'].startswith('reviewed_independent_mean_')
+        has_reviewed_means = any(row['score_origin'].startswith(('reviewed_independent_mean_', 'reviewed_published_projection_'))
                                  for row in report['accepted_players'])
         out['scoped_fallback'] = dict(reason='pre_report_reviewed_means' if has_reviewed_means else 'pre_report_daily_only', held_ids=held,
                                      held_reasons=dict(Counter(holds.values())), full_pool_review_ready=False,
                                      official_availability_pending=True)
-        out['warning'] = ('Early provisional lineups with reviewed independent means. ' if has_reviewed_means
+        out['warning'] = ('Early provisional lineups with reviewed independent projections. ' if has_reviewed_means
                           else 'Early provisional DAILY lineups. ')
         out['warning'] += 'Official activity is unverified and must be reviewed when reports arrive.'
     if confirmed_active_scope:

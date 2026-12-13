@@ -126,3 +126,21 @@ def test_explicit_fractional_disagreement_resolves_only_in_its_documented_band(h
     refs = [documented(DFF, 32, 'daily-fantasy-fuel', 'a', decision),
             documented(ROTOGRINDERS, high, 'rotogrinders', 'b', decision)]
     assert review(refs).agreement_weight == (.20 if adjusted else 0)
+
+
+def test_published_projections_can_supersede_daily_without_becoming_means():
+    refs = [documented(DFF, 44, 'daily-fantasy-fuel', 'a', 'supersede_daily'),
+            documented(ROTOGRINDERS, 45, 'rotogrinders', 'b', 'supersede_daily')]
+    for row in refs:
+        row.update(forecast_statistic='published_fd_projection', projection_basis='undocumented')
+        row['registered_review'].update(comparability_evidence='Same FanDuel scoring and game',
+                                        workload_evidence='Exact controlled rotation and availability')
+    scored = review(refs)
+    assert scored.adjusted_fd_points == 44.5 and scored.projected_fd_points == 31.2
+    assert 'published FD projections' in scored.projection_method
+    votes = json.loads(scored.agreement_evidence_json)['lanes']['points'][0]['votes']
+    assert all(vote['statistic'] == 'published_fd_projection' and not vote['documented_expectation'] for vote in votes)
+    for changes in (dict(points=47), dict(conditional_on_playing=True), dict(forecast_statistic='overall_median')):
+        assert review([refs[0], dict(refs[1], **changes)]).agreement_weight == 0
+    assert review(refs, strict=True).adjusted_fd_points == 31.2
+    assert not review(refs, missing=True).agreement_weight

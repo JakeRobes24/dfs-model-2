@@ -6,6 +6,7 @@ import math
 import json
 import pandas as pd
 from evidence import publication_times
+from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
 from slate_research import match_public, match_opponent_reference
 
 # Explicit field semantics: partial component estimates are not complete FD scores.
@@ -109,8 +110,10 @@ def numerical_review_queue(references, points, captures, windows, pool, slate, c
         if pd.isna(published) or not pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved:
             continue
         for metric, field in (('points', 'points'), ('p85', 'fd_p85')):
+            definition = str(row.get('forecast_statistic') or '').casefold()
             if (metric not in metrics or row.get(field) is None or row.get('published_at') is None
-                    or metric == 'points' and row.get('forecast_statistic') in {'overall_median', 'conditional_median'}):
+                    or metric == 'points' and (row.get('conditional_on_playing') is True or
+                        any(tag in definition for tag in ('median', 'percentile', 'conditional', 'p85')))):
                 continue
             records.append(dict(provider=provider, metric=metric, value=row[field], fanduel_id=row['fanduel_id'],
                 player=row['player'], team=row['team'], game=row['game'], source=row['source'],
@@ -174,8 +177,16 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
             if not str(decision.get('cache_and_update_evidence') or '').strip():
                 raise ValueError('An undated NBA forecast requires a documented observed update interval.')
             review.update(snapshot_window=row['snapshot_window'], cache_and_update_evidence=decision['cache_and_update_evidence'])
-        result.append(dict(row, platform='FanDuel', slate_date=slate.isoformat(), projection_basis='unconditional',
-                           conditional_on_playing=False, numerical_capture=captures[row['capture_sha256']], review=review,
-                           forecast_statistic={'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[row['metric']]))
+        statistic = {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[row['metric']]
+        basis, conditional = 'unconditional', False
+        if decision.get('forecast_definition') == 'published_projection':
+            if (row['metric'] != 'points' or action != 'supersede_daily' or any(not (decision.get(k) or '').strip()
+                    for k in ('comparability_evidence', 'workload_evidence'))):
+                raise ValueError('Published NBA projections require documented comparability, workload and an explicit consensus review.')
+            basis, conditional, statistic = 'undocumented', None, PUBLISHED_FD_PROJECTION
+            review.update(comparability_evidence=decision['comparability_evidence'], workload_evidence=decision['workload_evidence'])
+        result.append(dict(row, platform='FanDuel', slate_date=slate.isoformat(), projection_basis=basis,
+                           conditional_on_playing=conditional, numerical_capture=captures[row['capture_sha256']],
+                           review=review, forecast_statistic=statistic))
         seen.add(token)
     return result

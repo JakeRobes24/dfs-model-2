@@ -7,7 +7,7 @@ import pytest
 
 from nfl_daily_audit import audit_nfl_daily
 from nfl_full_pool_challenger import optimize_reviewed_nfl
-from nfl_reviewed_evidence import REVIEWED_EXPORT_ORIGINS, SCORE_BASIS
+from nfl_reviewed_evidence import PUBLISHED_BASIS, REVIEWED_EXPORT_ORIGINS, SCORE_BASIS
 from test_nfl_full_pool_challenger import classic, single
 
 
@@ -165,6 +165,41 @@ def test_deep_source_spread_requires_a_separate_documented_resolution():
     output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
     assert output['review']['reviewed_gap_evidence']['rows'][pid]['reviewed_gap_fd'] == 27.5
     assert pid in output['candidates'][0]['player_ids']
+
+
+@pytest.mark.parametrize(('second', 'statistic', 'expected'), [(18.8, 'projection', 18.7),
+    (22, 'projection', 6.7), (18.8, 'median', 6.7)])
+def test_published_projection_baseline_preserves_uncertainty(second, statistic, expected):
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, _, row = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,6.7,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    bundle['captures'], bundle['rows'] = [], []
+    for family, value, definition in (('alpha', 18.6, 'projection'), ('beta', second, statistic)):
+        original = capture(args, row, value, f'{family}.example', '2026-11-26T14:00:00Z', '2026-11-26T13:30:00Z')
+        doc = json.loads(base64.b64decode(original['payload_b64']))
+        doc.update(forecast_statistic=definition, availability_basis='undocumented')
+        raw = json.dumps(doc).encode()
+        original.update(sha256=digest(raw), payload_b64=base64.b64encode(raw).decode())
+        reviewed = dict(source_row(pid, original, family), **PUBLISHED_BASIS,
+                        comparability_evidence='Exact original schedule and FD scoring',
+                        workload_evidence='Verified same role and workload scenario')
+        bundle['captures'].append(original)
+        bundle['rows'].append(reviewed)
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=6.7, decision='use_reviewed_projection',
+        reviewer='Control reviewer', reason='Retain original forecast and review supporting workload',
+        daily_conflict_evidence='Independent board roles explain the substantial baseline conflict.',
+        source_record_ids=[row['capture_sha256'] for row in bundle['rows']])]
+    args['game_day_roster_evidence'] = []
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle,
+                                   pre_report_provisional=True)
+    assert next(r['projection_fd'] for r in output['review']['accepted_players'] if r['player_id']==pid) == pytest.approx(expected)
+    effects, = reviewed_mean_effects(output)['players']
+    assert effects['native_mean_fd'] is None
+    if expected != 6.7:
+        assert effects['native_published_projection_fd'] == pytest.approx(18.7)
+        assert effects['optimizer_seats'] and effects['source_records'][0]['availability_basis']=='undocumented'
 
 
 @pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [

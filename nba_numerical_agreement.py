@@ -18,6 +18,7 @@ UNDOCUMENTED = 0.10
 UNCERTAIN = {'o', 'out', 'd', 'doubtful', 'q', 'questionable', 'gtd', 'inactive', 'suspended'}
 UNKNOWN = {'', 'unknown', 'unspecified', 'unverified', 'undocumented'}
 EXPECTATION = {'mean', 'expected_value', 'expected_points', 'expected_minutes', 'average'}
+PUBLISHED_FD_PROJECTION = 'published_fd_projection'
 
 
 def _tag(value):
@@ -50,6 +51,9 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
     # with a false attestation. The label never upgrades the documentation.
     verified = (basis == 'unconditional' and (reviewed or row.get('fallback_basis_attested') is not False)
                 and expectation)
+    comparable = (reviewed and channel == 'points' and statistic == PUBLISHED_FD_PROJECTION
+                  and basis == 'undocumented' and all(str(row['registered_review'].get(key) or '').strip()
+                    for key in ('comparability_evidence', 'workload_evidence')))
     probability = _number(row.get('play_probability'))
     witness = (channel == 'points' and family == 'propsims' and statistic == 'overall_median'
                and basis == 'unconditional' and row.get('fallback_basis_attested') is not False
@@ -61,6 +65,8 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
                   statistic=statistic or 'undocumented', documented_expectation=verified,
                   play_probability=float(probability) if isfinite(probability) else None,
                   role='corroboration_only' if witness else 'estimate')
+    if comparable:
+        report['reviewed_published_projection'] = True
     expected_url = (f"{row['source']}/{as_of.date().isoformat()}" if family == 'nba-house' and not reviewed else row['source'])
     timing_basis = row.get('timing_basis', 'publication') if reviewed else 'publication'
     observed = row.get('observed_freshness') if reviewed else None
@@ -92,7 +98,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
           or _tag(row.get('evidence_status')) in {'unreliable', 'incompatible', 'rejected', 'conflicted'}
           or row.get('reliable') is False or basis not in UNKNOWN | {'unconditional'}):
         reason = 'Explicitly conditional, unreliable or incompatible evidence'
-    elif channel == 'points' and not expectation and statistic not in UNKNOWN and not witness:
+    elif channel == 'points' and not (expectation or witness or comparable) and statistic not in UNKNOWN:
         reason = 'Non-mean statistic is incompatible with a direct FD adjustment'
     elif channel == 'minutes' and statistic not in EXPECTATION | UNKNOWN | {'overall_median'}:
         reason = 'Incompatible workload statistic'
@@ -102,6 +108,8 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
     elif _tag(row.get('status')) in UNCERTAIN or (row.get('play_probability') is not None
                                                   and not 0.90 <= probability <= 1):
         reason = 'Source indicates availability risk'
+    elif comparable:
+        reason = 'Eligible published projection for explicit strong consensus only'
     elif witness:
         reason = 'Eligible high-participation median for corroboration only'
     else:
@@ -118,7 +126,8 @@ def agreement_band(spread):
 
 def _documented_resolution(votes):
     """Bind any exception to comparable, independently reviewed original values."""
-    if not all(row['documented_expectation'] and row['role'] == 'estimate' for row in votes):
+    if not all((row['documented_expectation'] or row.get('reviewed_published_projection')) and
+               row['role'] == 'estimate' for row in votes):
         return None
     reviews = [row.get('review') or {} for row in votes]
     choices = {review.get('agreement_decision') for review in reviews}
@@ -182,11 +191,15 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
         return None, 'Source spread exceeds three and requires review'
     estimate = float(median(row['value'] for row in targets))
     reviewed_replacement = resolution == 'supersede_daily' and band == 'strong'
+    published_projection = any(row.get('reviewed_published_projection') for row in votes)
+    if published_projection and not reviewed_replacement:
+        return None, 'Published projections require documented strong consensus before superseding DAILY'
     if abs(estimate - baseline) >= max_gap and not reviewed_replacement:
         return None, 'Consensus differs materially from DAILY and requires review'
     if reviewed_replacement:
         return dict(estimate=estimate, weight=1.0, spread=spread, votes=votes,
-                    method='reviewed_consensus', review_band=band), ''
+                    method='reviewed_consensus', review_band=band,
+                    published_projection=published_projection), ''
     if native_median:
         workload = independent_workload_median(values)
         if workload is None:
@@ -278,7 +291,9 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                     points = player.fppm * estimate if channel == 'minutes' else estimate
                     result.at[i, 'adjusted_fd_points'] = points
                     result.at[i, 'blended_fd_points'] = points if channel == 'points' else float('nan')
-                    result.at[i, 'projection_method'] = f'Reviewed independent {channel} median'
+                    result.at[i, 'projection_method'] = ('Reviewed consensus of published FD projections'
+                                                         if chosen['published_projection'] else
+                                                         f'Reviewed independent {channel} median')
                     result.at[i, 'blend_status'] = f'Reviewed {channel} consensus supersedes DAILY'
                     result.at[i, 'agreement_channel'] = channel
                     result.at[i, 'agreement_weight'] = weight
