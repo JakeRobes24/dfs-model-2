@@ -180,17 +180,27 @@ def reviewed_window(row, windows):
     return w
 
 
-def point_time(row):
-    """Native ordinary-point time proxy only; never label it publication or fallback."""
+def metric_time(row, metric, value_field):
+    """Use a verified observation lower bound without inventing publication."""
     if row.get('timing_basis')=='observed_change_window':
+        from nba_registered_provider import CAPABILITIES, family_for_provider_url
+
         w=row.get('snapshot_window') or {};review=row.get('registered_review') or {}
-        if (row.get('registered_review_family')=='lineupexperts' and pd.isna(row.get('published_at'))
-            and row.get('fallback_basis_attested') is False and review.get('snapshot_window')==w
-            and w.get('review_eligible') is True and w.get('value')==row.get('points')
+        cap=CAPABILITIES.get(w.get('provider'))
+        if (cap and metric in cap[2] and row.get('registered_review_family')==cap[1]
+            and family_for_provider_url(row.get('source'))==cap[1] and pd.isna(row.get('published_at'))
+            and (metric!='points' or row.get('fallback_basis_attested') is False)
+            and review.get('snapshot_window')==w and w.get('raw_reparsed') is True
+            and w.get('review_eligible') is True and w.get('metric')==metric and w.get('value')==row.get(value_field)
             and w.get('fanduel_id')==row.get('fanduel_id') and w.get('source')==row.get('source')):
             return w.get('lower_bound')
         return None
     return row.get('published_at',row.get('observed_at'))
+
+
+def point_time(row):
+    """Native ordinary-point freshness; fallback still requires publication."""
+    return metric_time(row, 'points', 'points')
 
 
 def apply_news_windows(windows,pool,notes,slate,cutoff):
@@ -227,7 +237,7 @@ def verify_snapshot_effects(rows,scores):
     import json
     by_id=scores.set_index('fanduel_id');results=[]
     for r in rows:
-        if r.get('snapshot_window') is None:continue
+        if r.get('snapshot_window') is None or r.get('metric') != 'points':continue
         pid=r['fanduel_id'];w=r['snapshot_window'];scored=by_id.loc[pid] if pid in by_id.index else None
         refs=json.loads(scored['projection_sources_json']) if scored is not None else []
         matches=[x for x in refs if x.get('source')==r['source'] and x.get('timing_basis')=='observed_change_window' and x.get('snapshot_window')==w and abs(float(x['points'])-float(r['value']))<1e-8]

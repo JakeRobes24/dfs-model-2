@@ -98,7 +98,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         elif not match_public(pool,[r],slate=slate) or _number(r.get('salary'),0,60000)!=float(ids.loc[pid,'salary']): reason='Contest player/team/game/salary mismatch'
         elif n is None or r.get('projection_basis')!='unconditional' or r.get('conditional_on_playing') is not False: reason='Invalid value or conditional/unknown role basis'
         elif r.get('forecast_statistic') != {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[metric]: reason='Wrong metric semantics'
-        elif r.get('snapshot_window') is not None and (window is None or (not agreement and (provider!='LineupExperts' or metric!='points'))): reason='Unverified observation window'
+        elif r.get('snapshot_window') is not None and (window is None or (not agreement and metric not in {'points', 'p85'})): reason='Unverified observation window'
         elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
         elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
         elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
@@ -126,7 +126,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         clean_capture={k:v for k,v in capture.items() if k!='payload_b64'}
         common=dict(fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],source=source,slate_date=slate.isoformat(),published_at=pub.isoformat(),observed_at=pub.isoformat(),retrieved_at=seen.isoformat(),projection_basis='unconditional',conditional_on_playing=False,registered_review_family=cap[1],numerical_capture=clean_capture,registered_review=review)
         if window:
-            common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window', snapshot_window=window)
+            common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window',
+                          snapshot_window=window, observed_freshness=window)
         if agreement and observed is not None:
             common['observed_freshness'] = observed
         if agreement:

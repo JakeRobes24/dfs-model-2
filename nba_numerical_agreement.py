@@ -33,6 +33,8 @@ def _number(value):
 
 def _vote(row, channel, family, as_of, news, *, reviewed=False):
     supplied_capture = row.get('numerical_capture')
+    if supplied_capture is None and reviewed:
+        supplied_capture = row.get('reviewed_capture')
     capture = supplied_capture if isinstance(supplied_capture, dict) else {}
     value = _number(row.get(channel))
     basis = _tag(row.get('projection_basis') or capture.get('projection_basis'))
@@ -174,10 +176,20 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     for channel, rows in [('points', projections), ('minutes', evidence)]:
         for row in rows:
             family = families[channel].get(row.get('source'))
+            registered_point = (channel == 'points' and isinstance(row.get('reviewed_capture'), dict)
+                                and isinstance(row.get('registered_review'), dict)
+                                and row.get('registered_review_family'))
+            if registered_point:
+                from nba_registered_provider import family_for_provider_url
+
+                if family_for_provider_url(row.get('source')) != registered_point:
+                    continue
+                family = registered_point
             if family is None or row.get(channel) is None:
                 continue
             pid = row['fanduel_id']
-            checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid)))
+            checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid),
+                                               reviewed=bool(registered_point)))
     if reviewed_inputs is not None:
         notes, points, audit = reviewed_inputs
         for channel, rows in [('points', points), ('minutes', notes)]:
