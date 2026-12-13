@@ -1,0 +1,126 @@
+"""Opt-in NBA regular and experimental portfolio using the native solver."""
+from hashlib import sha256
+from io import BytesIO
+from itertools import combinations
+import json
+
+import numpy as np
+import pandas as pd
+
+from model import (is_single_game, optimize, optimizer_pool_report, reconcile_entered_lineup,
+                   roster_overlap_cap, slot_labels, validate_roster_teams)
+from nba_scoring_inputs import replay_scoring_inputs
+from nba_simulation import simulate_nba
+from slate_execution import POLICY
+
+
+def strict_scoring_receipt(agreement):
+    """Replay the shared reviewed inputs with the established strict policy."""
+    receipt = json.loads(agreement)
+    if receipt.get('numerical_policy') != 'agreement':
+        raise ValueError('The experimental portfolio requires an agreement scoring receipt.')
+    return json.dumps({key: value for key, value in receipt.items()
+                       if key != 'numerical_policy' and not key.startswith('agreement_')}).encode()
+
+
+def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision):
+    """Generate two strict mean and two agreement conditional-P85 candidates.
+
+    The caller enforces live game locks. The exact frozen inputs are retained
+    for historical replay. Individual P85 sums are an objective input, while
+    lineup percentiles come from summing each common draw.
+    """
+    regular_data = json.loads(strict)
+    common = json.loads(strict_scoring_receipt(agreement))
+    if regular_data.pop('numerical_policy', 'strict') != 'strict' or regular_data != common:
+        raise ValueError('Both lanes must use identical original inputs, review evidence and cutoff.')
+
+    regular, _ = replay_scoring_inputs(strict, contest, daily, slate, expected_model_revision=revision)
+    experimental, _ = replay_scoring_inputs(agreement, contest, daily, slate, expected_model_revision=revision)
+    if is_single_game(experimental):
+        raise ValueError('The two-policy portfolio has been validated for NBA classic contests.')
+    if not regular[['fanduel_id', 'eligible', 'prelock_status']].equals(
+            experimental[['fanduel_id', 'eligible', 'prelock_status']]):
+        raise ValueError('The two policies must use the same official availability.')
+
+    policy = POLICY['NBA']
+    overlap = roster_overlap_cap(experimental, policy['max_overlap'])
+    solver = dict(number=2, max_overlap=overlap, exclude_uncertain=policy['exclude_low_confidence'],
+                  time_budget_seconds=policy['initial_solver_seconds'])
+    selectable = optimizer_pool_report(experimental, exclude_uncertain=solver['exclude_uncertain'])
+    support = experimental.loc[selectable.solver_decision.eq('selectable')].sort_values('fanduel_id')
+    projections = support[['fanduel_id', 'adjusted_minutes', 'adjusted_fd_points']].rename(
+        columns={'adjusted_minutes': 'projected_minutes', 'adjusted_fd_points': 'projected_fd_points'})
+    history = pd.read_csv(BytesIO(training))
+    seed, count = policy['simulation_seed'], policy['simulation_draws']
+    primary = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed)
+    sensitivity = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed + 1)
+    p85 = np.quantile(primary.fd_points, .85, axis=0)
+    objectives = projections.assign(individual_conditional_p85=p85, experimental_objective=(
+        policy['mean_points_weight'] * projections.projected_fd_points
+        + policy['reviewed_ceiling_weight'] * p85))
+    weighted = experimental.merge(objectives[['fanduel_id', 'experimental_objective']],
+                                  on='fanduel_id', how='left', validate='one_to_one')
+    primary_rosters = optimize(regular, **solver)
+    if primary_rosters.empty or primary_rosters.lineup.nunique() != 2 or not primary_rosters.solver_optimal.all():
+        raise ValueError('The regular solve did not prove two legal lineups.')
+    regular_sets = [set(roster.fanduel_id) for _, roster in primary_rosters.groupby('lineup')]
+    other_rosters = optimize(weighted, **solver, objective_column='experimental_objective',
+                             portfolio_rosters=regular_sets)
+    if other_rosters.empty or other_rosters.lineup.nunique() != 2 or not other_rosters.solver_optimal.all():
+        raise ValueError('The experimental solve did not prove two legal lineups.')
+    rosters = pd.concat([primary_rosters.assign(lane='regular'),
+                         other_rosters.assign(lineup=other_rosters.lineup + 2, lane='experimental')],
+                        ignore_index=True)
+    grouped = list(rosters.groupby('lineup', sort=True))
+    for (_, left), (_, right) in combinations(grouped, 2):
+        if len(set(left.fanduel_id) & set(right.fanduel_id)) > overlap:
+            raise ValueError('The combined portfolio violates the established overlap.')
+
+    names = experimental.set_index('fanduel_id')
+    scores = objectives.set_index('fanduel_id')
+    totals, upload, ordered = [], [], []
+    for number, roster in grouped:
+        model_pool = regular if number <= 2 else experimental
+        native = reconcile_entered_lineup(model_pool, roster[['slot', 'fanduel_id']])
+        validate_roster_teams(model_pool, roster.fanduel_id, require_teams=True)
+        ids = native.fanduel_id.tolist()
+        roster = roster.set_index('fanduel_id').loc[ids].reset_index()
+        if native.slot.tolist() != roster.slot.tolist() or native.salary.tolist() != roster.salary.tolist():
+            raise ValueError('Returned roster disagrees with original slot eligibility or salaries.')
+        indices = primary.fanduel_ids.get_indexer(ids)
+        if np.any(indices < 0):
+            raise ValueError('A candidate lacks same-support conditional outcomes.')
+        draws = primary.fd_points[:, indices].sum(axis=1)
+        heldout = sensitivity.fd_points[:, indices].sum(axis=1)
+        totals.append(dict(lineup=int(number), lane=roster.lane.iloc[0], salary=int(native.salary.sum()),
+                           native_mean=float(native.adjusted_fd_points.sum()),
+                           common_agreement_mean=float(scores.loc[ids, 'projected_fd_points'].sum()),
+                           experimental_objective=float(scores.loc[ids, 'experimental_objective'].sum()),
+                           sum_individual_p85=float(scores.loc[ids, 'individual_conditional_p85'].sum()),
+                           lineup_p85=float(np.quantile(draws, .85)), lineup_p90=float(np.quantile(draws, .9)),
+                           heldout_seed_lineup_p90=float(np.quantile(heldout, .9))))
+        ordered.append(roster.assign(entry_slot=slot_labels(model_pool)))
+        upload.append([f'{pid}:{names.at[pid, "fanduel_name"]}' for pid in ids])
+    rosters = pd.concat(ordered, ignore_index=True)
+    rosters['team'] = rosters.fanduel_id.map(names.team)
+    rosters['game'] = rosters.fanduel_id.map(names.game)
+
+    receipts = dict(revision=revision, cutoff=common['as_of'], policy_sha256=common['policy_sha256'],
+                    objective='experimental_played_conditional_p85', conditional_on_playing=True,
+                    independently_calibrated=False, entered=False, live_entry_certified=False,
+                    simulated_players=len(projections), draws=count, seed=seed, heldout_seed=seed + 1,
+                    mean_weight=policy['mean_points_weight'], p85_weight=policy['reviewed_ceiling_weight'],
+                    max_overlap=overlap, input_sha256={key: sha256(raw).hexdigest() for key, raw in
+                        dict(contest=contest, daily=daily, strict=strict, agreement=agreement, training=training).items()})
+    binary = BytesIO()
+    np.savez_compressed(binary, ids=primary.fanduel_ids.to_numpy(dtype=str), fd_points=primary.fd_points,
+                        heldout_fd_points=sensitivity.fd_points)
+    return {'nba_portfolio_settings.json': (json.dumps(receipts, indent=2, sort_keys=True) + '\n').encode(),
+            'nba_portfolio_candidates.csv': rosters.to_csv(index=False).encode(),
+            'nba_portfolio_totals.csv': pd.DataFrame(totals).to_csv(index=False).encode(),
+            'nba_portfolio_fanduel.csv': pd.DataFrame(upload, columns=ordered[0].slot).to_csv(index=False).encode(),
+            'nba_portfolio_objectives.csv': objectives.to_csv(index=False).encode(),
+            'nba_portfolio_draws.npz': binary.getvalue(),
+            'nba_portfolio_strict_inputs.json': strict, 'nba_portfolio_agreement_inputs.json': agreement,
+            'nba_portfolio_training.csv': training}

@@ -211,6 +211,35 @@ def test_injury_history_reaches_behind_two_repeated_reports(monkeypatch):
     assert events.groupby('fanduel_id').observed_at.max().to_dict() == {PLAYER: stamps[3], '100-2': stamps[2]}
 
 
+def test_injury_report_continuation_preserves_team_across_page_decorations(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from slate_research import injury_records
+
+    def page(rows):
+        words = [dict(text=text, x0=x, top=top) for top, (_, row) in enumerate(rows) for text, x in row]
+        lines = [dict(text=text, top=top) for top, (text, _) in enumerate(rows)]
+        # Use separate vertical bands matching the PDF's physical rows.
+        for record in [*words, *lines]:
+            record['top'] *= 20
+        return SimpleNamespace(extract_text_lines=lambda **_: lines, extract_words=lambda **_: words)
+
+    first = page([('Matchup Team Player Name Current Status Reason',
+                   [('Matchup', 200), ('Team', 264), ('Player', 425), ('Current', 585), ('Reason', 666)]),
+                  ('First injury', [('11/24/2026', 23), ('BOS@ATL', 201), ('BOS', 265),
+                                    ('Example,', 426), ('First', 460), ('Out', 586)]),
+                  ('Page 1 of 2', [('Page', 398), ('1', 420), ('of', 427), ('2', 438)])])
+    second = page([('Injury Report: 11/24/26 03:30 PM', [('Injury Report:', 350)]),
+                   ('Continued injury', [('Example,', 426), ('Second', 460), ('Out', 586)]),
+                   ('New team', [('ATL', 265), ('Example,', 426), ('Third', 460), ('Available', 586)])])
+    monkeypatch.setattr('slate_research.pdfplumber.open', lambda _: nullcontext(SimpleNamespace(pages=[first, second])))
+    rows = injury_records(b'fixture', NOW.date(), NOW, 'official')
+    assert [(row['player'], row['team'], row['game'], row['status']) for row in rows] == [
+        ('First Example', 'BOS', 'BOS@ATL', 'out'), ('Second Example', 'BOS', 'BOS@ATL', 'out'),
+        ('Third Example', 'ATL', 'BOS@ATL', 'available')]
+
+
 def test_latest_official_injury_report_retries_transient_failures_at_the_same_cutoff(monkeypatch):
     calls = []
     stamp = pd.Timestamp('2026-11-24T20:30:00Z')
