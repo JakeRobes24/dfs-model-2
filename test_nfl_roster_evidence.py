@@ -1,5 +1,8 @@
+import csv
+from io import StringIO
+
 import pytest
-from nfl_roster_evidence import reconcile_roster
+from nfl_roster_evidence import OFFICIAL_REVIEW_FIELDS, read_official_roster_review, reconcile_roster
 
 CUTOFF = '2026-11-29T18:00:00Z'
 P = {'player_id':'137125-1','team':'ATL','game':'ATL@MIN','contest_status':'','roster_status':'DEV'}
@@ -49,3 +52,26 @@ def test_recent_observation_does_not_rehabilitate_prior_matchup_report():
     audit = result([stale])
     assert audit['rejected'][0]['reason'] == 'stale_game_day_status'
     assert audit['rows'][0]['decision'] == 'unresolved_requires_game_day_evidence'
+
+
+def test_official_roster_review_binds_status_to_exact_identity_and_time():
+    def upload(**changes):
+        row = {k: E.get(k, '') for k in OFFICIAL_REVIEW_FIELDS}
+        row.update(source='https://www.nfl.com/news/game-day-roster', reviewer='operator',
+                   explicit_status_evidence='Player listed active in the official game-day roster')
+        row.update(changes)
+        stream = StringIO(newline='')
+        writer = csv.DictWriter(stream, OFFICIAL_REVIEW_FIELDS)
+        writer.writeheader()
+        writer.writerow(row)
+        return read_official_roster_review(stream.getvalue().encode(), [P], cutoff_utc=CUTOFF)
+
+    assert decision(upload()) == 'confirmed_active'
+    assert decision(upload(status='')) == 'unresolved_requires_game_day_evidence'
+    assert decision(upload(status='inactive')) == 'confirmed_inactive'
+    with pytest.raises(ValueError, match='official HTTPS'):
+        upload(source='https://nfl.com.news.example/roster')
+    with pytest.raises(ValueError, match='identity_mismatch'):
+        upload(game='ATL@BUF')
+    with pytest.raises(ValueError, match='post_cutoff'):
+        upload(observed_at='2026-11-29T19:00:00Z')

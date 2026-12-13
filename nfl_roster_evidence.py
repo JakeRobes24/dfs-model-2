@@ -1,9 +1,16 @@
 """Advisory game-day roster reconciliation; never changes a frozen projection."""
 from datetime import datetime, timedelta
 from collections import defaultdict
+import csv
+from io import StringIO
+from urllib.parse import urlsplit
+
+from nfl_daily_audit import game
 
 ROSTER_SELECTABLE = {'confirmed_active', 'verified_team_unit'}
 ROSTER_RESOLVED = ROSTER_SELECTABLE | {'confirmed_inactive', 'contest_out_unverified'}
+OFFICIAL_REVIEW_FIELDS = ('player_id', 'team', 'game', 'status', 'source', 'record_id', 'published_at',
+                          'observed_at', 'reviewer', 'explicit_status_evidence')
 
 
 def _stamp(value):
@@ -13,6 +20,34 @@ def _stamp(value):
     if stamp.tzinfo is None:
         raise ValueError('Timezone-aware timestamp required')
     return stamp
+
+
+def read_official_roster_review(raw, players, *, cutoff_utc):
+    """Read direct official activity verified by an operator on the exact contest pool."""
+    source = csv.DictReader(StringIO(raw.decode('utf-8-sig')))
+    if tuple(source.fieldnames or ()) != OFFICIAL_REVIEW_FIELDS:
+        raise ValueError('Use the exported NFL official roster review CSV header.')
+    evidence, records = [], set()
+    for row in source:
+        if row.get('status') == '' and None not in row:
+            continue
+        url = urlsplit(row.get('source') or '')
+        host = url.hostname or ''
+        official_host = (host == 'nfl.com' or host.endswith('.nfl.com')
+                         or host in {'patriots.com', 'www.patriots.com'}
+                         and 'NE' in game(row.get('game')).split('@'))
+        identity = row.get('player_id'), row.get('record_id')
+        if (None in row or identity in records or url.scheme != 'https' or not official_host
+                or url.username or url.password or url.fragment
+                or any(not (row.get(k) or '').strip() for k in ('reviewer', 'explicit_status_evidence'))):
+            raise ValueError('Each NFL roster decision requires a unique official HTTPS record and explicit status review.')
+        records.add(identity)
+        evidence.append(dict(row, official=True))
+    reviewed = reconcile_roster(players, evidence, cutoff_utc=cutoff_utc)
+    if reviewed['rejected']:
+        raise ValueError('Official roster decisions conflict with contest identity or time: ' + ', '.join(
+            f"{row['player_id']} ({row['reason']})" for row in reviewed['rejected']))
+    return evidence
 
 
 def reconcile_roster(players, evidence, *, cutoff_utc):
