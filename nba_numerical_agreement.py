@@ -132,10 +132,12 @@ def _documented_resolution(votes):
         return None
     lineages = [re.sub(r'[^a-z0-9]', '', _tag(name)) for trail in trails for name in trail]
     if (len(lineages) != len(set(lineages)) or any(not name or name in {'unknown', 'unverified', 'daily'}
-            or name.startswith(('fanduel', 'numberfire')) for name in lineages)):
+            or name.startswith(('fanduel', 'numberfire', 'dailybaseline', 'dailyprojection', 'dailycsv'))
+            for name in lineages)):
         return None
-    if not all(str(review.get('reviewer') or '').strip() and str(review.get('disagreement_evidence') or '').strip()
-               and str(review.get('role_and_availability_evidence') or '').strip() for review in reviews):
+    required = ('reviewer', 'disagreement_evidence', 'role_and_availability_evidence',
+                'permitted_access_evidence', 'basis_evidence', 'lineage_evidence')
+    if not all(all(str(review.get(key) or '').strip() for key in required) for review in reviews):
         return None
     return choices.pop()
 

@@ -100,6 +100,8 @@ def documented(source, value, family, digest, action, *, channel='points', linea
     detail = dict(agreement_decision=action, reviewer='Control reviewer',
                   projection_lineages=[lineage or family],
                   disagreement_evidence='Comparable current role forecast, different basis for the original DAILY.',
+                  permitted_access_evidence='Original control media', basis_evidence='Compatible mean',
+                  lineage_evidence='Distinct controlled providers',
                   role_and_availability_evidence='Verified unchanged current role in control.')
     return reference(source, value, channel, numerical_capture=capture, registered_review=detail,
                      registered_review_family=family)
