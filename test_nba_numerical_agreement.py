@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from slate_research import DFF, PROPSIMS, ROTOGRINDERS, RW_MINUTES, score_slate
+from evidence import numerical_forecast_definition
 from test_nba_missing_baseline import FETCHED, NOW, PLAYER, PUBLISHED, points
 from test_provisional_minutes_order import inputs
 
@@ -144,3 +145,18 @@ def test_published_projections_can_supersede_daily_without_becoming_means():
         assert review([refs[0], dict(refs[1], **changes)]).agreement_weight == 0
     assert review(refs, strict=True).adjusted_fd_points == 31.2
     assert not review(refs, missing=True).agreement_weight
+
+
+@pytest.mark.parametrize(('metric','statistic','basis','kind','conditional'), [
+    ('points', 'mean', 'unconditional', 'expected_mean', False),
+    ('projection_fd', 'Published FD Projection', 'undocumented', 'published_projection', False),
+    ('points', 'mean', 'conditional on playing', 'conditional_projection', True),
+    ('points', 'conditional_median', 'unconditional', 'median', True),
+    ('fd_p85', 'percentile', 'conditional on playing', 'ceiling', True),
+    ('minutes', None, None, 'projected_minutes', False),
+    ('targets', 'expected_value', None, 'workload_or_component', False),
+])
+def test_common_forecast_normalization_preserves_provider_definition(metric, statistic, basis, kind, conditional):
+    value = numerical_forecast_definition(metric, statistic, basis)
+    assert (value['kind'], value['statistic'], value['availability_basis'], value['conditional_on_playing']) == (
+        kind, statistic, basis, conditional)

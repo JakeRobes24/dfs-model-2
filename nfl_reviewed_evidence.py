@@ -8,6 +8,7 @@ from statistics import median
 from urllib.parse import urlsplit
 
 from cross_slate_identity import contest_identity_review, nfl_contest_name_keys
+from evidence import numerical_forecast_definition
 from nfl_daily_audit import game, norm, team
 from nfl_public_projection_reference import DFF_NFL_HTML, FOURFORFOUR_HTML, reparse_4for4_capture, reparse_dff_nfl_capture
 from nfl_projection_review import nonempty, stamp
@@ -36,6 +37,10 @@ REVIEWED_EXPORT_ORIGINS = {
     'fantasyteamadvisors.com': 'fantasyteamadvisors',
     'fantasypoints.com': 'fantasypoints',
     'fantasypointsdata.com': 'fantasypoints',
+    'fftoday.com': 'ff-today',
+    'thefantasyfootballers.com': 'fantasy-footballers',
+    'sportsdata.io': 'sportsdataio',
+    'stat-api.com': 'rotoql-stat-api',
 }
 
 
@@ -169,7 +174,9 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                                                       'lineage_evidence', 'role_evidence', 'original_export_evidence'))):
         raise ValueError('missing_source_review')
     basis = PUBLISHED_BASIS if row.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic'] else SCORE_BASIS
-    if any(row.get(k) != v for k, v in basis.items()):
+    definition = numerical_forecast_definition('projection_fd', row.get('forecast_statistic'),
+                                               row.get('availability_basis'), row.get('conditional_on_playing'))
+    if any(row.get(k) != v for k, v in basis.items()) or definition['conditional_on_playing']:
         raise ValueError('incompatible_forecast_basis')
     family = row['source_family'].strip().casefold()
     capture = captures[row['capture_sha256']]
@@ -224,7 +231,8 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                 original_export_evidence=row['original_export_evidence'],
                 provenance='operator_reviewed_original_export',
                 **(dict(PUBLISHED_BASIS, comparability_evidence=row['comparability_evidence'],
-                        workload_evidence=row['workload_evidence']) if basis is PUBLISHED_BASIS else {}),
+                        workload_evidence=row['workload_evidence'], forecast_definition=definition)
+                   if basis is PUBLISHED_BASIS else {}),
                 **({'original_format': capture['original_format'],
                     'provider_components': source_row['components']}
                    if 'original_format' in capture else {}))

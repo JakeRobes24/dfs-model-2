@@ -5,7 +5,7 @@ from hashlib import sha256
 import math
 import json
 import pandas as pd
-from evidence import publication_times
+from evidence import numerical_forecast_definition, publication_times
 from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
 from slate_research import match_public, match_opponent_reference
 
@@ -110,10 +110,11 @@ def numerical_review_queue(references, points, captures, windows, pool, slate, c
         if pd.isna(published) or not pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved:
             continue
         for metric, field in (('points', 'points'), ('p85', 'fd_p85')):
-            definition = str(row.get('forecast_statistic') or '').casefold()
+            definition = numerical_forecast_definition(metric, row.get('forecast_statistic'),
+                                                      row.get('projection_basis'), row.get('conditional_on_playing'))
             if (metric not in metrics or row.get(field) is None or row.get('published_at') is None
-                    or metric == 'points' and (row.get('conditional_on_playing') is True or
-                        any(tag in definition for tag in ('median', 'percentile', 'conditional', 'p85')))):
+                    or metric == 'points' and (definition['conditional_on_playing'] or
+                                                definition['kind'] in {'median','ceiling'})):
                 continue
             records.append(dict(provider=provider, metric=metric, value=row[field], fanduel_id=row['fanduel_id'],
                 player=row['player'], team=row['team'], game=row['game'], source=row['source'],

@@ -7,7 +7,7 @@ import re
 
 import pandas as pd
 
-from evidence import publication_times
+from evidence import numerical_forecast_definition, publication_times
 from nba_missing_baseline import usable_daily
 from prelock import independent_workload_median
 
@@ -40,7 +40,8 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
     value = _number(row.get(channel))
     basis = _tag(row.get('projection_basis') or capture.get('projection_basis'))
     statistic = _tag(row.get('forecast_statistic') or capture.get('forecast_statistic'))
-    expectation = statistic in EXPECTATION or (reviewed and channel == 'points' and statistic == 'expected_fd_points')
+    definition = numerical_forecast_definition(channel, statistic or None, basis or None, row.get('conditional_on_playing'))
+    expectation = statistic in EXPECTATION or (reviewed and definition['kind'] == 'expected_mean')
     explicit_publication = row.get('published_at')
     captured_publication = capture.get('published_at')
     published, retrieved, capture_time, direct_clock, captured_clock = publication_times(pd.Series([
@@ -67,6 +68,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
                   role='corroboration_only' if witness else 'estimate')
     if comparable:
         report['reviewed_published_projection'] = True
+        report['forecast_definition'] = definition
     expected_url = (f"{row['source']}/{as_of.date().isoformat()}" if family == 'nba-house' and not reviewed else row['source'])
     timing_basis = row.get('timing_basis', 'publication') if reviewed else 'publication'
     observed = row.get('observed_freshness') if reviewed else None
@@ -94,7 +96,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
         reason = 'Stale publication'
     elif pd.notna(news) and (pd.isna(freshness_bound) or freshness_bound < news):
         reason = 'Predates reviewed player or team change'
-    elif (_tag(row.get('conditional_on_playing')) in {'true', '1', '1.0', 'yes'}
+    elif (definition['conditional_on_playing']
           or _tag(row.get('evidence_status')) in {'unreliable', 'incompatible', 'rejected', 'conflicted'}
           or row.get('reliable') is False or basis not in UNKNOWN | {'unconditional'}):
         reason = 'Explicitly conditional, unreliable or incompatible evidence'

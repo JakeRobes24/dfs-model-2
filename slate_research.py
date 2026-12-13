@@ -1328,6 +1328,11 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
     """Weight verified point estimates by recency and count each source family once."""
     frame = pd.DataFrame(projections)
     columns = ['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json']
+    if 'forecast_statistic' in frame:
+        from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
+
+        documented = frame.forecast_statistic.astype('string').str.strip().str.casefold()
+        frame = frame.loc[~documented.eq(PUBLISHED_FD_PROJECTION).fillna(False)]
     if fallback:
         frame = dated_unconditional(frame, as_of)
         if 'fallback_basis_attested' in frame:
@@ -1415,7 +1420,7 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
 def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=None, manual_history=None,
                 numerical_policy='strict', agreement_points=None, agreement_minutes=None,
                 agreement_review=None, agreement_schedule=None):
-    """Keep DAILY as the baseline and apply only bounded, corroborated changes."""
+    """Preserve DAILY and route reviewed consensus exceptions through the optional lane."""
     from slate_execution import POLICY
     if numerical_policy not in {'strict', 'agreement'}:
         raise ValueError('Unknown NBA numerical projection policy')

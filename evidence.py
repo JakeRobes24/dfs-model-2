@@ -3,6 +3,38 @@ import pandas as pd
 import numpy as np
 from model import norm
 
+
+def numerical_forecast_definition(metric, statistic=None, basis=None, conditional=None):
+    """Classify a provider observation while retaining its original terminology."""
+    def tag(value):
+        return value.strip().casefold().replace(' ', '_') if isinstance(value, str) else ''
+
+    stat, availability, quantity = tag(statistic), tag(basis), tag(metric)
+    conditional_basis = any(not value.startswith('unconditional') and
+                            ('conditional' in value or 'given_play' in value) for value in (stat, availability))
+    is_conditional = (conditional is True or (type(conditional) in (int, float) and conditional == 1)
+                      or tag(conditional) in {'true', 'yes', '1', '1.0'} or conditional_basis)
+    if 'median' in stat or quantity in {'median', 'median_fd'}:
+        kind = 'median'
+    elif quantity in {'p85', 'p85_fd', 'fd_p85', 'ceiling'} or 'p85' in stat or 'percentile' in stat:
+        kind = 'ceiling'
+    elif quantity in {'minutes', 'expected_minutes'}:
+        kind = 'projected_minutes'
+    elif quantity in {'points', 'mean_candidate', 'projection_fd', 'unknown_basis'}:
+        if stat in {'mean', 'expected_value', 'expected_points', 'expected_fd_points', 'average'}:
+            kind = 'expected_mean'
+        elif stat in {'projection', 'published_fd_projection'} or quantity == 'mean_candidate':
+            kind = 'published_projection'
+        else:
+            kind = 'unclassified_points'
+    else:
+        kind = 'workload_or_component'
+    if is_conditional and kind in {'expected_mean', 'published_projection', 'unclassified_points'}:
+        kind = 'conditional_projection'
+    return dict(kind=kind, metric=metric, statistic=statistic, availability_basis=basis,
+                conditional_on_playing=is_conditional)
+
+
 def publication_times(values):
     """Require an original explicit timezone before normalizing to UTC."""
     dated = values.astype('string').fillna('').str.strip()
