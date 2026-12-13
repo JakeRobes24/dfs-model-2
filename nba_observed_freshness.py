@@ -72,6 +72,8 @@ def scoring_observations(records, *, slate=None, as_of=None):
                 continue
             groups.setdefault(key, []).append(dict(row, _position=index, family=family, points=point))
         for group in groups.values():
+            if len({row['family'] for row in group}) != len(group):
+                continue
             distinct, conflict = deduplicate_forecasts(group, signature=lambda item: item['points'])
             values = [item['points'] for item in distinct]
             if not conflict and len(values) >= 2 and max(values)-min(values) <= 4:
