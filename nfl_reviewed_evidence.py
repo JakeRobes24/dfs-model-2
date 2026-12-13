@@ -46,7 +46,10 @@ REVIEWED_EXPORT_ORIGINS = {
 
 def _baseline_lineage(value):
     key = norm(value)
-    return key.startswith(('numberfire', 'fanduel')) or (key.startswith('daily') and key != 'dailyfantasyfuel')
+    # The independent Daily Fantasy Fuel hostname and model lineage both have
+    # trailers after the brand, such as "com" on a normalized hostname.
+    return key.startswith(('numberfire', 'fanduel')) or (
+        key.startswith('daily') and not key.startswith('dailyfantasyfuel'))
 
 
 def _capture(record, scope, cutoff, audit):

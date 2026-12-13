@@ -15,6 +15,15 @@ def digest(raw):
     return sha256(raw).hexdigest()
 
 
+def test_daily_fantasy_fuel_domain_and_model_are_distinct_from_daily_export():
+    from nfl_reviewed_evidence import _baseline_lineage
+
+    assert not _baseline_lineage('dailyfantasyfuel.com')
+    assert not _baseline_lineage('Daily Fantasy Fuel internal')
+    for source in ('DAILY export', 'FanDuel Research', 'numberFire projections'):
+        assert _baseline_lineage(source)
+
+
 @pytest.fixture(autouse=True)
 def control_export_origins(monkeypatch):
     monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'alpha.example', 'alpha')
