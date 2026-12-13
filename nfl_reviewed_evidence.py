@@ -13,6 +13,7 @@ from nfl_daily_audit import game, norm, team
 from nfl_public_projection_reference import DFF_NFL_HTML, FOURFORFOUR_HTML, reparse_4for4_capture, reparse_dff_nfl_capture
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
+from provider_identity import provider_family, upstream_key
 from slate_execution import POLICY
 
 
@@ -45,11 +46,7 @@ REVIEWED_EXPORT_ORIGINS = {
 
 
 def _baseline_lineage(value):
-    key = norm(value)
-    # The independent Daily Fantasy Fuel hostname and model lineage both have
-    # trailers after the brand, such as "com" on a normalized hostname.
-    return key.startswith(('numberfire', 'fanduel')) or (
-        key.startswith('daily') and not key.startswith('dailyfantasyfuel'))
+    return upstream_key(value) == 'daily'
 
 
 def _capture(record, scope, cutoff, audit):
@@ -181,7 +178,7 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                                                row.get('availability_basis'), row.get('conditional_on_playing'))
     if any(row.get(k) != v for k, v in basis.items()) or definition['conditional_on_playing']:
         raise ValueError('incompatible_forecast_basis')
-    family = row['source_family'].strip().casefold()
+    family = provider_family(row['source_family']) or row['source_family'].strip().casefold()
     capture = captures[row['capture_sha256']]
     if family != capture['family']:
         raise ValueError('source_family_origin_mismatch')
@@ -230,7 +227,7 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                 freshness_lower_bound=lower.isoformat(), prior_capture_sha256=prior_token,
                 reviewer=row['reviewer'], basis_evidence=row['basis_evidence'],
                 lineage_evidence=row['lineage_evidence'], role_evidence=row['role_evidence'],
-                projection_lineages=sorted({norm(item) for item in lineages}),
+                projection_lineages=sorted({upstream_key(item) for item in lineages}),
                 original_export_evidence=row['original_export_evidence'],
                 provenance='operator_reviewed_original_export',
                 **(dict(PUBLISHED_BASIS, comparability_evidence=row['comparability_evidence'],

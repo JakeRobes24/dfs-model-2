@@ -46,6 +46,17 @@ class ProjectionReviewTests(unittest.TestCase):
     def test_unverified_independence_and_daily_rejected(self):
         r=review([evidence(independence_reviewed=False),evidence("DAILY")])
         self.assertEqual(len(r["rejected_evidence"]),2)
+
+    def test_upstream_aliases_share_a_vote_and_fantasy_fuel_is_not_daily(self):
+        r=review([evidence("Fantasy Points"),
+                  evidence("Fantasy Points Data Suite", source="https://fantasypointsdata.com"),
+                  evidence("Daily Fantasy Fuel", 5.8),
+                  evidence("claimed-independent", source="https://www.fanduel.com/research/")])
+        row=r["rows"][0]
+        self.assertEqual(row["family_scores"], {"fantasypoints":5.2,"daily-fantasy-fuel":5.8})
+        self.assertEqual(row["review_consensus_fd"],5.5)
+        self.assertEqual({item["reason"] for item in r["rejected_evidence"]},
+                         {"duplicate_record","unverified_independence"})
     def test_duplicate_record_not_counted(self):
         r=review([evidence(),evidence()])
         self.assertEqual(r["rejected_evidence"][0]["reason"],"duplicate_record")

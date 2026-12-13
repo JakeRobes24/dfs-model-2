@@ -9,6 +9,7 @@ import base64, math, re
 import pandas as pd
 from evidence import publication_times
 from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
+from provider_identity import provider_family
 
 # Capability is deliberately per metric. Historical data and news do not vote as forecasts.
 # Percentile claims require the exact P85 basis, not an arbitrary "ceiling" label.
@@ -43,15 +44,18 @@ CAPABILITIES = {
 def _host(url):
     try:
         u=urlsplit(url)
-        return (u.hostname or '').removeprefix('www.') if u.scheme=='https' and not u.username and not u.password else ''
+        if u.scheme == 'https' and not u.username and not u.password and u.port in (None, 443):
+            return (u.hostname or '').removeprefix('www.')
     except (ValueError,TypeError): return ''
+    return ''
 
 
 def family_for_provider_url(url):
     host=_host(url)
     for domain,family,_ in CAPABILITIES.values():
         if host==domain or host.endswith('.'+domain): return family
-    return None
+    known = provider_family(host)
+    return known if known and any(known == family for _, family, _ in CAPABILITIES.values()) else None
 
 
 def _number(value, lo, hi):

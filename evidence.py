@@ -2,6 +2,7 @@
 import pandas as pd
 import numpy as np
 from model import norm
+from provider_identity import provider_family as source_family
 
 
 def numerical_forecast_definition(metric, statistic=None, basis=None, conditional=None):
@@ -74,25 +75,6 @@ def retrieval_review(frame, publication, as_of):
     reason.loc[supplied & retrieved.notna()
                & retrieved.gt(pd.Timestamp(as_of))] = 'Retrieved after as-of time'
     return reason
-
-
-def source_family(source):
-    """Canonicalize established provider names and their own URL domains."""
-    from urllib.parse import urlsplit
-    aliases = {
-        'propsims': 'propsims', 'propsimscom': 'propsims',
-        'dailyfantasyfuel': 'daily-fantasy-fuel', 'dailyfantasyfuelcom': 'daily-fantasy-fuel',
-        'rotogrinders': 'rotogrinders', 'rotogrinderscom': 'rotogrinders',
-        'nbahouse': 'nba-house', 'nbahousenet': 'nba-house',
-        'rotowire': 'rotowire', 'rotowirecom': 'rotowire',
-        'lineupexperts': 'lineupexperts', 'lineupexpertscom': 'lineupexperts',
-    }
-    label = str(source).strip()
-    try:
-        host = urlsplit(label).hostname if '://' in label else None
-    except ValueError:
-        host = None
-    return aliases.get(norm(host.removeprefix('www.') if host else label))
 
 
 def validate_sources(df):

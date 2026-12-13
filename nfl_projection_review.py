@@ -1,5 +1,6 @@
 """NFL independent projection review: suggestions only, no scoring promotion."""
 from collections import defaultdict
+from provider_identity import provider_family, upstream_key
 from datetime import datetime
 from statistics import median
 import math
@@ -50,6 +51,8 @@ def review_nfl_projections(audit, evidence, *, cutoff_utc, slate_date, max_age_h
             continue
         pid=r.get("player_id")
         p=by_id.get(pid) if isinstance(pid,str) else None
+        declared=provider_family(r.get("source_family"))
+        origin=provider_family(r.get("source"))
         reason=None
         if p is None:
             reason="unknown_contest_player"
@@ -59,8 +62,11 @@ def review_nfl_projections(audit, evidence, *, cutoff_utc, slate_date, max_age_h
             reason="identity_date_or_scoring_mismatch"
         elif not all(nonempty(r.get(k)) for k in ("source","source_family","source_record_id")):
             reason="missing_provenance"
-        elif r.get("source_family").strip().casefold() in {"daily","unknown","unverified"}:
+        elif (upstream_key(r.get("source_family")) in {"daily","unknown","unverified"}
+              or upstream_key(r.get("source")) == "daily"):
             reason="unverified_independence"
+        elif origin and declared and origin != declared:
+            reason="inconsistent_source_family"
         elif r.get("independence_reviewed") is not True:
             reason="unverified_independence"
         elif type(r.get("projection_fd")) not in (int,float) or not math.isfinite(r["projection_fd"]):
@@ -77,8 +83,8 @@ def review_nfl_projections(audit, evidence, *, cutoff_utc, slate_date, max_age_h
         if reason:
             rejected.append({"row":i+1,"player_id":pid,"reason":reason})
         else:
-            family=r["source_family"].strip().casefold()
-            source=r["source"].strip().casefold()
+            family=declared or origin or r["source_family"].strip().casefold()
+            source=origin or r["source"].strip().casefold()
             source_families[source].add(family)
             valid.append((i+1,pid,family,source,r))
 

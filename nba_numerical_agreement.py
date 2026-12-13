@@ -10,6 +10,7 @@ import pandas as pd
 from evidence import numerical_forecast_definition, publication_times
 from nba_missing_baseline import usable_daily
 from prelock import independent_workload_median
+from provider_identity import upstream_key
 
 
 STRONG = 0.40
@@ -141,10 +142,8 @@ def _documented_resolution(votes):
     trails = [review.get('projection_lineages') for review in reviews]
     if not all(isinstance(trail, list) and trail for trail in trails):
         return None
-    lineages = [re.sub(r'[^a-z0-9]', '', _tag(name)) for trail in trails for name in trail]
-    if (len(lineages) != len(set(lineages)) or any(not name or name in {'unknown', 'unverified', 'daily'}
-            or name.startswith(('fanduel', 'numberfire', 'dailybaseline', 'dailyprojection', 'dailycsv'))
-            for name in lineages)):
+    lineages = [upstream_key(name) for trail in trails for name in trail]
+    if len(lineages) != len(set(lineages)) or any(name in {'', 'unknown', 'unverified', 'daily'} for name in lineages):
         return None
     required = ('reviewer', 'disagreement_evidence', 'role_and_availability_evidence',
                 'permitted_access_evidence', 'basis_evidence', 'lineage_evidence')
