@@ -57,6 +57,19 @@ def source_row(pid, current, family, prior=None):
                 role_evidence='Verified current role in control')
 
 
+def published_source(args, row, family, value, statistic='projection'):
+    original = capture(args, row, value, f'{family}.example',
+                       '2026-11-26T14:00:00Z', '2026-11-26T13:30:00Z')
+    doc = json.loads(base64.b64decode(original['payload_b64']))
+    doc.update(forecast_statistic=statistic, availability_basis='undocumented')
+    raw = json.dumps(doc).encode()
+    original.update(sha256=digest(raw), payload_b64=base64.b64encode(raw).decode())
+    reviewed = dict(source_row(row['player_id'], original, family), **PUBLISHED_BASIS,
+                    comparability_evidence='Exact original schedule and FD scoring',
+                    workload_evidence='Verified same role and workload scenario')
+    return original, reviewed
+
+
 def setup(*, difference=1, sport_format='single', position='WR'):
     if sport_format == 'single':
         contest, daily, args = single()
@@ -186,14 +199,7 @@ def test_published_projection_baseline_preserves_uncertainty(second, statistic, 
     bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
     bundle['captures'], bundle['rows'] = [], []
     for family, value, definition in (('alpha', 18.6, 'projection'), ('beta', second, statistic)):
-        original = capture(args, row, value, f'{family}.example', '2026-11-26T14:00:00Z', '2026-11-26T13:30:00Z')
-        doc = json.loads(base64.b64decode(original['payload_b64']))
-        doc.update(forecast_statistic=definition, availability_basis='undocumented')
-        raw = json.dumps(doc).encode()
-        original.update(sha256=digest(raw), payload_b64=base64.b64encode(raw).decode())
-        reviewed = dict(source_row(pid, original, family), **PUBLISHED_BASIS,
-                        comparability_evidence='Exact original schedule and FD scoring',
-                        workload_evidence='Verified same role and workload scenario')
+        original, reviewed = published_source(args, row, family, value, definition)
         bundle['captures'].append(original)
         bundle['rows'].append(reviewed)
     bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=6.7, decision='use_reviewed_projection',
@@ -209,6 +215,61 @@ def test_published_projection_baseline_preserves_uncertainty(second, statistic, 
     if expected != 6.7:
         assert effects['native_published_projection_fd'] == pytest.approx(18.7)
         assert effects['optimizer_seats'] and effects['source_records'][0]['availability_basis']=='undocumented'
+
+
+@pytest.mark.parametrize(('second', 'review', 'expected'), [
+    (26, None, 25.5), (27.5, None, None), (27.5, 'exact', 26.25),
+    (30, 'exact', 27.5), (30, 'wrong_ids', None),
+])
+def test_missing_daily_published_projections_require_strong_or_documented_agreement(second, review, expected):
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, _, row = setup()
+    bundle['captures'], bundle['rows'] = map(list, zip(published_source(args, row, 'alpha', 25),
+                                                      published_source(args, row, 'beta', second)))
+    if review:
+        bundle['moderate_reviews'] = [dict(player_id=pid, reviewer='Control', reason='Compared distinct boards',
+            source_record_ids=[r['capture_sha256'] for r in bundle['rows']] if review == 'exact' else ['different'],
+            disagreement_evidence='The independent boards use the currently reviewed workload.')]
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    effect, = reviewed_mean_effects(output)['players']
+    assert effect['original_daily_fd'] is None and effect['native_mean_fd'] is None
+    assert output['review']['daily_sha256'] == digest(daily)
+    if expected is None:
+        assert not effect['applied_to_score'] and not output['candidates']
+        assert effect['mean_review'] == 'published_projection_gap_requires_documented_spread'
+    else:
+        assert effect['native_published_projection_fd'] == pytest.approx(expected)
+        assert effect['optimizer_seats'] and pid in output['candidates'][0]['player_ids']
+
+
+def test_published_gap_preserves_final_and_provisional_roster_guards():
+    contest, daily, args, bundle, pid, players, row = setup()
+    bundle['captures'], bundle['rows'] = map(list, zip(published_source(args, row, 'alpha', 25),
+                                                      published_source(args, row, 'beta', 26)))
+    args['game_day_roster_evidence'] = []
+    strict = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert not strict['candidates']
+    provisional = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle,
+                                        pre_report_provisional=True)
+    assert not provisional['certified'] and provisional['scoped_fallback']['official_availability_pending']
+    assert pid in provisional['candidates'][0]['player_ids']
+
+    args['game_day_roster_evidence'] = [roster_row(p, state='inactive' if p['player_id'] == pid else 'active')
+                                        for p in players]
+    final = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert pid in final['review']['excluded_out_ids']
+    assert all(pid not in candidate['player_ids'] for candidate in final['candidates'])
+
+
+def test_published_gap_cannot_use_expected_mean_as_a_second_published_vote():
+    contest, daily, args, bundle, pid, _, row = setup()
+    original, reviewed = published_source(args, row, 'beta', 26)
+    bundle['captures'][-1], bundle['rows'][-1] = original, reviewed
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert not output['candidates']
+    assert output['review']['reviewed_gap_evidence']['rows'][pid]['decision'] == (
+        'published_projection_gap_incompatible_forecast_definitions')
 
 
 @pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [

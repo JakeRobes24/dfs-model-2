@@ -337,7 +337,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
         shared_lineage = len(lineages) != len(set(lineages))
         samples = [value['projection_fd'] for value in distinct]
         spread = max(samples) - min(samples)
-        uncertain_basis = any(item.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic'] for item in distinct)
+        published_count = sum(item.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic']
+                              for item in distinct)
         approval = approvals.get(pid)
         reviewed = approval and sorted(approval['source_record_ids']) == sorted(
             item['source_record_id'] for item in distinct)
@@ -349,14 +350,21 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                     'moderate_agreement_needs_review' if spread <= 4 else
                     'deeper_disagreement_reviewed' if reviewed and nonempty(approval.get('disagreement_evidence'))
                     else 'heightened_scrutiny_required')
-        if uncertain_basis and decision in {'strong_agreement', 'moderate_agreement_reviewed', 'moderate_agreement_needs_review',
-                                            'deeper_disagreement_reviewed', 'heightened_scrutiny_required'}:
-            if spread <= 2 and baseline_reviews.get(pid, {}).get('decision') == 'use_reviewed_projection':
-                decision = 'strong_published_projection_consensus'
+        if published_count and decision in {'strong_agreement', 'moderate_agreement_reviewed',
+                                             'moderate_agreement_needs_review', 'deeper_disagreement_reviewed',
+                                             'heightened_scrutiny_required'}:
+            if pid in baseline_reviews:
+                decision = ('strong_published_projection_consensus' if spread <= 2 and
+                            baseline_reviews[pid]['decision'] == 'use_reviewed_projection' else
+                            'published_projection_requires_strong_agreement_and_daily_baseline')
+            elif published_count != len(distinct):
+                decision = 'published_projection_gap_incompatible_forecast_definitions'
+            elif spread <= 2 or reviewed and nonempty(approval.get('disagreement_evidence')):
+                decision = 'reviewed_published_projection_gap'
             else:
-                decision = 'published_projection_requires_strong_agreement_and_daily_baseline'
+                decision = 'published_projection_gap_requires_documented_spread'
         qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed',
-                                 'strong_published_projection_consensus'}
+                                 'strong_published_projection_consensus', 'reviewed_published_projection_gap'}
         if pid in baseline_reviews:
             baseline = baseline_reviews[pid]
             expected_ids = sorted(item['source_record_id'] for item in distinct)

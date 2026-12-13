@@ -1,5 +1,5 @@
 """Apply dated, reviewed pre-lock evidence without replacing the contest pool."""
-from evidence import publication_times, source_family, unconditional_mask, retrieval_review
+from evidence import independent_forecasts, publication_times, source_family, unconditional_mask, retrieval_review
 
 import numpy as np
 import pandas as pd
@@ -164,7 +164,8 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 estimates.groupby('independent_group').observed_at.transform('max'))]
             conflict = latest.groupby('independent_group').minutes.nunique().gt(1).any()
             latest = latest.drop_duplicates('independent_group', keep='last')
-            minutes = None if conflict else independent_workload_median(latest.minutes)
+            latest, lineage_conflicts = independent_forecasts(latest, 'fanduel_id', 'minutes')
+            minutes = None if conflict or lineage_conflicts else independent_workload_median(latest.minutes)
             if minutes is not None:
                 result.at[idx, 'adjusted_minutes'] = minutes
                 if pd.notna(player.fppm):

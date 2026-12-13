@@ -104,7 +104,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             if score is None:
                 unresolved.append({"player_id": pid, "player": p["player"], "reason": new_review['decision']})
                 continue
-            origin = 'reviewed_independent_mean_gap'
+            origin = ('reviewed_published_projection_gap'
+                      if new_review['decision'] == 'reviewed_published_projection_gap'
+                      else 'reviewed_independent_mean_gap')
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
             score_records = [record['source_record_id'] for record in records]

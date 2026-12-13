@@ -19,7 +19,7 @@ import pdfplumber
 
 from cross_slate_identity import nba_roster_key
 from model import consensus, norm
-from evidence import publication_times, unconditional_mask, validate_sources, retrieval_review
+from evidence import independent_forecasts, publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import (official_changes, official_state_history, team_opportunity_changes, REQUIRED,
                      OFFICIAL_STATUS, apply_prelock, review_prelock_evidence)
 from slate_import import contest_player_keys, matchup_key, player_key, team_code
@@ -1381,6 +1381,9 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
     duplicates = frame.duplicated(keys, keep=False)
     conflicts = set(frame.loc[duplicates, 'fanduel_id']) if fallback else set()
     frame = frame.loc[~duplicates]
+    frame, overlapping = independent_forecasts(frame, 'fanduel_id', 'points', 'paired_minutes')
+    conflicts.update(overlapping)
+    frame = frame.loc[~frame.fanduel_id.isin(overlapping)]
     # Relative recency weights are mathematically equivalent to absolute age weights.
     # Anchoring to each player's latest accepted estimate avoids clock-only score drift.
     relative_age = (frame.groupby('fanduel_id').time.transform('max') - frame.time).dt.total_seconds() / 3600
@@ -1443,14 +1446,17 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     for item in evidence:
         row = dict(item)
         if pd.notna(row.get('minutes')) and 'published_at' in row:
-            row['observed_at'] = row['published_at']
+            from nba_snapshot_windows import metric_time
+
+            row['observed_at'] = metric_time(row, 'minutes', 'minutes')
         # Legacy notes without a basis retain their earlier contract; explicit
         # conditional or unknown bases must survive to the numerical review.
         row['explicit_numeric_basis'] = 'projection_basis' in row
         row.setdefault('projection_basis', 'unconditional')
         notes.append(row)
     evidence_frame = pd.DataFrame(notes).reindex(columns=sorted(REQUIRED | {
-        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing', 'explicit_numeric_basis'}))
+        'retrieved_at', 'published_at', 'projection_basis', 'conditional_on_playing', 'explicit_numeric_basis',
+        'registered_review', 'projection_lineages', 'numerical_capture', 'raw_sha256', 'capture_sha256'}))
     reviewed = review_prelock_evidence(pool, evidence_frame, as_of)
     fresh = reviewed.loc[reviewed.review.eq('Reviewed')].copy()
     state_history = official_state_history(reviewed, as_of)
@@ -1517,6 +1523,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                                 & group.get('reviewed_basis_evidence', pd.Series('', index=group.index)).fillna('').str.strip().ne(''))
                     boundary = publication_times(group.review_status_cutoff)
                     role_boundary = cutoff.get(pid, pd.NaT)
+                    distinct, lineage_conflicts = independent_forecasts(group, 'fanduel_id', 'minutes')
                     if (not group.key.eq(norm(row.fanduel_name)).all()
                             or not group.team.eq(row.team).all()
                             or not group.game.map(matchup_key).eq(matchup_key(row.game)).all()
@@ -1525,6 +1532,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                             or families.isna().any()
                             or families.nunique() < 2
                             or families.duplicated().any()
+                            or len(distinct) < 2 or lineage_conflicts
                             or group.minutes.max() - group.minutes.min() > 4
                             or boundary.isna().any()
                             or not boundary.between(pd.Timestamp(as_of)-pd.Timedelta(hours=6), group.observed_at).all()
@@ -1535,8 +1543,8 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                                     and pd.notna(row.projected_minutes) and row.projected_minutes > 0)
                             or str(row.injury_flag).upper() in {'O', 'OUT', 'Q', 'D', 'GTD'}):
                         continue
-                    manual_minutes.loc[group.index, 'independent_group'] = families.to_numpy()
-                    accepted.extend(group.index)
+                    manual_minutes.loc[distinct.index, 'independent_group'] = families.loc[distinct.index].to_numpy()
+                    accepted.extend(distinct.index)
             manual_minutes = manual_minutes.loc[ordinary | manual_minutes.index.isin(accepted)]
             # Review-only timing may not certify an independent fallback forecast.
             fallback_minutes = manual_minutes.loc[manual_minutes.timing_basis.fillna('').eq('')]
@@ -1578,6 +1586,9 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     conflicts = candidates.groupby(groups).minutes.transform('nunique').gt(1)
     conflicted_ids = set(candidates.loc[conflicts, 'fanduel_id'])
     candidates = candidates.loc[~conflicts].drop_duplicates(groups)
+    candidates, overlapping = independent_forecasts(candidates, 'fanduel_id', 'minutes')
+    conflicted_ids.update(overlapping)
+    candidates = candidates.loc[~candidates.fanduel_id.isin(overlapping)]
     by_id = candidates.groupby('fanduel_id').minutes.apply(list).to_dict()
     result['independent_minutes'] = result.fanduel_id.map(
         # Use the same order-independent center regardless of provider return order.

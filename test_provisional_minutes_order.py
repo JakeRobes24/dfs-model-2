@@ -54,3 +54,13 @@ def test_three_sources_use_middle_estimate_not_first():
         scored, _ = score_slate(pool,history,list(order),[],cutoff)
         assert scored.iloc[0].independent_minutes == 31.
         assert scored.iloc[0].adjusted_minutes == 31.
+
+
+def test_shared_feed_workload_cannot_count_as_two_minutes_votes():
+    pool, history, note = inputs()
+    cutoff = datetime(2026, 11, 24, 21, tzinfo=timezone.utc)
+    minute_feeds = [dict(note(source, family, 31), projection_lineages=['shared vendor release'])
+                    for source, family in ((NBA_HOUSE, 'nba-house'), (ROTOGRINDERS, 'rotogrinders'))]
+    result, _ = score_slate(pool, history, minute_feeds, [], cutoff)
+    assert result.iloc[0].adjusted_minutes == 26.
+    assert result.iloc[0].minutes_method == 'DAILY_only_unverified'

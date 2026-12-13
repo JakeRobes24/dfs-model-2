@@ -63,3 +63,46 @@ def upstream_key(value):
         if key.endswith(suffix) and key.removesuffix(suffix) in _LABELS:
             return _LABELS[key.removesuffix(suffix)]
     return key
+
+
+def forecast_lineage_keys(record, family=None):
+    """Identify an observation's provider, declared upstream feeds and original bytes."""
+    family = family or record.get('family') or record.get('independent_group')
+    names = [family, provider_family(record.get('source'))]
+    for section in (record, record.get('review'), record.get('registered_review')):
+        if not isinstance(section, dict):
+            continue
+        declared = section.get('projection_lineages') or section.get('reviewed_projection_lineages')
+        if isinstance(declared, str):
+            declared = declared.split('|')
+        if isinstance(declared, (list, tuple)):
+            names.extend(declared)
+    keys = {('feed', name) for name in map(upstream_key, names) if name not in {'', 'unknown', 'unverified'}}
+    capture = record.get('numerical_capture')
+    hashes = (record.get('capture_sha256'), record.get('raw_sha256'),
+              capture.get('sha256') if isinstance(capture, dict) else None)
+    keys.update(('capture', digest.lower()) for digest in hashes
+                if isinstance(digest, str) and re.fullmatch('[a-fA-F0-9]{64}', digest))
+    return keys
+
+
+def deduplicate_forecasts(records, *, signature):
+    """Count each connected forecast lineage once, holding contradictory copies."""
+    clusters = []
+    for record in records:
+        keys = forecast_lineage_keys(record)
+        if ('feed', 'daily') in keys:
+            continue
+        same = [group for group in clusters if keys & group[0]]
+        rows = [item for group in same for item in group[1]] + [record]
+        for group in same:
+            keys.update(group[0])
+            clusters.remove(group)
+        clusters.append((keys, rows))
+    unique, conflict = [], False
+    for _, rows in clusters:
+        if len({signature(row) for row in rows}) == 1:
+            unique.append(rows[0])
+        else:
+            conflict = True
+    return unique, conflict

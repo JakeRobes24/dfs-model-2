@@ -29,7 +29,11 @@ def _capture_ok(record, captures, slate, cutoff):
     meta=record.get('numerical_capture') or {}; h=meta.get('sha256'); raw=captures.get(h) if h else None
     if not raw: return False
     if any(meta.get(k)!=raw.get(k) for k in ('url','sha256','slate_date','retrieved_at')): return False
-    if meta.get('url')!=record.get('source',meta.get('url')) or meta.get('slate_date')!=slate.isoformat(): return False
+    source = record.get('source', meta.get('url'))
+    from slate_research import NBA_HOUSE
+
+    expected = f'{NBA_HOUSE}/{slate.isoformat()}' if source == NBA_HOUSE else source
+    if meta.get('url')!=expected or meta.get('slate_date')!=slate.isoformat(): return False
     seen=publication_times(pd.Series([meta.get('retrieved_at')])).iloc[0]
     if pd.isna(seen) or seen>cutoff or seen.tz_convert('America/New_York').date()!=slate: return False
     try:
@@ -91,14 +95,14 @@ def reference_review_queue(references, captures, pool, slate, cutoff):
     return records, summary
 
 
-def numerical_review_queue(references, points, captures, windows, pool, slate, cutoff):
+def numerical_review_queue(references, points, captures, windows, pool, slate, cutoff, *, workload=()):
     """Prepare exact typed choices from verified captures and observed windows."""
     from nba_registered_provider import CAPABILITIES, family_for_provider_url
 
     records, _ = reference_review_queue(references, captures, pool, slate, cutoff)
     caps = {family: (provider, metrics) for provider, (_, family, metrics) in CAPABILITIES.items()}
     prices = pool.set_index('fanduel_id').salary
-    for row in match_public(pool, points, slate=slate):
+    for row in match_public(pool, [*points, *workload], slate=slate):
         family = family_for_provider_url(row.get('source'))
         if family not in caps or not _capture_ok(row, captures, slate, pd.Timestamp(cutoff)):
             continue
@@ -107,19 +111,19 @@ def numerical_review_queue(references, points, captures, windows, pool, slate, c
         from nba_snapshot_windows import stamp
 
         published, retrieved = stamp(row.get('published_at')), stamp(meta['retrieved_at'])
-        if pd.isna(published) or not pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved:
+        dated = pd.notna(published) and pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved
+        if row.get('published_at') not in (None, '') and not dated:
             continue
-        for metric, field in (('points', 'points'), ('p85', 'fd_p85')):
+        for metric, field in (('points', 'points'), ('p85', 'fd_p85'), ('minutes', 'minutes')):
             definition = numerical_forecast_definition(metric, row.get('forecast_statistic'),
                                                       row.get('projection_basis'), row.get('conditional_on_playing'))
-            if (metric not in metrics or row.get(field) is None or row.get('published_at') is None
-                    or metric == 'points' and (definition['conditional_on_playing'] or
-                                                definition['kind'] in {'median','ceiling'})):
+            if (metric not in metrics or row.get(field) is None or definition['conditional_on_playing']
+                    or metric == 'points' and definition['kind'] in {'median','ceiling'}):
                 continue
             records.append(dict(provider=provider, metric=metric, value=row[field], fanduel_id=row['fanduel_id'],
-                player=row['player'], team=row['team'], game=row['game'], source=row['source'],
+                player=row['player'], team=row['team'], game=row['game'], source=meta['url'],
                 contest_salary=int(prices[row['fanduel_id']]), provider_salary=None, raw_verified=True,
-                publication_current=True, published_at=row['published_at'], capture_sha256=meta['sha256'],
+                publication_current=dated, published_at=row.get('published_at'), capture_sha256=meta['sha256'],
                 retrieved_at=meta['retrieved_at'], projection_basis=row.get('projection_basis'),
                 limitations='Verify projection basis, permitted use, independent lineage and current role'))
     eligible = {}
@@ -166,14 +170,29 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
                       permitted_access_evidence=decision['access_evidence'], role_and_availability_evidence=decision['role_evidence'],
                       reason=decision['reason'])
         action = (decision.get('agreement_decision') or '').strip()
+        lineages = [text.strip() for text in (decision.get('projection_lineages') or '').split('|') if text.strip()]
+        daily_conflict = (decision.get('daily_conflict_evidence') or '').strip()
+        spread_action = (decision.get('source_disagreement_decision') or '').strip()
+        if lineages:
+            review['projection_lineages'] = lineages
+        if (decision.get('reviewer') or '').strip():
+            review['reviewer'] = decision['reviewer']
+        if daily_conflict:
+            review['daily_conflict_evidence'] = daily_conflict
+        if spread_action:
+            if (spread_action not in {'review_disagreement', 'review_deeper_disagreement'}
+                    or not (decision.get('disagreement_evidence') or '').strip()):
+                raise ValueError('Source spread resolution requires its review band and supporting evidence.')
+            review['source_disagreement_decision'] = spread_action
         if action:
-            lineages = [s.strip() for s in (decision.get('projection_lineages') or '').split('|') if s.strip()]
-            if (row['metric'] not in {'minutes', 'points'} or action not in
-                    {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'} or not lineages
-                    or any(not (decision.get(k) or '').strip() for k in ('reviewer', 'disagreement_evidence'))):
+            actions = {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily', 'recover_missing_daily'}
+            if (row['metric'] not in {'minutes', 'points'} or action not in actions or not lineages
+                    or not (decision.get('reviewer') or '').strip()
+                    or action != 'recover_missing_daily' and not (decision.get('disagreement_evidence') or '').strip()
+                    or action == 'recover_missing_daily' and row['metric'] != 'points'):
                 raise ValueError('NBA consensus escalation requires an explicit reviewer, independent lineage and documented disagreement.')
-            review.update(agreement_decision=action, projection_lineages=lineages,
-                          reviewer=decision['reviewer'], disagreement_evidence=decision['disagreement_evidence'])
+            review.update(agreement_decision=action, reviewer=decision['reviewer'],
+                          disagreement_evidence=(decision.get('disagreement_evidence') or '').strip())
         if row['snapshot_window'] is not None:
             if not str(decision.get('cache_and_update_evidence') or '').strip():
                 raise ValueError('An undated NBA forecast requires a documented observed update interval.')
@@ -181,7 +200,9 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
         statistic = {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[row['metric']]
         basis, conditional = 'unconditional', False
         if decision.get('forecast_definition') == 'published_projection':
-            if (row['metric'] != 'points' or action != 'supersede_daily' or any(not (decision.get(k) or '').strip()
+            eligible_action = (action in {'supersede_daily', 'recover_missing_daily'} or daily_conflict
+                               and action in {'review_disagreement', 'review_deeper_disagreement'})
+            if (row['metric'] != 'points' or not eligible_action or any(not (decision.get(k) or '').strip()
                     for k in ('comparability_evidence', 'workload_evidence'))):
                 raise ValueError('Published NBA projections require documented comparability, workload and an explicit consensus review.')
             basis, conditional, statistic = 'undocumented', None, PUBLISHED_FD_PROJECTION

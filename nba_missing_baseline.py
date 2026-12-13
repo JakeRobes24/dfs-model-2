@@ -8,7 +8,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from evidence import publication_times, source_family, unconditional_mask
+from evidence import independent_forecasts, publication_times, source_family, unconditional_mask
 
 
 METHOD_VERSION = 'nba-missing-baseline-v1'
@@ -81,7 +81,14 @@ def _workload(records, as_of, cutoffs):
     frame = dated_unconditional(pd.DataFrame(records), as_of)
     if frame.empty:
         return {}, set()
-    frame = frame.assign(family=frame.source.map(source_family),
+    family = frame.source.map(source_family)
+    if 'registered_review_family' in frame:
+        from nba_registered_provider import family_for_provider_url
+
+        verified = frame.source.map(family_for_provider_url)
+        reviewed = frame.get('registered_review', pd.Series(index=frame.index, dtype=object)).map(lambda value: isinstance(value, dict))
+        family = family.mask(reviewed & verified.eq(frame.registered_review_family), verified)
+    frame = frame.assign(family=family,
                          time=publication_times(frame.published_at),
                          minutes=pd.to_numeric(frame.minutes, errors='coerce'))
     if not cutoffs.empty:
@@ -91,6 +98,9 @@ def _workload(records, as_of, cutoffs):
     keys = ['fanduel_id', 'family']
     frame = frame.loc[frame.time.eq(frame.groupby(keys).time.transform('max'))].drop_duplicates(keys + ['minutes'])
     conflicts = set(frame.loc[frame.duplicated(keys, keep=False), 'fanduel_id'])
+    frame = frame.loc[~frame.fanduel_id.isin(conflicts)]
+    frame, overlapping = independent_forecasts(frame, 'fanduel_id', 'minutes')
+    conflicts.update(overlapping)
     frames = {}
     for player, group in frame.groupby('fanduel_id'):
         minutes = group.minutes
@@ -177,3 +187,40 @@ def apply_missing_baseline(scored, points, minute_records, as_of, cutoffs):
         scored.at[index, 'adjusted_minutes'] = workload if workload is not None else np.nan
         scored.at[index, 'minutes_method'] = 'fallback_reviewed_minutes' if workload is not None else 'fallback_minutes_unresolved'
     return scored
+
+
+def apply_reviewed_missing_baseline(scored, index, chosen, observations, as_of, cutoffs):
+    """Apply an experimental, explicitly reviewed points estimate with verified workload."""
+    from nba_numerical_agreement import review_missing_workload
+
+    player = scored.loc[index]
+    last_news = cutoffs.get(player.fanduel_id)
+    estimates, workload_reason = review_missing_workload(observations['minutes'])
+    if not estimates:
+        return workload_reason
+    minutes = [row['value'] for row in estimates]
+    samples = _history(player.get('fallback_rate_history_json'), pd.Timestamp(as_of), player.prelock_starter)
+    if len(minutes) == 1:
+        if pd.notna(last_news) or not samples or abs(minutes[0] - median(item['minutes'] for item in samples)) > MINUTE_SPREAD:
+            return 'Needs independent current workload corroboration or matching recent official minutes'
+    elif max(minutes) - min(minutes) > MINUTE_SPREAD:
+        return 'Conflicting reviewed workload for missing DAILY'
+    workload = median(minutes)
+    established_minutes = player.minutes_method in {'fallback_reviewed_minutes', 'prelock_independent_consensus'}
+    if established_minutes and pd.notna(player.adjusted_minutes) and abs(player.adjusted_minutes - workload) > MINUTE_SPREAD:
+        return 'Reviewed and established workload estimates disagree'
+    method = 'reviewed_published_projection' if chosen['published_projection'] else 'reviewed_expected_mean'
+    reason = 'Reviewed independent forecast consensus and corroborated current workload'
+    scored.loc[index, ['fallback_fd_points', 'adjusted_fd_points', 'adjusted_minutes']] = [chosen['estimate'], chosen['estimate'], workload]
+    scored.at[index, 'fallback_projection_applied'] = True
+    scored.at[index, 'fallback_method'] = method
+    scored.at[index, 'fallback_reason'] = reason
+    scored.at[index, 'fallback_inputs_json'] = json.dumps(dict(version=METHOD_VERSION, points=chosen['votes'],
+        minutes=estimates, historical_boxes=samples if len(minutes) == 1 else [],
+        official_cutoff=last_news.isoformat() if pd.notna(last_news) else None,
+        status=player.prelock_status, starter=player.prelock_starter, role=player.prelock_role), sort_keys=True)
+    scored.at[index, 'projection_method'] = 'Fallback: reviewed published FD projections' if chosen['published_projection'] else 'Fallback: reviewed independent expected FD points'
+    scored.at[index, 'projection_warning'] = 'Reviewed missing-DAILY projection; confirm availability before entry'
+    scored.at[index, 'minutes_method'] = 'fallback_reviewed_minutes'
+    scored.at[index, 'confidence'] = 'medium'
+    return reason

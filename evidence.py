@@ -3,6 +3,21 @@ import pandas as pd
 import numpy as np
 from model import norm
 from provider_identity import provider_family as source_family
+from provider_identity import deduplicate_forecasts
+
+
+def independent_forecasts(frame, player_column, *value_columns):
+    """Filter one dated observation per feed, keeping the input frame schema."""
+    if frame.empty:
+        return frame, set()
+    selected, disputed = [], set()
+    for player, group in frame.assign(_position=range(len(frame))).groupby(player_column, sort=False):
+        keys = lambda row: tuple(row[col] if pd.notna(row[col]) else None for col in value_columns)
+        distinct, conflict = deduplicate_forecasts(group.to_dict('records'), signature=keys)
+        selected.extend(row['_position'] for row in distinct)
+        if conflict:
+            disputed.add(player)
+    return frame.iloc[sorted(selected)], disputed
 
 
 def numerical_forecast_definition(metric, statistic=None, basis=None, conditional=None):

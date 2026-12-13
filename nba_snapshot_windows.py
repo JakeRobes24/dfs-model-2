@@ -232,16 +232,33 @@ def apply_news_windows(windows,pool,notes,slate,cutoff):
     return windows
 
 
-def verify_snapshot_effects(rows,scores):
-    """Prove the exact reviewed source/value is in native point consensus inputs."""
+def verify_snapshot_effects(rows, scores, *, require_applied=True):
+    """Trace observed-window inputs through native strict or reviewed scoring."""
     import json
     by_id=scores.set_index('fanduel_id');results=[]
     for r in rows:
-        if r.get('snapshot_window') is None or r.get('metric') != 'points':continue
+        if r.get('snapshot_window') is None or r.get('metric') not in {'points','minutes'}:
+            continue
         pid=r['fanduel_id'];w=r['snapshot_window'];scored=by_id.loc[pid] if pid in by_id.index else None
-        refs=json.loads(scored['projection_sources_json']) if scored is not None else []
-        matches=[x for x in refs if x.get('source')==r['source'] and x.get('timing_basis')=='observed_change_window' and x.get('snapshot_window')==w and abs(float(x['points'])-float(r['value']))<1e-8]
-        if len(matches)!=1 or int(scored['projection_source_count'])<2:
+        refs=json.loads(scored['projection_sources_json']) if scored is not None and r['metric']=='points' else []
+        matched = any(x.get('source')==r['source'] and x.get('timing_basis')=='observed_change_window'
+                      and x.get('snapshot_window')==w and abs(float(x['points'])-float(r['value']))<1e-8 for x in refs)
+        source_count = int(scored['projection_source_count']) if scored is not None else 0
+        reached = matched and source_count >= 2
+        effective = reached and scored['blend_status'] == '60/40 blend applied' if scored is not None and 'blend_status' in scored else reached
+        if scored is not None and scored.get('agreement_channel') == r['metric']:
+            proof = json.loads(scored['agreement_evidence_json'])
+            selected, _ = proof.get('lanes', {}).get(r['metric'], (None, ''))
+            votes = selected['votes'] if selected else []
+            applied = any(vote.get('source')==r['source'] and vote.get('observed_freshness')==w
+                          and vote['value']==r['value'] and vote['role']=='estimate' for vote in votes)
+            if applied:
+                reached = effective = True
+                source_count = len(votes)
+        if require_applied and not reached:
             raise ValueError(f'Reviewed snapshot source did not reach native consensus: {pid} {r["provider"]}')
-        results.append(dict(fanduel_id=pid,provider=r['provider'],value=r['value'],window=w,actual_source_count=int(scored['projection_source_count']),actual_adjusted_fd_points=float(scored['adjusted_fd_points'])))
+        points = scored['adjusted_fd_points'] if scored is not None else None
+        results.append(dict(fanduel_id=pid, provider=r['provider'], value=r['value'], window=w,
+            actual_source_count=source_count, reached_consensus=reached, applied_to_score=effective,
+            actual_adjusted_fd_points=float(points) if pd.notna(points) else None))
     return results

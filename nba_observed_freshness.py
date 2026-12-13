@@ -6,6 +6,7 @@ import json
 import re
 
 from evidence import source_family
+from provider_identity import deduplicate_forecasts
 from nba_distribution_review import bounded, timestamp
 from prelock import official_changes, official_state_history, team_opportunity_changes
 from slate_import import matchup_key, team_code
@@ -69,15 +70,17 @@ def scoring_observations(records, *, slate=None, as_of=None):
             key = (row.get('fanduel_id'), row.get('player'), row.get('team'), matchup_key(row.get('game', '')))
             if not all(key):
                 continue
-            groups.setdefault(key, []).append((index, family, point))
+            groups.setdefault(key, []).append(dict(row, _position=index, family=family, points=point))
         for group in groups.values():
-            families = {item[1] for item in group}
-            values = [item[2] for item in group]
-            if len(families) >= 2 and len(families) == len(group) and max(values)-min(values) <= 4:
-                approved.update(item[0] for item in group)
+            distinct, conflict = deduplicate_forecasts(group, signature=lambda item: item['points'])
+            values = [item['points'] for item in distinct]
+            if not conflict and len(values) >= 2 and max(values)-min(values) <= 4:
+                approved.update(item['_position'] for item in distinct)
     for index, row in enumerate(records):
         if row.get('fallback_basis_attested') is not False or index in approved:
             result = {key: value for key, value in row.items() if key != 'numerical_capture'}
+            if isinstance(row.get('numerical_capture'), dict) and (row.get('published_at') or index in approved):
+                result['capture_sha256'] = row['numerical_capture'].get('sha256')
             if index in approved:
                 result['retrieved_at'] = row['numerical_capture']['retrieved_at']
                 result['reviewed_capture'] = dict(row['numerical_capture'])

@@ -3,7 +3,7 @@ import json
 import pandas as pd
 import pytest
 
-from slate_research import DFF, PROPSIMS, ROTOGRINDERS, RW_MINUTES, score_slate
+from slate_research import DFF, LINEUPEXPERTS_TODAY, PROPSIMS, ROTOGRINDERS, RW_MINUTES, score_slate
 from evidence import numerical_forecast_definition
 from test_nba_missing_baseline import FETCHED, NOW, PLAYER, PUBLISHED, points
 from test_provisional_minutes_order import inputs
@@ -16,9 +16,9 @@ def reference(source, value, channel='points', **overrides):
     return dict(record, **overrides)
 
 
-def review(references, *, minutes=(), official=(), strict=False, missing=False):
+def review(references, *, minutes=(), official=(), strict=False, missing=False, baseline=31.2):
     pool, history, _ = inputs()
-    pool = pool.assign(team='BOS', game='BOS@ATL')
+    pool = pool.assign(team='BOS', game='BOS@ATL', projected_fd_points=baseline)
     if any(row['fanduel_id'] != PLAYER for row in official):
         pool = pd.concat([pool, pool.assign(fanduel_id='100-2', fanduel_name='Teammate')], ignore_index=True)
     if missing:
@@ -145,6 +145,76 @@ def test_published_projections_can_supersede_daily_without_becoming_means():
         assert review([refs[0], dict(refs[1], **changes)]).agreement_weight == 0
     assert review(refs, strict=True).adjusted_fd_points == 31.2
     assert not review(refs, missing=True).agreement_weight
+
+
+@pytest.mark.parametrize(('other', 'decision', 'estimate'), [
+    (27.5, 'review_disagreement', 25.75), (30, 'review_deeper_disagreement', 27),
+])
+@pytest.mark.parametrize('published', [False, True])
+def test_source_spread_review_and_material_daily_findings_compose(other, decision, estimate, published):
+    refs = [documented(DFF, 24, 'daily-fantasy-fuel', 'a', decision),
+            documented(ROTOGRINDERS, other, 'rotogrinders', 'b', decision)]
+    if published:
+        for row in refs:
+            row.update(forecast_statistic='published_fd_projection', projection_basis='undocumented')
+            row['registered_review'].update(comparability_evidence='Same FanDuel scoring and game',
+                                            workload_evidence='Exact controlled minutes and availability')
+    assert review(refs, baseline=10).adjusted_fd_points == 10
+    refs[0]['registered_review']['daily_conflict_evidence'] = 'Verified increase in this player’s rotation.'
+    assert review(refs, baseline=10).adjusted_fd_points == 10
+    refs[1]['registered_review']['daily_conflict_evidence'] = 'Separate record confirms the original workload lagged.'
+    result = review(refs, baseline=10)
+    assert result.adjusted_fd_points == estimate and result.projected_fd_points == 10
+    assert result.agreement_strict_fd_points == 10 and result.agreement_weight == 1
+    assert ('published FD projections' if published else 'expected FD points') in result.projection_method
+    assert review(refs, baseline=10, strict=True).adjusted_fd_points == 10
+    refs[1]['registered_review']['agreement_decision'] = 'supersede_daily'
+    assert review(refs, baseline=10).adjusted_fd_points == 10
+
+
+def test_all_agreement_lanes_collapse_alias_lineage_and_raw_capture_copies():
+    first = reference(DFF, 32, projection_lineages=['Fantasy Points Data Suite'])
+    mirror = reference(ROTOGRINDERS, 32, projection_lineages=['FantasyPoints'])
+    third = reference(LINEUPEXPERTS_TODAY, 34)
+    assert review([first, mirror]).agreement_weight == 0
+    audited = review([first, mirror, third])
+    assert audited.adjusted_fd_points == pytest.approx(.6 * 31.2 + .4 * 33)
+    assert len(json.loads(audited.agreement_evidence_json)['lanes']['points'][0]['votes']) == 2
+    conflict = review([first, dict(mirror, points=33), third])
+    assert conflict.agreement_weight == 0 and 'share an upstream' in conflict.agreement_reason
+    daily_derivative = dict(mirror, projection_lineages=['numberFire'])
+    assert review([daily_derivative, third]).agreement_weight == 0
+
+    one = documented(RW_MINUTES, 30, 'rotowire', 'a', 'bounded_agreement', channel='minutes')
+    other = documented(ROTOGRINDERS, 30, 'rotogrinders', 'a', 'bounded_agreement', channel='minutes')
+    assert review([], minutes=[one, other]).agreement_weight == 0
+
+
+def test_mixed_published_projection_and_expected_mean_do_not_form_a_replacement():
+    first = documented(DFF, 44, 'daily-fantasy-fuel', 'a', 'supersede_daily')
+    first.update(forecast_statistic='published_fd_projection', projection_basis='undocumented')
+    first['registered_review'].update(comparability_evidence='Same game', workload_evidence='Current role')
+    second = documented(ROTOGRINDERS, 45, 'rotogrinders', 'b', 'supersede_daily')
+    result = review([first, second])
+    assert result.adjusted_fd_points == 31.2
+    assert 'separate consensus' in result.agreement_reason
+
+
+def test_reviewed_missing_daily_needs_independent_current_workload_before_recovery():
+    refs = [documented(DFF, 24, 'daily-fantasy-fuel', 'a', 'recover_missing_daily'),
+            documented(ROTOGRINDERS, 25, 'rotogrinders', 'b', 'recover_missing_daily')]
+    workload = [documented(RW_MINUTES, 29, 'rotowire', 'c', 'bounded_agreement', channel='minutes'),
+                documented(ROTOGRINDERS, 31, 'rotogrinders', 'd', 'bounded_agreement', channel='minutes')]
+    for permits in ([], workload[:1]):
+        assert pd.isna(review(refs, minutes=permits, missing=True).adjusted_fd_points)
+    unverified = dict(workload[1], published_at='2026-11-24T13:00:00Z')
+    assert pd.isna(review(refs, minutes=[workload[0], unverified], missing=True).adjusted_fd_points)
+    strict = review(refs, minutes=workload, missing=True, strict=True)
+    assert pd.isna(strict.adjusted_fd_points)
+    recovered = review(refs, minutes=workload, missing=True)
+    assert recovered.adjusted_fd_points == 24.5 and recovered.adjusted_minutes == 30
+    assert recovered.fallback_projection_applied and recovered.fallback_method == 'reviewed_expected_mean'
+    assert pd.isna(recovered.agreement_strict_fd_points) and pd.isna(recovered.projected_fd_points)
 
 
 @pytest.mark.parametrize(('metric','statistic','basis','kind','conditional'), [

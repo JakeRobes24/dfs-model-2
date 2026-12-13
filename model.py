@@ -82,13 +82,21 @@ def consensus(base, evidence=None, historical=None, min_sources=2):
     d=base.copy();d['key']=d.fanduel_name.map(norm)
     e=pd.DataFrame(columns=['player','source','minutes','independent_group']) if evidence is None else evidence.copy()
     if len(e):
+        from provider_identity import deduplicate_forecasts, provider_family
+
         e['key']=e.player.map(norm);e['minutes']=pd.to_numeric(e.minutes,errors='coerce')
         e=e[e.minutes.between(0,48)].copy()
         if 'independent_group' not in e:e['independent_group']=e.source
         e['independent_group']=e['independent_group'].fillna(e.source)
+        e['independent_group']=e.source.map(provider_family).fillna(e.independent_group)
         if 'observed_at' in e:
             e=e.sort_values('observed_at').drop_duplicates(['key','independent_group'],keep='last')
         else:e=e.drop_duplicates(['key','independent_group'],keep='last')
+        retained = []
+        for _, group in e.assign(_position=range(len(e))).groupby('key', sort=False):
+            distinct, _ = deduplicate_forecasts(group.to_dict('records'), signature=lambda row: row['minutes'])
+            retained.extend(row['_position'] for row in distinct)
+        e = e.iloc[sorted(retained)]
     h=pd.DataFrame(columns=['key','season_mpg','last5_mpg','last10_mpg']) if historical is None else historical.copy()
     if 'player' in h:h['key']=h.player.map(norm);h=h.drop_duplicates('key',keep='last')
     h=h.drop(columns=['player'],errors='ignore')

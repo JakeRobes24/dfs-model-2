@@ -35,6 +35,18 @@ def test_positive_daily_keeps_the_incumbent_blend_with_same_inputs():
     assert scored.at[0, 'adjusted_fd_points'] == pytest.approx(.6 * 31.2 + .4 * 33.5)
 
 
+def test_shared_projected_points_do_not_trigger_strict_blend_or_recover_a_gap():
+    pool, history, _ = inputs()
+    feed = ['Shared basketball forecasts']
+    forecasts = [points(DFF, 32, projection_lineages=feed), points(ROTOGRINDERS, 32, projection_lineages=feed)]
+    for current in (pool, missing_pool()[0]):
+        result, _ = score_slate(current, history, [], forecasts, NOW)
+        row = result.iloc[0]
+        assert row.projection_source_count == 1
+        assert row.blend_status != '60/40 blend applied'
+        assert not row.fallback_projection_applied
+
+
 def test_dated_dff_board_without_availability_basis_cannot_vote_for_fallback(monkeypatch):
     from slate_research import dff_projections
 

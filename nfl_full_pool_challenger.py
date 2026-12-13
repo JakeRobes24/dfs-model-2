@@ -55,7 +55,7 @@ def _check_pool(report,single_game,*,held=(),pre_report_provisional=False):
 
 
 def reviewed_mean_effects(result):
-    """Trace original-export mean reviews through accepted scores and solver seats."""
+    """Trace original-export projection reviews through accepted scores and solver seats."""
     report = result['review']
     review = report['reviewed_gap_evidence']
     accepted = {row['player_id']: row for row in report['accepted_players']}
@@ -71,15 +71,16 @@ def reviewed_mean_effects(result):
         reviewed_value = row.get('reviewed_baseline_fd') if original is not None else row['reviewed_gap_fd']
         applied = bool(score and score['score_origin'] in {'reviewed_independent_mean_gap',
                                                           'reviewed_independent_mean_baseline',
+                                                          'reviewed_published_projection_gap',
                                                           'reviewed_published_projection_baseline'})
         if applied and (score['projection_fd'] != reviewed_value or
                         set(score['score_source_record_ids']) != {r['source_record_id'] for r in row['source_records']}):
-            raise ValueError('Native NFL reviewed score does not reconcile to the reviewed mean evidence')
+            raise ValueError('Native NFL reviewed score does not reconcile to the reviewed projection evidence')
         seats = [dict(candidate_id=candidate, slot=slot,
                       objective_fd=score['projection_fd'] * (1.5 if slot == 'MVP' else 1))
                  for candidate, slot in slots.get(pid, [])] if applied else []
         semantic = ({'native_mean_fd': None, 'native_published_projection_fd': score['projection_fd']}
-                    if applied and score['score_origin'] == 'reviewed_published_projection_baseline'
+                    if applied and score['score_origin'].startswith('reviewed_published_projection_')
                     else {'native_mean_fd': score['projection_fd'] if applied else None})
         effects.append(dict(player_id=pid, mean_review=row['decision'], source_records=row['source_records'],
                             original_daily_fd=original, reviewed_gap_fd=row['reviewed_gap_fd'],

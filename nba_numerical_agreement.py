@@ -8,9 +8,9 @@ import re
 import pandas as pd
 
 from evidence import numerical_forecast_definition, publication_times
-from nba_missing_baseline import usable_daily
+from nba_missing_baseline import apply_reviewed_missing_baseline, usable_daily
 from prelock import independent_workload_median
-from provider_identity import upstream_key
+from provider_identity import deduplicate_forecasts, forecast_lineage_keys, upstream_key
 
 
 STRONG = 0.40
@@ -63,10 +63,13 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
     report = dict(source=row['source'], family=family, value=float(value) if isfinite(value) else None,
                   published_at=published.isoformat() if pd.notna(published) else None,
                   retrieved_at=retrieved.isoformat() if pd.notna(retrieved) else None,
-                  capture_sha256=capture.get('sha256'), basis=basis or 'undocumented',
+                  capture_sha256=capture.get('sha256') or row.get('capture_sha256') or row.get('raw_sha256'),
+                  basis=basis or 'undocumented',
                   statistic=statistic or 'undocumented', documented_expectation=verified,
                   play_probability=float(probability) if isfinite(probability) else None,
                   role='corroboration_only' if witness else 'estimate')
+    if 'projection_lineages' in row:
+        report['projection_lineages'] = row['projection_lineages']
     if comparable:
         report['reviewed_published_projection'] = True
         report['forecast_definition'] = definition
@@ -78,7 +81,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
         lower = observed.get('lower_bound') if timing_basis == 'observed_change_window' else None
         freshness_bound = publication_times(pd.Series([lower])).iloc[0]
     if reviewed:
-        report.update(timing_basis=timing_basis, freshness_lower_bound=(
+        report.update(forecast_definition=definition, timing_basis=timing_basis, freshness_lower_bound=(
             freshness_bound.isoformat() if pd.notna(freshness_bound) and observed is not None else None),
             observed_freshness=observed, review=row['registered_review'])
     if supplied_capture is not None and (not isinstance(supplied_capture, dict)
@@ -97,6 +100,8 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
         reason = 'Stale publication'
     elif pd.notna(news) and (pd.isna(freshness_bound) or freshness_bound < news):
         reason = 'Predates reviewed player or team change'
+    elif ('feed', 'daily') in forecast_lineage_keys(report, family):
+        reason = 'Forecast shares the DAILY baseline lineage'
     elif (definition['conditional_on_playing']
           or _tag(row.get('evidence_status')) in {'unreliable', 'incompatible', 'rejected', 'conflicted'}
           or row.get('reliable') is False or basis not in UNKNOWN | {'unconditional'}):
@@ -112,7 +117,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
                                                   and not 0.90 <= probability <= 1):
         reason = 'Source indicates availability risk'
     elif comparable:
-        reason = 'Eligible published projection for explicit strong consensus only'
+        reason = 'Eligible published projection for explicit consensus review'
     elif witness:
         reason = 'Eligible high-participation median for corroboration only'
     else:
@@ -127,35 +132,48 @@ def agreement_band(spread):
     return 'decent_review' if spread <= 4 + 1e-9 else 'deeper_scrutiny'
 
 
-def _documented_resolution(votes):
-    """Bind any exception to comparable, independently reviewed original values."""
+def _independent_review(votes, *, require_disagreement=True):
     if not all((row['documented_expectation'] or row.get('reviewed_published_projection')) and
                row['role'] == 'estimate' for row in votes):
-        return None
+        return False
     reviews = [row.get('review') or {} for row in votes]
-    choices = {review.get('agreement_decision') for review in reviews}
-    if len(choices) != 1 or not choices <= {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'}:
-        return None
     hashes = {row['capture_sha256'] for row in votes}
     if None in hashes or len(hashes) != len(votes):
-        return None
+        return False
     trails = [review.get('projection_lineages') for review in reviews]
     if not all(isinstance(trail, list) and trail for trail in trails):
-        return None
-    lineages = [upstream_key(name) for trail in trails for name in trail]
-    if len(lineages) != len(set(lineages)) or any(name in {'', 'unknown', 'unverified', 'daily'} for name in lineages):
-        return None
-    required = ('reviewer', 'disagreement_evidence', 'role_and_availability_evidence',
+        return False
+    if any(upstream_key(name) in {'', 'unknown', 'unverified', 'daily'} for trail in trails for name in trail):
+        return False
+    required = ('reviewer', 'role_and_availability_evidence',
                 'permitted_access_evidence', 'basis_evidence', 'lineage_evidence')
-    if not all(all(str(review.get(key) or '').strip() for key in required) for review in reviews):
+    if require_disagreement:
+        required += ('disagreement_evidence',)
+    return all(all(str(review.get(key) or '').strip() for key in required) for review in reviews)
+
+
+def _documented_resolution(votes):
+    """Bind proposed exceptions to the original independently reviewed records."""
+    if not _independent_review(votes):
         return None
-    return choices.pop()
+    choices = {row['review'].get('agreement_decision') for row in votes}
+    if len(choices) == 1 and choices <= {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'}:
+        return choices.pop()
+    return None
 
 
-def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
+def _point_semantics(rows):
+    return {('published_projection' if row.get('reviewed_published_projection') else 'expectation') for row in rows}
+
+
+def _vote_signature(row):
+    return row['value'], row['role'], bool(row.get('reviewed_published_projection'))
+
+
+def _independent_votes(rows):
     by_family = defaultdict(list)
     for row in rows:
-        by_family[row['family']].append(row)
+        by_family[upstream_key(row['family'])].append(row)
     votes = []
     for rows in by_family.values():
         def clock(row):
@@ -165,14 +183,34 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
         current = [row for row in rows if clock(row) == latest]
         eligible = [row for row in current if row['reason'].startswith('Eligible')]
         # An incompatible or conflicting latest snapshot cannot revive an older vote.
-        if len(eligible) != len(current) or len({(row['value'], row['role']) for row in eligible}) != 1:
+        typed = [row for row in eligible if row['documented_expectation'] or row.get('reviewed_published_projection')]
+        if (len(eligible) != len(current) or len({(row['value'], row['role']) for row in eligible}) != 1
+                or len(_point_semantics(typed)) > 1):
             if eligible:
-                return None, 'Conflicting latest evidence from one source family'
+                return [], 'Conflicting latest evidence from one source family'
             continue
-        votes.append(min(eligible, key=lambda row: (row['documented_expectation'], not bool(row.get('review')))))
-    targets = [row for row in votes if row['role'] == 'estimate']
+        votes.append(min(eligible, key=lambda row: (not bool(row.get('review')), row['documented_expectation'])))
+    targets, conflict = deduplicate_forecasts([row for row in votes if row['role'] == 'estimate'],
+                                             signature=_vote_signature)
+    if conflict:
+        return [], 'Conflicting forecasts share an upstream source or original capture'
     if len(targets) >= 2:
-        votes = targets
+        return targets, ''
+    target_keys = set().union(*(forecast_lineage_keys(row, row['family']) for row in targets))
+    witnesses, conflict = deduplicate_forecasts([
+        row for row in votes if row['role'] == 'corroboration_only'
+        and not target_keys.intersection(forecast_lineage_keys(row, row['family']))
+    ], signature=_vote_signature)
+    if conflict:
+        return [], 'Conflicting corroboration shares an upstream source or original capture'
+    return targets + witnesses, ''
+
+
+def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
+    votes, problem = _independent_votes(rows)
+    if problem:
+        return None, problem
+    targets = [row for row in votes if row['role'] == 'estimate']
     if not targets or len(votes) < 2:
         return None, 'Fewer than two fresh eligible source families'
     values = [row['value'] for row in votes]
@@ -191,16 +229,24 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
             return None, f'{detail} ({spread:.3g} spread)'
         return None, 'Source spread exceeds three and requires review'
     estimate = float(median(row['value'] for row in targets))
-    reviewed_replacement = resolution == 'supersede_daily' and band == 'strong'
+    material = abs(estimate - baseline) >= max_gap
+    # Source spread and disagreement with DAILY are distinct decisions.
+    # The existing strong-consensus action remains an explicit legacy pair.
+    daily_conflict_reviewed = all(str((row.get('review') or {}).get('daily_conflict_evidence') or '').strip()
+                                  for row in votes)
+    reviewed_replacement = (resolution == 'supersede_daily' and band == 'strong'
+                            or material and band != 'strong' and accepted_disagreement and daily_conflict_reviewed)
     published_projection = any(row.get('reviewed_published_projection') for row in votes)
+    if published_projection and len(_point_semantics(targets)) > 1:
+        return None, 'Published projections and expected means need separate consensus'
     if published_projection and not reviewed_replacement:
-        return None, 'Published projections require documented strong consensus before superseding DAILY'
-    if abs(estimate - baseline) >= max_gap and not reviewed_replacement:
+        return None, 'Published projections require documented source agreement and a separate DAILY decision'
+    if material and not reviewed_replacement:
         return None, 'Consensus differs materially from DAILY and requires review'
     if reviewed_replacement:
         return dict(estimate=estimate, weight=1.0, spread=spread, votes=votes,
                     method='reviewed_consensus', review_band=band,
-                    published_projection=published_projection), ''
+                    published_projection=published_projection, daily_conflict_reviewed=daily_conflict_reviewed), ''
     if native_median:
         workload = independent_workload_median(values)
         if workload is None:
@@ -212,6 +258,38 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
         weight = min(weight, UNDOCUMENTED)
     return dict(estimate=estimate, weight=weight, spread=spread, votes=votes,
                 **({'review_band': band} if opt_in else {})), ''
+
+
+def review_missing_points(rows):
+    """Qualify exact reviewed point votes before checking missing-baseline workload."""
+    votes, problem = _independent_votes(rows)
+    if problem:
+        return None, problem
+    if (len(votes) < 2 or not _independent_review(votes, require_disagreement=False)
+            or any(row['review'].get('agreement_decision') != 'recover_missing_daily' for row in votes)):
+        return None, 'Missing DAILY needs two independent documented recovery records'
+    if len(_point_semantics(votes)) != 1:
+        return None, 'Published projections and expected means need separate consensus'
+    values = [row['value'] for row in votes]
+    spread = max(values) - min(values)
+    band = agreement_band(spread)
+    if band != 'strong':
+        expected = 'review_disagreement' if band == 'decent_review' else 'review_deeper_disagreement'
+        if not all(row['review'].get('source_disagreement_decision') == expected and
+                   str(row['review'].get('disagreement_evidence') or '').strip() for row in votes):
+            return None, 'Missing DAILY point disagreement requires an explicit source-spread review'
+    return dict(estimate=float(median(values)), spread=spread, votes=votes, review_band=band,
+                published_projection=bool(votes[0].get('reviewed_published_projection'))), ''
+
+
+def review_missing_workload(rows):
+    """Retain only current, independent, reviewed expected-minute observations."""
+    votes, problem = _independent_votes(rows)
+    if problem:
+        return [], problem
+    supported = [row for row in votes if row['documented_expectation'] and
+                 _independent_review([row], require_disagreement=False)]
+    return supported, '' if supported else 'Missing DAILY needs current documented workload'
 
 
 def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap,
@@ -262,6 +340,8 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                                     opt_in=opt_in, channel='points'),
                    'minutes': _review(observations['minutes'], player.projected_minutes, 6,
                                      opt_in=opt_in, channel='minutes')} if eligible_baseline.at[i] else {}
+        if not eligible_baseline.at[i] and not player.fallback_projection_applied and observations['points']:
+            reviews['points'] = review_missing_points(observations['points'])
         result.at[i, 'agreement_evidence_json'] = json.dumps(
             {'observations': observations, 'lanes': reviews,
              **({'reviewed_inputs': review_audit.get(player.fanduel_id, [])} if opt_in else {})},
@@ -269,7 +349,15 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
         if not bool(player.eligible) or {_tag(player.injury_flag), _tag(player.prelock_status)} & UNCERTAIN:
             reason = 'Availability or eligibility hold'
         elif not eligible_baseline.at[i]:
-            reason = 'No usable DAILY baseline'
+            chosen, reason = reviews.get('points', (None, 'No usable DAILY baseline'))
+            if chosen is not None:
+                if 'Conflicting official starter' in player.prelock_change:
+                    reason = 'Conflicting current role evidence'
+                else:
+                    reason = apply_reviewed_missing_baseline(result, i, chosen, observations, as_of, cutoff)
+                    if result.at[i, 'fallback_projection_applied']:
+                        result.at[i, 'agreement_channel'] = 'points'
+                        result.at[i, 'agreement_weight'] = float('nan')
         elif player.minutes_method != 'DAILY_only_unverified':
             reason = 'Existing minutes or status adjustment takes priority'
         else:
@@ -292,13 +380,18 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                     points = player.fppm * estimate if channel == 'minutes' else estimate
                     result.at[i, 'adjusted_fd_points'] = points
                     result.at[i, 'blended_fd_points'] = points if channel == 'points' else float('nan')
-                    result.at[i, 'projection_method'] = ('Reviewed consensus of published FD projections'
-                                                         if chosen['published_projection'] else
-                                                         f'Reviewed independent {channel} median')
+                    if channel == 'minutes':
+                        method = 'Reviewed independent minutes median'
+                    else:
+                        method = ('Reviewed consensus of published FD projections' if chosen['published_projection']
+                                  else 'Reviewed consensus of expected FD points')
+                    result.at[i, 'projection_method'] = method
                     result.at[i, 'blend_status'] = f'Reviewed {channel} consensus supersedes DAILY'
                     result.at[i, 'agreement_channel'] = channel
                     result.at[i, 'agreement_weight'] = weight
-                    result.at[i, 'agreement_reason'] = 'Strong independent consensus and a documented DAILY conflict'
+                    tier = {'strong': 'Strong independent consensus', 'decent_review': 'Reviewed moderate independent spread',
+                            'deeper_scrutiny': 'Reviewed deeper independent disagreement'}[chosen['review_band']]
+                    result.at[i, 'agreement_reason'] = f'{tier} and a documented DAILY conflict'
                     continue
                 if chosen.get('method') == 'native_minutes_median':
                     result.at[i, 'adjusted_minutes'] = estimate

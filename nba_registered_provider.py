@@ -9,7 +9,7 @@ import base64, math, re
 import pandas as pd
 from evidence import publication_times
 from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
-from provider_identity import provider_family
+from provider_identity import forecast_lineage_keys, provider_family
 
 # Capability is deliberately per metric. Historical data and news do not vote as forecasts.
 # Percentile claims require the exact P85 basis, not an arbitrary "ceiling" label.
@@ -98,6 +98,10 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         pub=_stamp(window['lower_bound'] if window else r.get('published_at')); seen=_stamp(capture.get('retrieved_at')); checked=_stamp(review.get('reviewed_at'))
         n=_number(value,0,48 if metric=='minutes' else 150)
         published_projection = r.get('forecast_statistic') == PUBLISHED_FD_PROJECTION
+        action = review.get('agreement_decision')
+        comparable_review = (action in {'supersede_daily', 'recover_missing_daily'} or
+                             action in {'review_disagreement', 'review_deeper_disagreement'}
+                             and bool(str(review.get('daily_conflict_evidence') or '').strip()))
         key=(provider,metric,pid,str(pub))
         if not cap or metric not in cap[2] or family_for_provider_url(source)!=cap[1]: reason='Provider/metric not verified for this pathway'
         elif r.get('platform')!='FanDuel' or r.get('slate_date')!=slate.isoformat() or not isinstance(pid,str) or pid not in ids.index: reason='Wrong platform/date/identity'
@@ -105,15 +109,16 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         elif n is None: reason='Invalid numerical value'
         elif published_projection and (metric != 'points' or provider in {'PropSims', 'Edgehalla'}
                 or r.get('projection_basis') != 'undocumented' or r.get('conditional_on_playing') is not None
-                or review.get('agreement_decision') != 'supersede_daily'
+                or not comparable_review
                 or not all(str(review.get(k) or '').strip() for k in ('comparability_evidence', 'workload_evidence'))):
             reason='Published points require a documented comparable, non-conditional board and workload review'
         elif not published_projection and (r.get('projection_basis')!='unconditional' or r.get('conditional_on_playing') is not False): reason='Invalid value or conditional/unknown role basis'
         elif not published_projection and r.get('forecast_statistic') != {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[metric]: reason='Wrong metric semantics'
-        elif r.get('snapshot_window') is not None and (window is None or (not agreement and metric not in {'points', 'p85'})): reason='Unverified observation window'
+        elif r.get('snapshot_window') is not None and window is None: reason='Unverified observation window'
         elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
         elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
         elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
+        elif ('feed', 'daily') in forecast_lineage_keys(r, cap[1]): reason='Provider uses the original DAILY feed'
         else:
             try:
                 encoded=capture.get('payload_b64','')
@@ -168,8 +173,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
             points.append(dict(common,points=n,forecast_statistic='expected_fd_points',fallback_basis_attested=False,operator_consensus_review=dict(decision='reviewed_ordinary_fd_points',slate_date=slate.isoformat(),fanduel_id=pid,source=source,capture_sha256=capture['sha256'],points=n,reason=review['reason'])))
         elif metric=='minutes':
             notes.append(dict(common,minutes=n,official=False,status=common.get('status', ''),starter='',role='',independent_group=cap[1],
-                              **({'forecast_statistic': 'expected_minutes'} if agreement or review.get('agreement_decision') in
-                                 {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'} else {})))
+                              forecast_statistic='expected_minutes'))
         else:
             ceilings.append(dict(common,fd_p85=n,forecast_statistic='fd_p85',ceiling_percentile=85,registered_p85=True))
     # Contradictory duplicate observations cannot silently revive earlier rows.

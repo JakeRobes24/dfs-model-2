@@ -1,5 +1,9 @@
 # Rolling slate readiness and development priorities
 
+## December 13 Session 2 functional integration
+
+The NBA experimental review now resolves independent source spread and a conflicting DAILY value separately. Documented moderate and deeper reviews can reach scoring. Both sports can recover a missing DAILY projection through independent compatible original captures and a documented current role and workload. The exact original DAILY remains available for comparison, including missing values. Shared upstream forecasts and identical captures count once in point, minutes and ceiling review. Conflicting copies stay held. The launcher records advisory source gaps alongside the result while qualified inputs continue through the model. Read the private continuity checkpoint for the release, fallback and archived before-and-after checks. [Private continuity checkpoint](https://github.com/JakeRobes24/dfs-model-2-history/blob/main/research-checkpoints/RESUME_CURRENT.md)
+
 ## December 13 Session 2 reviewed projection intake
 
 Current-slate provider reviews now distinguish comparable published FanDuel point estimates from documented expected means. The optional reviewed estimate can supersede conflicting DAILY only with strong independent source agreement, original capture provenance, and documented workload, comparability and role evidence. NBA keeps the strict comparison and the existing experimental 75/25 simulation objective. NFL can apply a documented review in the early provisional lane while official activity remains unknown. Final availability and lock rules still apply.
