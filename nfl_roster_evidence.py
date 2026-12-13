@@ -5,8 +5,6 @@ import csv
 from io import StringIO
 from urllib.parse import urlsplit
 
-from nfl_daily_audit import game
-
 ROSTER_SELECTABLE = {'confirmed_active', 'verified_team_unit'}
 ROSTER_RESOLVED = ROSTER_SELECTABLE | {'confirmed_inactive', 'contest_out_unverified'}
 OFFICIAL_REVIEW_FIELDS = ('player_id', 'team', 'game', 'status', 'source', 'record_id', 'published_at',
@@ -33,9 +31,9 @@ def read_official_roster_review(raw, players, *, cutoff_utc):
             continue
         url = urlsplit(row.get('source') or '')
         host = url.hostname or ''
+        clubs = {club.strip() for club in (row.get('game') or '').split('@')}
         official_host = (host == 'nfl.com' or host.endswith('.nfl.com')
-                         or host in {'patriots.com', 'www.patriots.com'}
-                         and 'NE' in game(row.get('game')).split('@'))
+                         or host in {'patriots.com', 'www.patriots.com'} and 'NE' in clubs)
         identity = row.get('player_id'), row.get('record_id')
         if (None in row or identity in records or url.scheme != 'https' or not official_host
                 or url.username or url.password or url.fragment
