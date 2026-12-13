@@ -7,8 +7,15 @@ from urllib.parse import urlsplit
 
 ROSTER_SELECTABLE = {'confirmed_active', 'verified_team_unit'}
 ROSTER_RESOLVED = ROSTER_SELECTABLE | {'confirmed_inactive', 'contest_out_unverified'}
+PENDING_DAY_STATUS = 'unresolved_requires_game_day_evidence'
 OFFICIAL_REVIEW_FIELDS = ('player_id', 'team', 'game', 'status', 'source', 'record_id', 'published_at',
                           'observed_at', 'reviewer', 'explicit_status_evidence')
+
+
+def provisional_player(player, decision):
+    """Allow a numerical candidate to remain provisional while its status is pending."""
+    return (decision == PENDING_DAY_STATUS and not player.get('injury_flag')
+            and player.get('status') in ('', 'unknown', None))
 
 
 def _stamp(value):
@@ -105,7 +112,7 @@ def reconcile_roster(players, evidence, *, cutoff_utc):
         elif contest_out:
             decision = 'contest_out_unverified'
         else:
-            decision = 'unresolved_requires_game_day_evidence'
+            decision = PENDING_DAY_STATUS
         rows.append({'player_id': pid, 'roster_status': p.get('roster_status'), 'decision': decision,
                      'latest_record_ids': sorted({e['record_id'] for e in latest})})
     active_by_team = defaultdict(set)
@@ -116,7 +123,7 @@ def reconcile_roster(players, evidence, *, cutoff_utc):
     for row in rows:
         p = pool[row['player_id']]
         team_records = active_by_team.get((p['team'], p['game']))
-        if (p.get('positions') == ['DEF'] and row['decision'] == 'unresolved_requires_game_day_evidence'
+        if (p.get('positions') == ['DEF'] and row['decision'] == PENDING_DAY_STATUS
                 and p.get('contest_status') in ('', 'unknown', None) and team_records):
             row['decision'] = 'verified_team_unit'
             row['team_confirmation_record_ids'] = sorted(team_records)

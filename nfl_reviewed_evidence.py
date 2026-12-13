@@ -13,6 +13,7 @@ from nfl_daily_audit import game, norm, team
 from nfl_public_projection_reference import DFF_NFL_HTML, FOURFORFOUR_HTML, reparse_4for4_capture, reparse_dff_nfl_capture
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
+from nfl_roster_evidence import provisional_player
 from provider_identity import provider_family, upstream_key
 from slate_execution import POLICY
 
@@ -303,11 +304,11 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                 raise ValueError('unknown_contest_player')
             if player['projection_fd'] is not None and pid not in baseline_reviews:
                 raise ValueError('baseline_score_already_available')
-            if pre_report_provisional:
-                if player.get('injury_flag') or player['status'] == 'out':
+            if status[pid] != 'confirmed_active':
+                if not pre_report_provisional:
+                    raise ValueError('requires_confirmed_active')
+                if not provisional_player(player, status[pid]):
                     raise ValueError('provisional_availability_hold')
-            elif status[pid] != 'confirmed_active':
-                raise ValueError('requires_confirmed_active')
             key = player['team'], player['game']
             reviewed = _reviewed_value(row, player, captures, freshness_start, news.get(key))
             values[pid].append(reviewed)

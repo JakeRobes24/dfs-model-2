@@ -260,6 +260,11 @@ def test_published_gap_preserves_final_and_provisional_roster_guards():
     final = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
     assert pid in final['review']['excluded_out_ids']
     assert all(pid not in candidate['player_ids'] for candidate in final['candidates'])
+    mixed = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle,
+                                  pre_report_provisional=True)
+    assert pid in mixed['review']['excluded_out_ids']
+    assert any(rejection['player_id'] == pid and rejection['reason'] == 'provisional_availability_hold'
+               for rejection in mixed['review']['reviewed_gap_evidence']['rejected_evidence'])
 
 
 def test_published_gap_cannot_use_expected_mean_as_a_second_published_vote():

@@ -45,6 +45,16 @@ def test_late_swap_preserves_numbered_locked_seats_and_holds_unreviewed_players(
     held = propose_swap(original, refreshed, initial['review'], entries=entries, lock_times=locks,
                         cutoff=now, salary_cap=60000)
     assert held['status'] == 'no_proven_legal_swap' and held['changes'] == []
+    for row in refreshed['accepted_players']:
+        row['availability_phase'] = 'provisional_pending'
+    next(row for row in refreshed['roster_review']['rows']
+         if row['player_id'] == opened)['decision'] = 'confirmed_inactive'
+    mixed = propose_swap(original, refreshed, initial['review'], entries=entries, lock_times=locks,
+                         cutoff=now, salary_cap=60000, allow_provisional=True)
+    assert mixed['locked_slots'] == locked and mixed['proposed_salary'] <= 60000
+    assert mixed['status'] == 'proposed' and replacement in mixed['provisional_open_game_ids']
+    assert not mixed['open_game_availability_verified']
+    assert opened not in mixed['proposed_entries'].values()
     corrupted = dict(entries, RB1=entries['QB'])
     with pytest.raises(ValueError, match='unique'):
         propose_swap(original, refreshed, initial['review'], entries=corrupted, lock_times=locks,

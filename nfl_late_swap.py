@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from nfl_daily_audit import game
 from nfl_full_pool_challenger import SETTINGS, _solve
 from nfl_projection_review import stamp
-from nfl_roster_evidence import ROSTER_SELECTABLE
+from nfl_roster_evidence import ROSTER_SELECTABLE, provisional_player
 
 SLOTS = ('QB', 'RB1', 'RB2', 'WR1', 'WR2', 'WR3', 'TE', 'FLEX', 'DEF')
 FANDUEL_SLOTS = tuple(slot.rstrip('123') for slot in SLOTS)
@@ -100,8 +100,8 @@ def validate_roster(entries, players, cap):
     return salary
 
 
-def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, salary_cap):
-    """Optimize unlocked players with explicit current roster review only."""
+def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, salary_cap, allow_provisional=False):
+    """Freeze locked seats and reoptimize only the reviewed open-game pool."""
     players = {r['player_id']: r for r in original}
     before_salary = validate_roster(entries, players, salary_cap)
     locked = {slot: pid for slot, pid in entries.items() if lock_times[game(players[pid]['game'])] <= cutoff}
@@ -115,7 +115,9 @@ def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, sal
     roster = {r['player_id']: r['decision'] for r in refreshed['roster_review']['rows']}
     current = {r['player_id']: r for r in refreshed['accepted_players'] if r['player_id'] in players
                and lock_times[game(players[r['player_id']]['game'])] > cutoff
-               and roster.get(r['player_id']) in ROSTER_SELECTABLE}
+               and (roster.get(r['player_id']) in ROSTER_SELECTABLE
+                    or (allow_provisional and r.get('availability_phase') == 'provisional_pending'
+                        and provisional_player(players[r['player_id']], roster.get(r['player_id']))))}
     eligible = {**current, **{pid: freeze[pid] for pid in locked.values()}}
     rows = [{**row, **{k: players[pid][k] for k in ('salary', 'team', 'game', 'roster_eligibility', 'positions')}}
             for pid, row in sorted(eligible.items())]
@@ -148,7 +150,13 @@ def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, sal
                     remove_kickoff=lock_times[game(players[entries[slot]]['game'])].isoformat(),
                     add_kickoff=lock_times[game(players[pid]['game'])].isoformat())
                for slot, pid in proposed.items() if entries[slot] != pid]
-    return dict(status='proposed' if changes else 'no_change', locked_slots=locked, proposed_entries=proposed,
+    receipt = dict(status='proposed' if changes else 'no_change', locked_slots=locked, proposed_entries=proposed,
                 before_salary=before_salary, proposed_salary=new_salary, before_reviewed_fd=before_score,
                 proposed_reviewed_fd=result['projected_fd'], unlocked_reviewed_players=len(current),
                 held_current_ids=sorted(set(entries.values()) - eligible.keys()), changes=changes)
+    if allow_provisional:
+        pending = sorted(pid for pid in proposed.values() if pid in current
+                         and current[pid].get('availability_phase') == 'provisional_pending')
+        receipt['provisional_open_game_ids'] = pending
+        receipt['open_game_availability_verified'] = not pending
+    return receipt

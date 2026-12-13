@@ -6,7 +6,7 @@ from nfl_projection_review import stamp, nonempty, review_nfl_projections
 from nfl_reviewed_evidence import review_nfl_mean_gaps
 from nfl_pool_adapter import build_nfl_snapshot
 from nfl_prelock_challenger import compare_prelock_candidates
-from nfl_roster_evidence import ROSTER_SELECTABLE, reconcile_roster
+from nfl_roster_evidence import ROSTER_SELECTABLE, provisional_player, reconcile_roster
 from nfl_workload_scenarios import compare_mvp_assignments
 
 def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_date,
@@ -25,8 +25,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     date.fromisoformat(slate_date)
     cutoff=stamp(cutoff_utc)
     if type(pre_report_provisional) is not bool or (pre_report_provisional and (
-            not review_only or game_day_roster_evidence != [])):
-        raise ValueError('Pre-report provisional review requires an empty official roster.')
+            not review_only or game_day_roster_evidence is None)):
+        raise ValueError('Provisional review requires an explicit, possibly incomplete official roster.')
     if type(salary_cap) is not int or salary_cap<=0:
         raise ValueError("Explicit positive contest salary cap required")
     audit=audit_nfl_daily(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
@@ -70,11 +70,11 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
                 and decision in (None, "contest_out_unverified")):
             excluded.append(pid)
             continue
-        if pre_report_provisional and p['injury_flag']:
-            unresolved.append({"player_id":pid,"player":p["player"],"reason":"contest_injury_flag_requires_review"})
-            continue
-        if not pre_report_provisional and decision is not None and decision not in ROSTER_SELECTABLE:
-            unresolved.append({"player_id": pid, "player": p["player"], "reason": decision})
+        provisional = pre_report_provisional and provisional_player(p, decision)
+        if decision is not None and decision not in ROSTER_SELECTABLE and not provisional:
+            reason = ('contest_injury_flag_requires_review' if pre_report_provisional and p['injury_flag']
+                      and decision == 'unresolved_requires_game_day_evidence' else decision)
+            unresolved.append({"player_id": pid, "player": p["player"], "reason": reason})
             continue
         r=by_id[pid]
         # A numeric score does not resolve conflicting contest/export identity
@@ -113,7 +113,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         elif r["decision"] in {"source_disagreement","baseline_disagreement"}:
             unresolved.append({"player_id":pid,"player":p["player"],"reason":r["decision"]})
             continue
-        elif (not pre_report_provisional and decision != "verified_team_unit" and score is None
+        elif (not provisional and decision != "verified_team_unit" and score is None
               and r["decision"]=="corroborated_gap_review"):
             score=r["review_consensus_fd"]
             origin="experimental_independent_consensus"
@@ -129,6 +129,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         accepted.append({**p,"projection_fd":score,"score_origin":origin,
                          "slate_date":slate_date,"asof_utc":score_observed_at,
                          "score_source_record_ids":score_records})
+        if pre_report_provisional:
+            accepted[-1]['availability_phase'] = 'provisional_pending' if provisional else decision
     report={"contest_id":str(contest_id),"slate_date":slate_date,"cutoff_utc":cutoff_utc,
             "contest_sha256":audit["contest_sha256"],"daily_sha256":audit["daily_sha256"],
             "daily_capture":daily_capture,"source_review":review,"salary_cap":salary_cap,

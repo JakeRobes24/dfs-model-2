@@ -182,8 +182,33 @@ def test_early_daily_draft_holds_injuries_and_never_certifies_activity(fixture_f
         assert '137123-9' in result['scoped_fallback']['held_ids']  # Only independent evidence covered DST.
         assert result['status']=='scoped_partial_pool_no_solution'
     roster = roster_rows(initial['review']['accepted_players'], inactive_id=None)
-    with pytest.raises(ValueError, match='empty official roster'):
-        optimize_reviewed_nfl(c,d,**kw,game_day_roster_evidence=roster,pre_report_provisional=True)
+    with pytest.raises(ValueError, match='explicit, possibly incomplete official roster'):
+        optimize_reviewed_nfl(c,d,**kw,pre_report_provisional=True)
+    mixed = optimize_reviewed_nfl(c,d,**kw,game_day_roster_evidence=roster,pre_report_provisional=True,number=1)
+    assert held in {row['player_id'] for row in mixed['review']['accepted_players']}
+    assert not mixed['certified']
+
+
+def test_reports_for_one_matchup_do_not_drop_later_game_scores():
+    c, d, kw = classic()
+    d += b'\nKansas City Chiefs,KC,KC@BUF,5000,1.6,20,300,2,1,0.2,0.1,8,,'
+    kw['daily_capture']['daily_sha256'] = sha256(d).hexdigest()
+    kw['evidence'] = []
+    before = optimize_reviewed_nfl(c, d, **kw, number=1, game_day_roster_evidence=[], pre_report_provisional=True)
+    players = before['review']['accepted_players']
+    other = {p['player_id'] for p in players if p['game'] != 'KC@BUF'}
+    early = [p for p in players if p['game'] == 'KC@BUF' and p['positions'] != ['DEF']]
+    scratch = next(p['player_id'] for p in early if p['player_id'] not in before['candidates'][0]['player_ids'])
+    roster = roster_rows(early, inactive_id=scratch)
+    refreshed = optimize_reviewed_nfl(c, d, **kw, number=1, game_day_roster_evidence=roster,
+                                      pre_report_provisional=True)
+    assert refreshed['candidates'] and scratch in refreshed['review']['excluded_out_ids']
+    accepted = {p['player_id']: p for p in refreshed['review']['accepted_players']}
+    assert all(accepted[pid]['availability_phase'] == 'provisional_pending' for pid in other)
+    assert all(accepted[p['player_id']]['projection_fd'] == p['projection_fd']
+               for p in players if p['player_id'] in other)
+    assert all(p['player_id'] != scratch for p in accepted.values())
+    assert refreshed['scoped_fallback']['official_availability_pending'] and not refreshed['certified']
 
 
 def test_qualified_team_unit_uses_daily_and_never_infers_individual_activity():
