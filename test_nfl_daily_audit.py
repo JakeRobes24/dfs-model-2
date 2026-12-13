@@ -127,3 +127,16 @@ def test_stable_nfl_alias_uses_current_contest_team_position_and_unique_price():
                            contest_id='136799')['players'][0]['projection_fd'] is None
     duplicate = export(daily, daily.replace('Chigoziem Okonkwo', 'Chig Okonkwo'))
     assert audit_nfl_daily(contest, duplicate, contest_id='136799')['players'][0]['issues'] == ['ambiguous_identity']
+
+
+@pytest.mark.parametrize(('stable_id', 'contest_name', 'short_name'), [
+    ('129315', 'Anthony Richardson Sr.', 'Anthony Richardson'),
+    ('91583', 'Stetson Bennett IV', 'Stetson Bennett'),
+])
+def test_verified_quarterback_suffixes_match_an_exact_team_game_and_price(stable_id, contest_name, short_name):
+    contest = sample([f'136799-{stable_id},{contest_name},QB,QB,8200,DAL,DAL@NYG,'])
+    daily = OFF.replace('Dak Prescott', short_name)
+    player = audit_nfl_daily(contest, export(daily), contest_id='136799')['players'][0]
+    assert player['projection_fd'] == 20.8
+    for changed in (daily.replace('DAL @ NYG', 'DAL @ PHI'), daily.replace('$8200', '$8100')):
+        assert audit_nfl_daily(contest, export(changed), contest_id='136799')['players'][0]['projection_fd'] is None

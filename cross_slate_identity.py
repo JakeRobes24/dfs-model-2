@@ -17,6 +17,8 @@ NFL_NAME_VARIANTS = {
     '120093': ('WR', 'Marvin Mims Jr.', 'Marvin Mims'),
     '128912': ('WR', 'Mitch Tinsley', 'Mitchell Tinsley'),
     '70661': ('WR', 'Velus Jones Jr.', 'Velus Jones'),
+    '129315': ('QB', 'Anthony Richardson Sr.', 'Anthony Richardson'),
+    '91583': ('QB', 'Stetson Bennett IV', 'Stetson Bennett'),
 }
 
 
