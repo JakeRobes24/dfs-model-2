@@ -86,13 +86,15 @@ def reviewed_mean_effects(result):
     return dict(players=effects, rejected_evidence=review['rejected_evidence'])
 
 
-def _problem(rows,single_game,cap,prior,overlap,excluded,*,required_flex=None):
+def _problem(rows,single_game,cap,prior,overlap,excluded,*,required_flex=None,fixed=None):
     slots=SINGLE if single_game else CLASSIC
+    fixed = fixed or {}
     variables=[]
     for i,r in enumerate(rows):
         if r['player_id'] in excluded:continue
         for s in slots:
             if not single_game and s not in r['roster_eligibility']:continue
+            if r['player_id'] in fixed and s != fixed[r['player_id']]:continue
             m=1.5 if s=='MVP' else 1
             variables.append((i,s,r['mvp_salary'] if s=='MVP' else r['salary'],m*r['projection_fd']))
     if not variables:return None
@@ -104,7 +106,7 @@ def _problem(rows,single_game,cap,prior,overlap,excluded,*,required_flex=None):
     for s,count in slots.items():
         add([j for j,v in enumerate(variables) if v[1]==s],count,count)
     for i in range(len(rows)):
-        add([j for j,v in enumerate(variables) if v[0]==i],0,1)
+        add([j for j,v in enumerate(variables) if v[0]==i],int(rows[i]['player_id'] in fixed),1)
     add(range(len(variables)),0,cap,lambda j:variables[j][2])
     for t in sorted({r['team'] for r in rows}):
         add([j for j,v in enumerate(variables) if rows[v[0]]['team']==t],1 if single_game else 0,5 if single_game else 4)
@@ -117,9 +119,11 @@ def _problem(rows,single_game,cap,prior,overlap,excluded,*,required_flex=None):
     return variables,LinearConstraint(A,np.array(lower),np.array(upper))
 
 
-def _solve(rows,single_game,cap,prior,overlap,excluded,seconds,*,required_flex=None):
+def _solve(rows,single_game,cap,prior,overlap,excluded,seconds,*,required_flex=None,fixed=None):
     if seconds<=0:return dict(status='budget_exhausted')
-    setup=_problem(rows,single_game,cap,prior,overlap,excluded,required_flex=required_flex)
+    if fixed and (not set(fixed) <= {r['player_id'] for r in rows} or set(fixed) & excluded):
+        raise ValueError('Every fixed NFL selection must be available in its original seat.')
+    setup=_problem(rows,single_game,cap,prior,overlap,excluded,required_flex=required_flex,fixed=fixed)
     if setup is None:return dict(status='infeasible')
     variables, constraints=setup
     n=len(variables)
@@ -136,7 +140,9 @@ def _solve(rows,single_game,cap,prior,overlap,excluded,seconds,*,required_flex=N
     ids=[r['player_id'] for r in chosen]
     salary=sum(v[2] for v in selected); score=sum(v[3] for v in selected)
     count=Counter(v[1] for v in selected); clubs=Counter(r['team'] for r in chosen)
+    actual={rows[i]['player_id']:slot for i,slot,_,_ in selected}
     if (count!=Counter(SINGLE if single_game else CLASSIC) or len(ids)!=len(set(ids))
+            or any(actual.get(pid)!=slot for pid,slot in (fixed or {}).items())
             or (required_flex is not None and not any(s=='FLEX' and rows[i]['player_id']==required_flex
                                                    for i,s,_,_ in selected))
             or salary>cap or set(ids)&excluded or any(len(set(ids)&p)>overlap for p in prior)

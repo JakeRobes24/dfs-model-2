@@ -3,6 +3,7 @@ from base64 import b64decode
 from collections import Counter
 from hashlib import sha256
 import math
+import json
 import pandas as pd
 from evidence import publication_times
 from slate_research import match_public, match_opponent_reference
@@ -87,3 +88,85 @@ def reference_review_queue(references, captures, pool, slate, cutoff):
                 records.append(dict(provider=provider,fanduel_id=pid,player=ids.loc[pid,'fanduel_name'],team=ids.loc[pid,'team'],game=ids.loc[pid,'game'],contest_salary=int(ids.loc[pid,'salary']),provider_salary=salary,metric=metric,value=v,source=row.get('source') or (row.get('numerical_capture') or {}).get('url'),published_at=row.get('published_at'),retrieved_at=(row.get('numerical_capture') or {}).get('retrieved_at'),capture_sha256=(row.get('numerical_capture') or {}).get('sha256'),raw_verified=capture_ok,publication_current=timed,projection_basis=row.get('projection_basis','unknown'),status='review_only',limitations='; '.join(reasons)))
         summary.append(dict(provider=provider,board_rows=len(raw),exact_unique_players=len(unique),ambiguous_matches=len(exact)-len(unique),opponent_only_advisory_rows=len(opponent),players_with_verified_raw_bytes=valid_bytes,players_with_current_publication=dated,scoring_admission=0))
     return records, summary
+
+
+def numerical_review_queue(references, points, captures, windows, pool, slate, cutoff):
+    """Prepare exact typed choices from verified captures and observed windows."""
+    from nba_registered_provider import CAPABILITIES, family_for_provider_url
+
+    records, _ = reference_review_queue(references, captures, pool, slate, cutoff)
+    caps = {family: (provider, metrics) for provider, (_, family, metrics) in CAPABILITIES.items()}
+    prices = pool.set_index('fanduel_id').salary
+    for row in match_public(pool, points, slate=slate):
+        family = family_for_provider_url(row.get('source'))
+        if family not in caps or not _capture_ok(row, captures, slate, pd.Timestamp(cutoff)):
+            continue
+        provider, metrics = caps[family]
+        meta = row['numerical_capture']
+        from nba_snapshot_windows import stamp
+
+        published, retrieved = stamp(row.get('published_at')), stamp(meta['retrieved_at'])
+        if pd.isna(published) or not pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved:
+            continue
+        for metric, field in (('points', 'points'), ('p85', 'fd_p85')):
+            if (metric not in metrics or row.get(field) is None or row.get('published_at') is None
+                    or metric == 'points' and row.get('forecast_statistic') in {'overall_median', 'conditional_median'}):
+                continue
+            records.append(dict(provider=provider, metric=metric, value=row[field], fanduel_id=row['fanduel_id'],
+                player=row['player'], team=row['team'], game=row['game'], source=row['source'],
+                contest_salary=int(prices[row['fanduel_id']]), provider_salary=None, raw_verified=True,
+                publication_current=True, published_at=row['published_at'], capture_sha256=meta['sha256'],
+                retrieved_at=meta['retrieved_at'], projection_basis=row.get('projection_basis'),
+                limitations='Verify projection basis, permitted use, independent lineage and current role'))
+    eligible = {}
+    for row in records:
+        cap = CAPABILITIES.get(row['provider'])
+        if (not cap or row['metric'] not in cap[2] or not row['raw_verified']
+                or row['projection_basis'] == 'conditional_on_playing'
+                or row['provider_salary'] not in (None, row['contest_salary'])):
+            continue
+        matching = [w for w in windows if w['review_eligible'] and
+                    (w['provider'], w['fanduel_id'], w['metric'], w['current_sha256'], w['value']) ==
+                    (row['provider'], row['fanduel_id'], row['metric'], row['capture_sha256'], row['value'])]
+        if not row['publication_current'] and len(matching) != 1:
+            # Keep it in the reference ledger; there is no decision to apply yet.
+            continue
+        snapshot = None if row['publication_current'] else matching[0]
+        bound = {key: row[key] for key in ('provider', 'metric', 'value', 'fanduel_id', 'player', 'team', 'game',
+                                          'source', 'published_at', 'retrieved_at', 'capture_sha256', 'limitations')}
+        bound.update(salary=row['contest_salary'], snapshot_window=snapshot)
+        token = sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+        eligible[token] = bound
+    return eligible
+
+
+def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
+    """Convert concise explicit reviewer decisions into the existing typed gate."""
+    result, seen = [], set()
+    for decision in decisions:
+        token = decision.get('review_id')
+        if decision.get('decision') in ('', 'hold'):
+            continue
+        if (token in seen or token not in choices or decision.get('decision') != 'approve'
+                or any(not str(decision.get(key) or '').strip() for key in
+                       ('basis_evidence','lineage_evidence','access_evidence','role_evidence','reason'))):
+            raise ValueError('Each approved NBA source review must match one captured row and documented evidence.')
+        row = choices[token]
+        from nba_registered_provider import CAPABILITIES
+
+        _, family, _ = CAPABILITIES[row['provider']]
+        review = dict(decision='verified_current_slate_metric', independent_family=family,
+                      reviewed_at=pd.Timestamp(cutoff).isoformat(), provider=row['provider'], fanduel_id=row['fanduel_id'],
+                      metric=row['metric'], value=row['value'], capture_sha256=row['capture_sha256'],
+                      basis_evidence=decision['basis_evidence'], lineage_evidence=decision['lineage_evidence'],
+                      permitted_access_evidence=decision['access_evidence'], role_and_availability_evidence=decision['role_evidence'],
+                      reason=decision['reason'])
+        if row['snapshot_window'] is not None:
+            if not str(decision.get('cache_and_update_evidence') or '').strip():
+                raise ValueError('An undated NBA forecast requires a documented observed update interval.')
+            review.update(snapshot_window=row['snapshot_window'], cache_and_update_evidence=decision['cache_and_update_evidence'])
+        result.append(dict(row, platform='FanDuel', slate_date=slate.isoformat(), projection_basis='unconditional',
+                           conditional_on_playing=False, numerical_capture=captures[row['capture_sha256']], review=review,
+                           forecast_statistic={'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[row['metric']]))
+        seen.add(token)
+    return result
