@@ -127,6 +127,11 @@ def injury_records(document, slate, as_of, source):
             for line in lines:
                 if header is not None and line['top'] <= header['top']:
                     continue
+                # Continuation pages omit the team and matchup for the first
+                # injury rows. The centered title/footer can occupy the team
+                # column, but neither is a new team boundary.
+                if re.fullmatch(r'Page\s+\d+\s+of\s+\d+', line['text'].strip(), re.I) or line['text'].startswith('Injury Report:'):
+                    continue
                 columns = [''] * 6
                 for word in words:
                     if abs(word['top'] - line['top']) < 2:
@@ -1493,15 +1498,28 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                     if pid not in ids.index:
                         continue
                     row = ids.loc[pid]
+                    from nba_registered_provider import CAPABILITIES, family_for_provider_url
+                    workload_families = {family for _, family, metrics in CAPABILITIES.values() if 'minutes' in metrics}
+                    families = group.source.map(family_for_provider_url)
+                    legacy = group.source.isin({RW_MINUTES, NBA_HOUSE})
+                    # Preserve established reviewed imports. New registered providers
+                    # require explicit evidence of expected workload and lineage.
+                    extended = (families.isin(workload_families)
+                                & group.get('reviewed_minutes_basis', pd.Series('', index=group.index)).eq('expected_minutes')
+                                & group.get('reviewed_source_family', pd.Series('', index=group.index)).eq(families)
+                                & group.get('reviewed_lineage_evidence', pd.Series('', index=group.index)).fillna('').str.strip().ne('')
+                                & group.get('reviewed_access_evidence', pd.Series('', index=group.index)).fillna('').str.strip().ne('')
+                                & group.get('reviewed_basis_evidence', pd.Series('', index=group.index)).fillna('').str.strip().ne(''))
                     boundary = publication_times(group.review_status_cutoff)
                     role_boundary = cutoff.get(pid, pd.NaT)
                     if (not group.key.eq(norm(row.fanduel_name)).all()
                             or not group.team.eq(row.team).all()
                             or not group.game.map(matchup_key).eq(matchup_key(row.game)).all()
                             or not group.slate_date.eq(pd.Timestamp(as_of).tz_convert(ET).date().isoformat()).all()
-                            or not group.source.isin({RW_MINUTES, NBA_HOUSE}).all()
-                            or group.independent_group.nunique() < 2
-                            or group.independent_group.duplicated().any()
+                            or not (legacy | extended).all()
+                            or families.isna().any()
+                            or families.nunique() < 2
+                            or families.duplicated().any()
                             or group.minutes.max() - group.minutes.min() > 4
                             or boundary.isna().any()
                             or not boundary.between(pd.Timestamp(as_of)-pd.Timedelta(hours=6), group.observed_at).all()
@@ -1512,6 +1530,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                                     and pd.notna(row.projected_minutes) and row.projected_minutes > 0)
                             or str(row.injury_flag).upper() in {'O', 'OUT', 'Q', 'D', 'GTD'}):
                         continue
+                    manual_minutes.loc[group.index, 'independent_group'] = families.to_numpy()
                     accepted.extend(group.index)
             manual_minutes = manual_minutes.loc[ordinary | manual_minutes.index.isin(accepted)]
             # Review-only timing may not certify an independent fallback forecast.

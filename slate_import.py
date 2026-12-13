@@ -97,6 +97,8 @@ VERIFIED_SUFFIX_ALIASES = {
     # December 1 original CSVs agree on player, team and game. DAILY lists the suffix.
     '248944': ('labaronphilon', 'labaronphilonjr'),
     '248950': ('christiananderson', 'christianandersonjr'),
+    # Official December 12 report and original FanDuel identity.
+    '249041': ('ernestudeh', 'ernestudehjr'),
 }
 
 
