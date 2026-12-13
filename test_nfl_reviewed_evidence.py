@@ -135,6 +135,38 @@ def test_explicit_baseline_review_reaches_native_score_and_seat(daily_fd, bound,
         assert not row['applied_to_score'] and result['candidates'] == old['candidates']
 
 
+def test_large_daily_conflict_can_be_resolved_before_reports_without_certifying_activity():
+    contest, daily, args, bundle, pid, _, _ = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,6.7,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    args['game_day_roster_evidence'] = []
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=6.7, decision='use_reviewed_mean',
+        reviewer='Control reviewer', reason='Documented independently supported role',
+        daily_conflict_evidence='Verified role supports materially different usage from the original DAILY in control',
+        source_record_ids=[row['capture_sha256'] for row in bundle['rows']])]
+    strict = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert strict['status'] == 'blocked_by_incomplete_review'
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle,
+                                   pre_report_provisional=True)
+    native = next(p for p in output['review']['accepted_players'] if p['player_id'] == pid)
+    assert native['projection_fd'] == 25.5 and pid in output['candidates'][0]['player_ids']
+    assert output['scoped_fallback']['official_availability_pending'] and not output['certified']
+    assert output['review']['daily_sha256'] == digest(daily)
+
+
+def test_deep_source_spread_requires_a_separate_documented_resolution():
+    contest, daily, args, bundle, pid, _, _ = setup(difference=5)
+    approval = dict(player_id=pid, reviewer='Control', reason='Both methods compared',
+                    source_record_ids=[r['capture_sha256'] for r in bundle['rows']])
+    bundle['moderate_reviews'] = [approval]
+    before = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert before['review']['reviewed_gap_evidence']['rows'][pid]['decision'] == 'heightened_scrutiny_required'
+    approval['disagreement_evidence'] = 'Verified compatible role and usage difference explains spread in the control.'
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert output['review']['reviewed_gap_evidence']['rows'][pid]['reviewed_gap_fd'] == 27.5
+    assert pid in output['candidates'][0]['player_ids']
+
+
 @pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [
     (2, False, 'strong_agreement'), (2.25, False, 'moderate_agreement_needs_review'),
     (3, False, 'moderate_agreement_needs_review'), (3, True, 'moderate_agreement_reviewed'),

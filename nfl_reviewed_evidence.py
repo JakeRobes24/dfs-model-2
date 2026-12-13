@@ -207,7 +207,8 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
                    if 'original_format' in capture else {}))
 
 
-def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_evidence, roster):
+def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_evidence, roster,
+                        pre_report_provisional=False):
     """Reparse original FD means for explicit active gaps or reviewed baselines.
 
     This offline check binds exact export bytes, scope, and the reviewed source.
@@ -270,7 +271,10 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                 raise ValueError('unknown_contest_player')
             if player['projection_fd'] is not None and pid not in baseline_reviews:
                 raise ValueError('baseline_score_already_available')
-            if status[pid] != 'confirmed_active':
+            if pre_report_provisional:
+                if player.get('injury_flag') or player['status'] == 'out':
+                    raise ValueError('provisional_availability_hold')
+            elif status[pid] != 'confirmed_active':
                 raise ValueError('requires_confirmed_active')
             key = player['team'], player['game']
             reviewed = _reviewed_value(row, player, captures, freshness_start, news.get(key))
@@ -309,8 +313,10 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                     'insufficient_independent_families' if len(samples) < 2 else
                     'strong_agreement' if spread <= 2 else
                     'moderate_agreement_reviewed' if spread <= 4 and reviewed else
-                    'moderate_agreement_needs_review' if spread <= 4 else 'heightened_scrutiny_required')
-        qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed'}
+                    'moderate_agreement_needs_review' if spread <= 4 else
+                    'deeper_disagreement_reviewed' if reviewed and nonempty(approval.get('disagreement_evidence'))
+                    else 'heightened_scrutiny_required')
+        qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed'}
         if pid in baseline_reviews:
             baseline = baseline_reviews[pid]
             expected_ids = sorted(item['source_record_id'] for item in distinct)
@@ -318,7 +324,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             if qualified and (not all(isinstance(k, str) for k in baseline['source_record_ids'])
                               or sorted(baseline['source_record_ids']) != expected_ids):
                 decision, value = 'baseline_review_source_binding_failed', None
-            elif qualified and abs(value - baseline['daily_fd']) > 4:
+            elif qualified and abs(value - baseline['daily_fd']) > 4 and not nonempty(
+                    baseline.get('daily_conflict_evidence')):
                 decision, value = 'baseline_disagreement_requires_deeper_review', None
             rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
                              moderate_review=approval if reviewed else None, baseline_review=baseline,

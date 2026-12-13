@@ -93,3 +93,34 @@ def test_authoritative_late_team_news_cuts_off_older_votes(status, starter, play
     assert row.agreement_weight == 0
     audit = json.loads(row.agreement_evidence_json)['observations']['points']
     assert all(entry['reason'] == 'Predates reviewed player or team change' for entry in audit)
+
+
+def documented(source, value, family, digest, action, *, channel='points', lineage=None):
+    capture = dict(url=source, sha256=digest * 64, retrieved_at=FETCHED, slate_date=NOW.date().isoformat())
+    detail = dict(agreement_decision=action, reviewer='Control reviewer',
+                  projection_lineages=[lineage or family],
+                  disagreement_evidence='Comparable current role forecast, different basis for the original DAILY.',
+                  role_and_availability_evidence='Verified unchanged current role in control.')
+    return reference(source, value, channel, numerical_capture=capture, registered_review=detail,
+                     registered_review_family=family)
+
+
+def test_reviewed_strong_consensus_can_replace_a_materially_different_baseline():
+    original = [documented(DFF, 44, 'daily-fantasy-fuel', 'a', 'supersede_daily'),
+                documented(ROTOGRINDERS, 45, 'rotogrinders', 'b', 'supersede_daily')]
+    scored = review(original)
+    assert scored.adjusted_fd_points == 44.5 and scored.agreement_strict_fd_points == 31.2
+    assert scored.projected_fd_points == 31.2
+    assert review(original, strict=True).adjusted_fd_points == 31.2
+    assert not review(original, missing=True).agreement_weight
+    repeated = dict(original[1], registered_review={**original[1]['registered_review'],
+                                                    'projection_lineages': ['daily-fantasy-fuel']})
+    assert review([original[0], repeated]).adjusted_fd_points == 31.2
+
+
+@pytest.mark.parametrize(('high', 'decision', 'adjusted'), [(35.5, 'review_disagreement', True),
+    (36.01, 'review_disagreement', False), (36.01, 'review_deeper_disagreement', True)])
+def test_explicit_fractional_disagreement_resolves_only_in_its_documented_band(high, decision, adjusted):
+    refs = [documented(DFF, 32, 'daily-fantasy-fuel', 'a', decision),
+            documented(ROTOGRINDERS, high, 'rotogrinders', 'b', decision)]
+    assert review(refs).agreement_weight == (.20 if adjusted else 0)

@@ -152,7 +152,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
             points.append(dict(common,points=n,forecast_statistic='expected_fd_points',fallback_basis_attested=False,operator_consensus_review=dict(decision='reviewed_ordinary_fd_points',slate_date=slate.isoformat(),fanduel_id=pid,source=source,capture_sha256=capture['sha256'],points=n,reason=review['reason'])))
         elif metric=='minutes':
             notes.append(dict(common,minutes=n,official=False,status=common.get('status', ''),starter='',role='',independent_group=cap[1],
-                              **({'forecast_statistic': 'expected_minutes'} if agreement else {})))
+                              **({'forecast_statistic': 'expected_minutes'} if agreement or review.get('agreement_decision') in
+                                 {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'} else {})))
         else:
             ceilings.append(dict(common,fd_p85=n,forecast_statistic='fd_p85',ceiling_percentile=85,registered_p85=True))
     # Contradictory duplicate observations cannot silently revive earlier rows.

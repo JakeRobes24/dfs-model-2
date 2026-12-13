@@ -244,10 +244,14 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
         holds = {row['player_id']: row['reason'] for row in report['unresolved']}
         held = sorted(holds)
         out['execution_settings']['pre_report_provisional'] = True
-        out['scoped_fallback'] = dict(reason='pre_report_daily_only', held_ids=held,
+        has_reviewed_means = any(row['score_origin'].startswith('reviewed_independent_mean_')
+                                 for row in report['accepted_players'])
+        out['scoped_fallback'] = dict(reason='pre_report_reviewed_means' if has_reviewed_means else 'pre_report_daily_only', held_ids=held,
                                      held_reasons=dict(Counter(holds.values())), full_pool_review_ready=False,
                                      official_availability_pending=True)
-        out['warning'] = 'Early provisional DAILY lineups. Official activity is unverified and must be reviewed when reports arrive.'
+        out['warning'] = ('Early provisional lineups with reviewed independent means. ' if has_reviewed_means
+                          else 'Early provisional DAILY lineups. ')
+        out['warning'] += 'Official activity is unverified and must be reviewed when reports arrive.'
     if confirmed_active_scope:
         out['execution_settings']['confirmed_active_scope'] = True
     if confirmed_active_scope and not report['ready']:

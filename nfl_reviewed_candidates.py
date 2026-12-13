@@ -25,8 +25,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     date.fromisoformat(slate_date)
     cutoff=stamp(cutoff_utc)
     if type(pre_report_provisional) is not bool or (pre_report_provisional and (
-            not review_only or game_day_roster_evidence != [] or reviewed_projection_evidence is not None)):
-        raise ValueError('Pre-report provisional review requires an empty official roster and original DAILY scores.')
+            not review_only or game_day_roster_evidence != [])):
+        raise ValueError('Pre-report provisional review requires an empty official roster.')
     if type(salary_cap) is not int or salary_cap<=0:
         raise ValueError("Explicit positive contest salary cap required")
     audit=audit_nfl_daily(contest_raw,daily_raw,contest_id=contest_id,single_game=single_game,
@@ -58,7 +58,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
     if reviewed_projection_evidence is not None:
         reviewed_gaps = review_nfl_mean_gaps(
             audit, reviewed_projection_evidence, cutoff_utc=cutoff_utc, slate_date=slate_date,
-            roster_evidence=game_day_roster_evidence, roster=roster_review)
+            roster_evidence=game_day_roster_evidence, roster=roster_review,
+            pre_report_provisional=pre_report_provisional)
     accepted=[]
     unresolved=[]
     excluded=[]
@@ -89,9 +90,6 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         origin="DAILY"
         score_observed_at=daily_capture["observed_at"]
         score_records=[daily_capture["source_record_id"]]
-        if r["decision"] in {"source_disagreement","baseline_disagreement"}:
-            unresolved.append({"player_id":pid,"player":p["player"],"reason":r["decision"]})
-            continue
         new_review = reviewed_gaps['rows'].get(pid) if reviewed_gaps else None
         if score is not None and new_review is not None and new_review.get('reviewed_baseline_fd') is not None:
             score = new_review['reviewed_baseline_fd']
@@ -108,6 +106,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
             score_records = [record['source_record_id'] for record in records]
+        elif r["decision"] in {"source_disagreement","baseline_disagreement"}:
+            unresolved.append({"player_id":pid,"player":p["player"],"reason":r["decision"]})
+            continue
         elif (not pre_report_provisional and decision != "verified_team_unit" and score is None
               and r["decision"]=="corroborated_gap_review"):
             score=r["review_consensus_fd"]

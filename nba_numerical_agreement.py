@@ -116,6 +116,30 @@ def agreement_band(spread):
     return 'decent_review' if spread <= 4 + 1e-9 else 'deeper_scrutiny'
 
 
+def _documented_resolution(votes):
+    """Bind any exception to comparable, independently reviewed original values."""
+    if not all(row['documented_expectation'] and row['role'] == 'estimate' for row in votes):
+        return None
+    reviews = [row.get('review') or {} for row in votes]
+    choices = {review.get('agreement_decision') for review in reviews}
+    if len(choices) != 1 or not choices <= {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'}:
+        return None
+    hashes = {row['capture_sha256'] for row in votes}
+    if None in hashes or len(hashes) != len(votes):
+        return None
+    trails = [review.get('projection_lineages') for review in reviews]
+    if not all(isinstance(trail, list) and trail for trail in trails):
+        return None
+    lineages = [re.sub(r'[^a-z0-9]', '', _tag(name)) for trail in trails for name in trail]
+    if (len(lineages) != len(set(lineages)) or any(not name or name in {'unknown', 'unverified', 'daily'}
+            or name.startswith(('fanduel', 'numberfire')) for name in lineages)):
+        return None
+    if not all(str(review.get('reviewer') or '').strip() and str(review.get('disagreement_evidence') or '').strip()
+               and str(review.get('role_and_availability_evidence') or '').strip() for review in reviews):
+        return None
+    return choices.pop()
+
+
 def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
     by_family = defaultdict(list)
     for row in rows:
@@ -142,18 +166,25 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
     values = [row['value'] for row in votes]
     spread = max(values) - min(values)
     band = agreement_band(spread)
+    resolution = _documented_resolution(votes)
     native_median = (opt_in and channel == 'minutes' and band == 'decent_review'
                      and all(row.get('review', {}).get('agreement_decision') == 'native_minutes_median'
                              and row['documented_expectation'] for row in votes))
-    if spread > 3 + 1e-9 and not native_median:
+    accepted_disagreement = resolution == ('review_deeper_disagreement' if band == 'deeper_scrutiny'
+                                           else 'review_disagreement')
+    if spread > 3 + 1e-9 and not native_median and not accepted_disagreement:
         if opt_in:
             detail = ('Decent agreement requires documented reconciliation before scoring'
                       if band == 'decent_review' else 'Source disagreement requires deeper review')
             return None, f'{detail} ({spread:.3g} spread)'
         return None, 'Source spread exceeds three and requires review'
     estimate = float(median(row['value'] for row in targets))
-    if abs(estimate - baseline) >= max_gap:
+    reviewed_replacement = resolution == 'supersede_daily' and band == 'strong'
+    if abs(estimate - baseline) >= max_gap and not reviewed_replacement:
         return None, 'Consensus differs materially from DAILY and requires review'
+    if reviewed_replacement:
+        return dict(estimate=estimate, weight=1.0, spread=spread, votes=votes,
+                    method='reviewed_consensus', review_band=band), ''
     if native_median:
         workload = independent_workload_median(values)
         if workload is None:
@@ -176,20 +207,20 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     for channel, rows in [('points', projections), ('minutes', evidence)]:
         for row in rows:
             family = families[channel].get(row.get('source'))
-            registered_point = (channel == 'points' and isinstance(row.get('reviewed_capture'), dict)
-                                and isinstance(row.get('registered_review'), dict)
-                                and row.get('registered_review_family'))
-            if registered_point:
+            registered_family = (isinstance(row.get('reviewed_capture') or row.get('numerical_capture'), dict)
+                                 and isinstance(row.get('registered_review'), dict)
+                                 and row.get('registered_review_family'))
+            if registered_family:
                 from nba_registered_provider import family_for_provider_url
 
-                if family_for_provider_url(row.get('source')) != registered_point:
+                if family_for_provider_url(row.get('source')) != registered_family:
                     continue
-                family = registered_point
+                family = registered_family
             if family is None or row.get(channel) is None:
                 continue
             pid = row['fanduel_id']
             checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid),
-                                               reviewed=bool(registered_point)))
+                                               reviewed=bool(registered_family)))
     if reviewed_inputs is not None:
         notes, points, audit = reviewed_inputs
         for channel, rows in [('points', points), ('minutes', notes)]:
@@ -238,6 +269,19 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                     choices[key].get('method') == 'native_minutes_median', choices[key]['weight'] or 0, key == 'minutes'))
                 chosen = choices[channel]
                 estimate, weight = chosen['estimate'], chosen['weight']
+                if chosen.get('method') == 'reviewed_consensus':
+                    if channel == 'minutes':
+                        result.at[i, 'adjusted_minutes'] = estimate
+                        result.at[i, 'minutes_method'] = 'experimental_minutes_agreement'
+                    points = player.fppm * estimate if channel == 'minutes' else estimate
+                    result.at[i, 'adjusted_fd_points'] = points
+                    result.at[i, 'blended_fd_points'] = points if channel == 'points' else float('nan')
+                    result.at[i, 'projection_method'] = f'Reviewed independent {channel} median'
+                    result.at[i, 'blend_status'] = f'Reviewed {channel} consensus supersedes DAILY'
+                    result.at[i, 'agreement_channel'] = channel
+                    result.at[i, 'agreement_weight'] = weight
+                    result.at[i, 'agreement_reason'] = 'Strong independent consensus and a documented DAILY conflict'
+                    continue
                 if chosen.get('method') == 'native_minutes_median':
                     result.at[i, 'adjusted_minutes'] = estimate
                     result.at[i, 'adjusted_fd_points'] = player.fppm * estimate

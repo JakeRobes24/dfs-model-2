@@ -161,6 +161,15 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
                       basis_evidence=decision['basis_evidence'], lineage_evidence=decision['lineage_evidence'],
                       permitted_access_evidence=decision['access_evidence'], role_and_availability_evidence=decision['role_evidence'],
                       reason=decision['reason'])
+        action = (decision.get('agreement_decision') or '').strip()
+        if action:
+            lineages = [s.strip() for s in (decision.get('projection_lineages') or '').split('|') if s.strip()]
+            if (row['metric'] not in {'minutes', 'points'} or action not in
+                    {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily'} or not lineages
+                    or any(not (decision.get(k) or '').strip() for k in ('reviewer', 'disagreement_evidence'))):
+                raise ValueError('NBA consensus escalation requires an explicit reviewer, independent lineage and documented disagreement.')
+            review.update(agreement_decision=action, projection_lineages=lineages,
+                          reviewer=decision['reviewer'], disagreement_evidence=decision['disagreement_evidence'])
         if row['snapshot_window'] is not None:
             if not str(decision.get('cache_and_update_evidence') or '').strip():
                 raise ValueError('An undated NBA forecast requires a documented observed update interval.')
