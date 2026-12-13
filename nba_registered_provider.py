@@ -119,6 +119,22 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                         if len(matches)!=1 or matches[0].get(field)!=n or matches[0].get('reference_salary')!=float(ids.loc[pid,'salary']) or pd.Timestamp(stamp)!=pub:
                             raise ValueError('Value mismatch')
                     except (ValueError,TypeError,KeyError,IndexError):reason='FTA raw capture does not reproduce the reviewed value'
+            if not reason and provider == 'PropSims':
+                from slate_research import PROPSIMS, _parse_propsims_board
+
+                if source == PROPSIMS:
+                    # The paired public board publishes medians and labeled P85.
+                    # Reconcile the original quantile directly and keep its
+                    # median outside the typed expected-points route.
+                    try:
+                        (_, original), _ = _parse_propsims_board(raw, slate, cutoff)
+                        matches = [row for row in match_public(pool, original, slate=slate)
+                                   if row['fanduel_id'] == pid]
+                        if (metric != 'p85' or len(matches) != 1 or matches[0].get('fd_p85') != n
+                                or _stamp(matches[0]['published_at']) != pub):
+                            raise ValueError('Original PropSims basis, value or clock mismatch')
+                    except (ValueError, TypeError, KeyError, IndexError):
+                        reason = 'PropSims original board does not reproduce the reviewed P85'
         if key in seen_keys: reason='Duplicate provider/metric/player publication'
         seen_keys.add(key)
         audit.append(dict(provider=provider,metric=metric,fanduel_id=pid,value=value,status=reason or 'Validated operator capture',family=cap[1] if cap else None))
