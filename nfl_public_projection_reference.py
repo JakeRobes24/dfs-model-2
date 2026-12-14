@@ -1,9 +1,9 @@
-"""Public 4for4 weekly FanDuel reference, with exact contest reconciliation."""
+"""Public NFL FanDuel references with exact contest reconciliation."""
 
 from collections import defaultdict
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -34,6 +34,9 @@ FOURFORFOUR_HTML = '4for4_fanduel_html'
 DFF_NFL = 'https://www.dailyfantasyfuel.com/nfl/projections/fanduel/'
 DFF_NFL_SINGLE = 'https://www.dailyfantasyfuel.com/nfl/showdown-single-game-projections/fanduel'
 DFF_NFL_HTML = 'dailyfantasyfuel_nfl_fanduel_html'
+DFS_STUDIO_HTML = 'dfs_studio_nfl_fanduel_html'
+FOOTBALLGUYS_HTML = 'footballguys_nfl_fanduel_html'
+FOOTBALLGUYS_FD = 'https://www.footballguys.com/projections/duration/fanduel'
 
 
 def parse_4for4_page(html, *, season, week, position):
@@ -264,6 +267,132 @@ def collect_dff_nfl_reference(audit, *, slate, season, week, cutoff_utc):
             original_capture_sha256=token, published_at=original['published_at'], observed_at=original['observed_at']))
     return dict(scope, season=season, week=week, cutoff_utc=cutoff_utc, rows=[r[0] for r in matches.values() if len(r)==1],
                 ambiguous_ids=sorted(pid for pid,r in matches.items() if len(r)!=1), original_captures=[original])
+
+
+def dfs_studio_url(audit, slate_date):
+    matchups = {game(row['game']) for row in audit['players']}
+    if not audit['single_game'] or len(matchups) != 1 or '' in matchups or None in matchups:
+        raise ValueError('DFS Studio requires one exact FanDuel single-game matchup.')
+    away, home = next(iter(matchups)).lower().split('@')
+    contest = audit['contest_id']
+    if not re.fullmatch(r'[0-9]+', contest) or date.fromisoformat(slate_date).isoformat() != slate_date:
+        raise ValueError('DFS Studio requires an exact original contest ID and date.')
+    return f'https://dfs.studio/projections/fanduel/nfl/{slate_date}/{away}-at-{home}-single-game-1000{contest}'
+
+
+def _untimed_boards(raw, capture, audit):
+    kind = capture['format']
+    scope = ('contest_id', 'contest_sha256', 'daily_sha256')
+    if any(capture.get(key) != audit[key] for key in scope) or capture.get('published_at') is not None:
+        raise ValueError('Untimed provider capture scope or publication differs.')
+    soup = BeautifulSoup(raw, 'html.parser')
+    title = soup.find('h1')
+    board_name = title.get_text(' ', strip=True) if title else ''
+    boards = []
+    if kind == DFS_STUDIO_HTML:
+        source = dfs_studio_url(audit, capture['slate_date'])
+        if (capture['source'] != source
+                or [link['href'] for link in soup.select('link[rel=canonical][href]')] != [source]):
+            raise ValueError('DFS Studio page does not match the exact FanDuel contest.')
+        if 'perfect lineup' in board_name.casefold() or any(
+                h.get_text(' ', strip=True) == 'Top 10 scores' for h in soup.select('h2')):
+            raise ValueError('DFS Studio returned the postgame page.')
+        for header in soup.find_all('h2'):
+            if header.get_text(' ', strip=True) in {'Top 10 by projection', 'Top 10 by value, at most 2 of each position'}:
+                boards.extend(header.parent.select('table'))
+        for board in boards:
+            if [cell.get_text(' ', strip=True) for cell in board.select('thead th')] != ['#', 'Player', 'Salary', 'Proj', 'Value']:
+                raise ValueError('DFS Studio projection table schema changed.')
+    elif kind == FOOTBALLGUYS_HTML:
+        if (capture['source'] != FOOTBALLGUYS_FD or board_name !=
+                f"FanDuel {capture['season']} Week {capture['week']} Projections"):
+            raise ValueError('Footballguys page is for a different scoring format, season or week.')
+        boards = soup.select('table#projections_table')
+        headers = ['Rank', 'Player', 'Pos', 'Salary', 'Matchup', 'Points']
+        if len(boards) != 1 or not any([cell.get_text(' ', strip=True) for cell in row.select('th')][:6] == headers
+                                        for row in boards[0].select('thead tr')):
+            raise ValueError('Footballguys projection table schema changed.')
+    else:
+        raise ValueError('Unsupported untimed NFL provider.')
+    if not boards:
+        raise ValueError('Provider projection table unavailable.')
+    return kind, boards
+
+
+def reparse_untimed_nfl_capture(raw, capture, audit):
+    kind, boards = _untimed_boards(raw, capture, audit)
+    rows = {}
+    for board in boards:
+        for row in board.select('tbody tr'):
+            cells = row.find_all(['td', 'th'], recursive=False)
+            if kind == DFS_STUDIO_HTML and len(cells) == 5:
+                _, player, salary, points, _ = cells
+                link = player.select_one('a[href^="/projections/nfl/players/"]')
+                team_position = player.select_one('.p-sub')
+                if link is None or team_position is None:
+                    continue
+                position, separator, text = team_position.get_text(' ', strip=True).partition(' · ')
+                match = re.fullmatch(r'([A-Z]{2,3}) (@|vs) ([A-Z]{2,3})', text) if separator else None
+                if match is None:
+                    continue
+                club, side, opponent = match.groups()
+                name, provider_id = link.get_text(' ', strip=True), link['href']
+            elif kind == FOOTBALLGUYS_HTML and len(cells) >= 6:
+                _, player, position_cell, salary, opponent_cell, points = cells[:6]
+                club_tag = player.select_one('.team')
+                match = re.match(r'(@|v) ([A-Z]{2,3})\b', opponent_cell.get_text(' ', strip=True))
+                detail = opponent_cell.select_one('small')
+                slate_day = date.fromisoformat(capture['slate_date']).strftime('%a')
+                if club_tag is None or match is None or detail is None or not detail.get_text(strip=True).startswith(slate_day + ' '):
+                    continue
+                side, opponent = match.groups()
+                club, position = club_tag.get_text(strip=True), position_cell.get_text(strip=True)
+                name, provider_id = row.get('data-playername', ''), row.get('data-playerid', '')
+            else:
+                continue
+            club, opponent = team(club), team(opponent)
+            matchup = game(f'{club}@{opponent}' if side == '@' else f'{opponent}@{club}')
+            position = {'D/ST': 'DEF', 'DST': 'DEF', 'PK': 'K'}.get(position, position)
+            amount, projection = number(salary.get_text(strip=True)), number(points.get_text(strip=True))
+            if (not name or not provider_id or not matchup or position not in POSITIONS
+                    or amount is None or not 0 < amount <= 60_000 or int(amount) != amount
+                    or projection is None or not -30 <= projection <= 150):
+                continue
+            item = dict(player=name, provider_player=provider_id, team=club, game=matchup,
+                        position=position, provider_salary=int(amount), projection_fd=projection, components={})
+            rows.setdefault((provider_id, club, matchup), [])
+            if item not in rows[provider_id, club, matchup]:
+                rows[provider_id, club, matchup].append(item)
+    return None, _match_fd_rows(audit, [row for group in rows.values() for row in group])
+
+
+NFL_HTML_CAPTURES = {FOURFORFOUR_HTML: reparse_4for4_capture, DFF_NFL_HTML: reparse_dff_nfl_capture,
+                     DFS_STUDIO_HTML: reparse_untimed_nfl_capture, FOOTBALLGUYS_HTML: reparse_untimed_nfl_capture}
+
+
+def collect_untimed_nfl_reference(audit, *, kind, slate, season, week, cutoff_utc, now=None):
+    source = dfs_studio_url(audit, slate.isoformat()) if kind == DFS_STUDIO_HTML else FOOTBALLGUYS_FD
+    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+        if response.geturl() != source:
+            raise ValueError('Unexpected NFL reference page redirect.')
+        raw = response.read(MAX_HTML + 1)
+    observed = (now or (lambda: datetime.now(timezone.utc)))()
+    if len(raw) > MAX_HTML or observed >= stamp(cutoff_utc):
+        raise ValueError('NFL projection response missed size or decision limits.')
+    scope = {key: audit[key] for key in ('contest_id', 'contest_sha256', 'daily_sha256')}
+    token = sha256(raw).hexdigest()
+    capture = dict(scope, source=source, format=kind, season=season, week=week, slate_date=slate.isoformat(),
+                   published_at=None, observed_at=observed.isoformat(), sha256=token,
+                   payload_b64=b64encode(raw).decode('ascii'))
+    _, matched = reparse_untimed_nfl_capture(raw, capture, audit)
+    groups = defaultdict(list)
+    for player, row in matched:
+        groups[player['player_id']].append(dict(row, player_id=player['player_id'], source=source, published_at=None,
+            observed_at=capture['observed_at'], original_capture_sha256=token))
+    return dict(scope, season=season, week=week, cutoff_utc=cutoff_utc,
+                rows=[values[0] for values in groups.values() if len(values) == 1],
+                ambiguous_ids=sorted(pid for pid, values in groups.items() if len(values) > 1),
+                original_captures=[capture])
 
 
 PROPSIMS_FD = 'https://propsims.com/dfs/fanduel/'

@@ -23,7 +23,7 @@ SOURCES = (
     ('PropSims','Automatic','Public weekly reference','NBA paired points and minutes. NFL Sunday afternoon market-informed FanDuel median and 85th percentile with exact contest and schedule checks'),
     ('Edgehalla','Public minutes and rate reference','Not applicable','Conditional minutes and box-score estimates derived from historical season and recent player logs. Publication time unverified'),
     ('Drop Coverage','Public timed component preview','Not applicable','Dated NBA minutes and scoring components for the public preview game. Verify player IDs, lineup status and outcomes before weighting'),
-    ('Daily Fantasy Fuel','Automatic','Manual research','Platform-specific fantasy projections; public board does not expose projected minutes'),
+    ('Daily Fantasy Fuel','Automatic','Public FanDuel classic and single-game references','Platform-specific fantasy projections. Exact board, dates, identity, salary, publication and reviewed provenance required. Public board does not expose projected minutes.'),
     ('LineupExperts','Reference + verified upload','Manual required','Public projected stat lines; verified timestamp required for numerical use; licensed API documented'),
     ('Fantasy Team Advisors','Reference + optional archive','Manual research','Points, minutes, ownership, ceiling and teammate-absence splits; limited public preview'),
     ('FantasySportsEdge','Reference','Manual research','Dated FanDuel points including lower salaries; aggregates multiple undisclosed sources; reference only'),
@@ -42,6 +42,8 @@ SOURCES = (
     ('Upper Hand Fantasy','Not applicable','Manual required','Workload, role and matchup analysis'),
     ('FF Today','Not applicable','Public research candidate','Weekly offensive stat projections. Verify publication time and FanDuel scoring before exact slate comparison'),
     ('DailyFantasy.tips','Not applicable','Public research candidate','Platform-specific points, salary and provider IDs. Blends two unnamed sources. Require timezone and exact contest verification'),
+    ('DFS Studio','Not applicable','Public single-game reference','Exact FanDuel public projection tables. Require verified observation changes and independent role and lineage review. Postgame pages are ineligible for prospective scoring.'),
+    ('Footballguys','Not applicable','Public weekly FanDuel reference','Public preview shows weekly projections and Classic salaries. Verify compatible exact salaries, the observation window, roles and provenance. The accessible preview has limited coverage.'),
     ('FTN via nflverse','Not applicable','Historical research','Play charting. Primary-read field failed the 2026 exact-target audit; validate coding before using first-read rates'),
     ('nflverse public data releases','Not applicable','Historical research','Schedule, weekly roster identity, counting stats, snaps and passing pressure. Week 12 retrospective single-game roster matched 45 of 50 contest IDs by unique name, team and position. Verify freshness and official game-day status separately; retain one source family'),
     ('PBP Stats','Historical research','Not applicable','Possession and usage data with partial historical game coverage. Verify official schedule and complete prior team games'),
@@ -126,6 +128,8 @@ RESEARCH_LINKS = {
     'PropSims': 'https://propsims.com/nba/dfs/',
     'FF Today': 'https://www.fftoday.com/rankings/',
     'DailyFantasy.tips': 'https://dailyfantasy.tips/nfl/',
+    'DFS Studio': 'https://dfs.studio/projections/fanduel/nfl/',
+    'Footballguys': 'https://www.footballguys.com/projections/duration/fanduel',
     'FTN via nflverse': 'https://nflreadr.nflverse.com/reference/load_ftn_charting.html',
     'nflverse public data releases': 'https://github.com/nflverse/nflverse-data/releases',
     'PBP Stats': 'https://api.pbpstats.com/docs',
@@ -318,12 +322,12 @@ MODEL_SUPPORT = {
     'NBA House': 'NBA: minutes evidence',
     'RotoGrinders': 'NBA: minutes and point consensus; NFL: manual research',
     'PropSims': 'NBA: minutes and point consensus; NFL: advisory weekly reference',
-    'Daily Fantasy Fuel': 'NBA: point consensus; NFL: manual research',
+    'Daily Fantasy Fuel': 'NBA: point consensus; NFL: reviewed FanDuel projection evidence',
     'LineupExperts': 'NBA: conditional verified points upload; automatic public board is reference only',
 }
 INTEGRATED_REFERENCE = {
     'Fantasy Team Advisors', 'FantasySportsEdge', 'MatchWiz', 'KeelStats',
-    'Edgehalla', '4for4', 'DailyFantasy.tips',
+    'Edgehalla', '4for4', 'DailyFantasy.tips', 'DFS Studio', 'Footballguys',
 }
 MANUAL_HISTORICAL = {
     'Courtside', 'Drop Coverage', 'DraftEdge', 'RotoQL / stat-api',

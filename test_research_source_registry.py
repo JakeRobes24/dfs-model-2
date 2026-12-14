@@ -454,11 +454,11 @@ def test_complete_inventory_is_distinct_from_accepted_live_inputs():
     from slate_research import POINT_SOURCE_GROUPS
     from research_source_registry import NBA_FORECAST_PROVIDERS
     inventory = source_inventory().set_index('Source')
-    assert len(inventory) == len(SOURCES) == 62
+    assert len(inventory) == len(SOURCES) == 64
     assert inventory.index.is_unique
     assert source_inventory_counts() == {
         'Direct or conditional model support': 8,
-        'Integrated advisory reference': 7,
+        'Integrated advisory reference': 9,
         'Manual or historical research': 16,
         'Candidate / further verification': 31,
     }

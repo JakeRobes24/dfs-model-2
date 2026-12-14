@@ -7,7 +7,8 @@ from nfl_daily_audit import game, team
 from nfl_projection_review import stamp
 
 SOURCES = {'4for4': 'projection_fd', 'Daily Fantasy Fuel': 'projection_fd', 'PropSims': 'median_fd',
-           'DailyFantasy.tips': 'reference_fd'}
+           'DailyFantasy.tips': 'reference_fd', 'DFS Studio': 'projection_fd', 'Footballguys': 'projection_fd'}
+UNTIMED_SOURCES = {'DailyFantasy.tips', 'DFS Studio', 'Footballguys'}
 UNAVAILABLE = {'out', 'inactive', 'ir', 'suspended'}
 
 
@@ -67,7 +68,7 @@ def coverage_audit(audit, references=None, *, cutoff_utc=None):
                 observed = stamp(row.get('observed_at', report.get('observed_at')))
                 if cutoff is not None and observed > cutoff:
                     continue
-                if source != 'DailyFantasy.tips' and cutoff is not None:
+                if source not in UNTIMED_SOURCES and cutoff is not None:
                     published = stamp(row.get('published_at'))
                     if published > observed or cutoff - published > timedelta(hours=24):
                         continue

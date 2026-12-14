@@ -10,6 +10,7 @@ _DOMAINS = {
     'fantasypoints.com': 'fantasypoints', 'fantasypointsdata.com': 'fantasypoints',
     'rotoql.com': 'rotoql-stat-api', 'stat-api.com': 'rotoql-stat-api',
     'dailyfantasy.tips': 'dailyfantasy-tips', 'fantasysportsedge.com': 'fantasysportsedge',
+    'dfs.studio': 'dfs-studio', 'footballguys.com': 'footballguys',
 }
 
 _LABELS = {

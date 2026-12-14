@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from cross_slate_identity import contest_identity_review, nfl_contest_name_keys
 from evidence import numerical_forecast_definition
 from nfl_daily_audit import game, norm, team
-from nfl_public_projection_reference import DFF_NFL_HTML, FOURFORFOUR_HTML, reparse_4for4_capture, reparse_dff_nfl_capture
+from nfl_public_projection_reference import FOURFORFOUR_HTML, NFL_HTML_CAPTURES
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from nfl_roster_evidence import provisional_player
@@ -43,6 +43,8 @@ REVIEWED_EXPORT_ORIGINS = {
     'thefantasyfootballers.com': 'fantasy-footballers',
     'sportsdata.io': 'sportsdataio',
     'stat-api.com': 'rotoql-stat-api',
+    'dfs.studio': 'dfs-studio',
+    'footballguys.com': 'footballguys',
 }
 
 
@@ -72,12 +74,11 @@ def _capture(record, scope, cutoff, audit):
     if not raw or len(raw) > MAX_RESPONSE or sha256(raw).hexdigest() != token:
         raise ValueError('invalid_capture_bytes')
     capture_format = record.get('format')
-    if capture_format in {FOURFORFOUR_HTML, DFF_NFL_HTML}:
-        parse = reparse_4for4_capture if capture_format == FOURFORFOUR_HTML else reparse_dff_nfl_capture
-        if capture_format == DFF_NFL_HTML and record.get('slate_date') != scope['slate_date']:
+    if capture_format in NFL_HTML_CAPTURES:
+        if capture_format != FOURFORFOUR_HTML and record.get('slate_date') != scope['slate_date']:
             raise ValueError('capture_scope_mismatch')
-        published, matches = parse(raw, record, audit)
-        if published > observed:
+        published, matches = NFL_HTML_CAPTURES[capture_format](raw, record, audit)
+        if published is not None and published > observed:
             raise ValueError('publication_after_retrieval')
         groups = defaultdict(list)
         for player, row in matches:
@@ -85,7 +86,8 @@ def _capture(record, scope, cutoff, audit):
             groups[pid].append(dict(row, player_id=pid, salary=player['salary'],
                                     provider_player_id=row['provider_player'].rstrip('/').rsplit('/', 1)[-1]))
         return dict(token=token, source=record['source'], origin=origin, family=family,
-                    observed=observed, published=published.isoformat(), rows=groups,
+                    observed=observed, published=published.isoformat() if published is not None else None, rows=groups,
+                    declared_basis=PUBLISHED_BASIS if published is None else None,
                     original_format=capture_format)
     if capture_format not in (None, 'provider_json'):
         raise ValueError('unsupported_original_capture_format')
@@ -186,7 +188,7 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff):
     if capture.get('declared_basis') not in (None, basis):
         raise ValueError('incompatible_forecast_basis')
     if basis is PUBLISHED_BASIS and ((capture.get('declared_basis') != PUBLISHED_BASIS and
-            capture.get('original_format') not in {FOURFORFOUR_HTML, DFF_NFL_HTML})
+            capture.get('original_format') not in NFL_HTML_CAPTURES)
             or not all(nonempty(row.get(k)) for k in ('comparability_evidence', 'workload_evidence'))):
         raise ValueError('published_projection_requires_original_board_and_workload_review')
     lineages = row.get('projection_lineages')

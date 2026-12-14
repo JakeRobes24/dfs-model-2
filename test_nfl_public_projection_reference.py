@@ -5,6 +5,8 @@ from unittest.mock import patch
 from nfl_public_projection_reference import (collect_4for4_reference, collect_propsims_reference,
                                              match_propsims_contest, parse_4for4_page, parse_propsims_fanduel)
 from nfl_public_projection_reference import DFF_NFL, DFF_NFL_HTML, DFF_NFL_SINGLE, reparse_dff_nfl_capture
+from nfl_public_projection_reference import (DFS_STUDIO_HTML, FOOTBALLGUYS_FD, FOOTBALLGUYS_HTML,
+                                             dfs_studio_url, reparse_untimed_nfl_capture)
 import pytest
 
 PAGE = '''<h1>2026 Fantasy Football Projections - FanDuel - RB - Week 12</h1>
@@ -61,6 +63,47 @@ def test_dff_single_game_requires_exact_fanduel_board_and_date():
         reparse_dff_nfl_capture(raw.replace(b'FD FP PROJECTED', b'DK FP PROJECTED'), capture, audit)
     with pytest.raises(ValueError, match='scope'):
         reparse_dff_nfl_capture(raw, dict(capture, source=DFF_NFL), audit)
+
+
+def test_studio_original_observation_does_not_claim_publication():
+    scope = dict(contest_id='123', contest_sha256='cont', daily_sha256='daily')
+    player = dict(player_id='123-1', player='James Cook III', team='BUF', game='KC@BUF',
+                  positions=['RB'], status='', salary=7000)
+    audit = dict(scope, players=[player], single_game=True)
+    source = dfs_studio_url(audit, '2026-11-26')
+    raw = f'''<link rel="canonical" href="{source}"><h1>FanDuel NFL projections: Chiefs at Bills</h1>
+    <section><h2>Top 10 by projection</h2><table><thead><tr><th>#</th><th>Player</th><th>Salary</th>
+    <th>Proj</th><th>Value</th></tr></thead><tbody><tr><td>1</td><th>
+    <a href="/projections/nfl/players/james-cook">James Cook III</a>
+    <span class="p-sub">RB · BUF vs KC</span></th><td>$7,000</td><td>15.3</td><td>2.1</td>
+    </tr></tbody></table></section>'''.encode()
+    capture = dict(scope, source=source, format=DFS_STUDIO_HTML, slate_date='2026-11-26')
+    publication, [(matched, item)] = reparse_untimed_nfl_capture(raw, capture, audit)
+    assert publication is None and matched['player_id'] == '123-1' and item['projection_fd'] == 15.3
+    assert not reparse_untimed_nfl_capture(raw.replace(b'BUF vs KC', b'BUF @ KC'), capture, audit)[1]
+    with pytest.raises(ValueError, match='postgame'):
+        reparse_untimed_nfl_capture(raw.replace(b'NFL projections', b'NFL perfect lineup'), capture, audit)
+    with pytest.raises(ValueError, match='publication'):
+        reparse_untimed_nfl_capture(raw, dict(capture, published_at='2026-11-26T15:05:00Z'), audit)
+
+
+def test_footballguys_requires_exact_fanduel_week_matchup_and_salary():
+    scope = dict(contest_id='123', contest_sha256='cont', daily_sha256='daily')
+    player = dict(player_id='123-1', player='Josh Allen', team='BUF', game='BUF@GB',
+                  positions=['QB'], status='', salary=9000)
+    audit = dict(scope, players=[player], single_game=False)
+    raw = b'''<h1>FanDuel 2026 Week 14 Projections</h1><table id="projections_table">
+    <thead><tr><th>Rank</th><th>Player</th><th>Pos</th><th>Salary</th><th>Matchup</th><th>Points</th></tr></thead>
+    <tbody><tr data-playername="Josh Allen" data-playerid="AlleJo01"><td>1</td>
+    <td>Josh Allen<span class="team">BUF</span></td><td>QB</td><td>9000</td>
+    <td>@ <a>GB</a> <small>Sun 8:20 PM ET</small></td><td>21.86</td></tr></tbody></table>'''
+    capture = dict(scope, source=FOOTBALLGUYS_FD, format=FOOTBALLGUYS_HTML, slate_date='2026-12-13', season=2026, week=14)
+    publication, [(matched, item)] = reparse_untimed_nfl_capture(raw, capture, audit)
+    assert publication is None and matched['player_id'] == '123-1' and item['projection_fd'] == 21.86
+    assert not reparse_untimed_nfl_capture(raw.replace(b'9000', b'12800'), capture, audit)[1]
+    assert not reparse_untimed_nfl_capture(raw.replace(b'Sun 8:20 PM ET', b'Mon 8:20 PM ET'), capture, audit)[1]
+    with pytest.raises(ValueError, match='season or week'):
+        reparse_untimed_nfl_capture(raw, dict(capture, week=13), audit)
 
 
 def test_exact_contest_and_unbackdated_reference():
