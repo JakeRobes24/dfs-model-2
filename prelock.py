@@ -178,7 +178,13 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 contributors = []
                 for note in latest.itertuples(index=False):
                     metadata = getattr(note, 'numerical_capture', None)
+                    review = getattr(note, 'registered_review', None)
                     token = metadata.get('sha256') if isinstance(metadata, dict) else None
+                    if token is None:
+                        token = review.get('capture_sha256') if isinstance(review, dict) else None
+                    if token is None:
+                        recorded = getattr(note, 'capture_sha256', None)
+                        token = recorded if isinstance(recorded, str) else None
                     contributors.append(dict(source=note.source, family=note.independent_group,
                                              minutes=float(note.minutes), observed_at=note.observed_at.isoformat(),
                                              capture_sha256=token))

@@ -379,7 +379,7 @@ def test_observed_minutes_receipt_binds_native_selected_sources_only():
     capture_sha = 'a' * 64
     rows = [
         dict(common, source='https://matchwiz.ai/nba/lineups', independent_group='matchwiz',
-             minutes=31., numerical_capture={'sha256': capture_sha}),
+             minutes=31., registered_review={'capture_sha256': capture_sha}),
         dict(common, source='https://propsims.com/nba/dfs/', independent_group='propsims', minutes=32.),
     ]
     scored, _ = apply_prelock(pool, pd.DataFrame(rows), NOW)
