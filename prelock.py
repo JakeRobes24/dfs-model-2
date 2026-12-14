@@ -1,6 +1,8 @@
 """Apply dated, reviewed pre-lock evidence without replacing the contest pool."""
 from evidence import independent_forecasts, publication_times, source_family, unconditional_mask, retrieval_review
 
+import json
+
 import numpy as np
 import pandas as pd
 
@@ -101,6 +103,7 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
     result['prelock_starter'] = ''
     result['prelock_role'] = ''
     result['prelock_sources'] = ''
+    result['prelock_minutes_sources_json'] = '[]'
     reviewed = notes.loc[notes.review.eq('Reviewed')].sort_values('observed_at')
     by_id = dict(tuple(reviewed.groupby('fanduel_id')))
     changes = official_changes(official_state_history(notes, as_of))
@@ -172,6 +175,14 @@ def apply_prelock(pool, evidence, as_of, max_age_hours=6):
                 if pd.notna(player.fppm):
                     result.at[idx, 'adjusted_fd_points'] = float(player.fppm) * minutes
                 result.at[idx, 'minutes_method'] = 'prelock_independent_consensus'
+                contributors = []
+                for note in latest.itertuples(index=False):
+                    metadata = getattr(note, 'numerical_capture', None)
+                    token = metadata.get('sha256') if isinstance(metadata, dict) else None
+                    contributors.append(dict(source=note.source, family=note.independent_group,
+                                             minutes=float(note.minutes), observed_at=note.observed_at.isoformat(),
+                                             capture_sha256=token))
+                result.at[idx, 'prelock_minutes_sources_json'] = json.dumps(contributors, sort_keys=True)
                 result.at[idx, 'confidence'] = 'medium'
                 if pd.isna(player.adjusted_minutes) or abs(minutes - player.adjusted_minutes) >= 2:
                     labels.append('Verified minutes changed')

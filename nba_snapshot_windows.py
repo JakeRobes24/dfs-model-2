@@ -252,6 +252,14 @@ def verify_snapshot_effects(rows, scores, *, require_applied=True):
         source_count = int(scored['projection_source_count']) if scored is not None else 0
         reached = matched and source_count >= 2
         effective = reached and scored['blend_status'] == '60/40 blend applied' if scored is not None and 'blend_status' in scored else reached
+        if scored is not None and r['metric'] == 'minutes' and scored.get('minutes_method') == 'prelock_independent_consensus':
+            workload = json.loads(scored.get('prelock_minutes_sources_json', '[]'))
+            source_count = len(workload)
+            reached = any(note['source'] == r['source'] and note['minutes'] == r['value']
+                          and note['capture_sha256'] == w['current_sha256']
+                          and stamp(note['observed_at']) == stamp(w['lower_bound']) for note in workload)
+            effective = reached and source_count >= 2 and math.isclose(
+                float(pd.Series([note['minutes'] for note in workload]).median()), scored['adjusted_minutes'])
         if scored is not None and scored.get('agreement_channel') == r['metric']:
             proof = json.loads(scored['agreement_evidence_json'])
             selected, _ = proof.get('lanes', {}).get(r['metric'], (None, ''))

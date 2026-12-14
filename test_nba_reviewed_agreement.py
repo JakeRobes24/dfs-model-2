@@ -365,3 +365,30 @@ def test_reference_display_preserves_verified_time_or_unknown(monkeypatch, publi
     result = site_ui.render_reference_board(None, [], published, 'Example board', 'Advisory')
     assert result.equals(comparison) and caption in captions[0]
     assert ('2026-11-24T17:00:00-05:00' in downloads[0]) == ('unverified' not in caption)
+
+
+def test_observed_minutes_receipt_binds_native_selected_sources_only():
+    from nba_snapshot_windows import verify_snapshot_effects
+    from prelock import apply_prelock
+
+    pid = '137123-1'
+    before = NOW - timedelta(minutes=15)
+    pool = pd.DataFrame([dict(fanduel_id=pid, adjusted_fd_points=30., adjusted_minutes=30., fppm=1., eligible=True,
+                              minutes_method='DAILY_only_unverified', confidence='low')])
+    common = dict(fanduel_id=pid, observed_at=before.isoformat(), official=False, status='', starter='', role='')
+    capture_sha = 'a' * 64
+    rows = [
+        dict(common, source='https://matchwiz.ai/nba/lineups', independent_group='matchwiz',
+             minutes=31., numerical_capture={'sha256': capture_sha}),
+        dict(common, source='https://propsims.com/nba/dfs/', independent_group='propsims', minutes=32.),
+    ]
+    scored, _ = apply_prelock(pool, pd.DataFrame(rows), NOW)
+    scored['projection_source_count'] = 0
+    assert scored.iloc[0].adjusted_fd_points == 31.5
+    review = dict(fanduel_id=pid, provider='MatchWiz', metric='minutes', source=rows[0]['source'], value=31.,
+                  snapshot_window=dict(current_sha256=capture_sha, lower_bound=before.isoformat()))
+    [effect] = verify_snapshot_effects([review], scored)
+    assert effect['applied_to_score'] and effect['actual_source_count'] == 2
+    wrong = dict(review, snapshot_window=dict(review['snapshot_window'], current_sha256='b' * 64))
+    with pytest.raises(ValueError, match='did not reach native consensus'):
+        verify_snapshot_effects([wrong], scored)
