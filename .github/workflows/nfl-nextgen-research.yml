@@ -22,6 +22,8 @@ jobs:
       - name: Install supported parquet reader
         run: python -m pip install pyarrow
       - name: Capture and benchmark weekly historical tracking
+        env:
+          NGS_RELEASE_TOKEN: ${{ github.token }}
         run: python nfl_nextgen_research.py --output research-output
       - name: Preserve raw evidence and evaluation
         if: always()

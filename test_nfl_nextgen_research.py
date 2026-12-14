@@ -1,5 +1,20 @@
 import pytest
-from nfl_nextgen_research import matched_rows, build_pairs, evaluate, stat_rows
+from io import BytesIO
+from nfl_nextgen_research import matched_rows, build_pairs, evaluate, release_assets, stat_rows
+
+
+def test_release_metadata_uses_read_token_without_forwarding_it(monkeypatch):
+    responses = iter((b'{"tag_name":"nextgen_stats","id":123}', b'[]'))
+
+    def open_release(request, **kwargs):
+        assert request.host == 'api.github.com'
+        assert request.unredirected_hdrs['Authorization'] == 'Bearer fixture'
+        assert 'Authorization' not in request.headers
+        return BytesIO(next(responses))
+
+    monkeypatch.setenv('NGS_RELEASE_TOKEN', 'fixture')
+    monkeypatch.setattr('nfl_nextgen_research.urllib.request.urlopen', open_release)
+    assert release_assets() == []
 
 def test_ngs_exact_count_and_week_scope():
     raw=b'season,week,season_type,team_abbr,player_gsis_id,attempts,completions,expected_completion_percentage\n2025,1,REG,KC,00-1,20,12,65\n2025,0,REG,KC,00-1,20,12,65\n2025,2,REG,KC,00-1,21,12,65\n'

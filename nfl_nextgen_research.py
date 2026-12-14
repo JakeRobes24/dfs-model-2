@@ -8,6 +8,7 @@ import csv
 import gzip
 import hashlib
 import io
+import os
 import urllib.request
 from collections import Counter, defaultdict
 import json
@@ -48,6 +49,9 @@ def release_assets():
     def get(url):
         req = urllib.request.Request(url, headers={'User-Agent':'DFS research benchmark',
                                                    'Accept':'application/vnd.github+json'})
+        token = os.environ.get('NGS_RELEASE_TOKEN')
+        if token:
+            req.add_unredirected_header('Authorization', f'Bearer {token}')
         with urllib.request.urlopen(req, timeout=30) as response:
             raw = response.read(4_000_001)
         if len(raw) > 4_000_000:
