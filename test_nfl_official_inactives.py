@@ -37,6 +37,27 @@ def review(raw, **kwargs):
              retrieved_at=RETRIEVED, cutoff_utc=TIME), **kwargs))
 
 
+def roundup_article():
+    return (article().replace(b'Week 13 Thursday night inactives: Kansas City Chiefs at Buffalo Bills',
+                              b'NFL Week 13 inactives: Players ruled out for Sunday games')
+            .replace(b'<a href="/players/latest-role-update">Player 6</a>', b'Player 6')
+            .replace(b'<p>Player 4 was elevated from the practice squad and is expected to play.</p>', b''))
+
+
+def test_roundup_matches_two_exact_clubs_without_inferred_actives():
+    raw = roundup_article()
+    result = review(raw)
+    assert result['article_layout'] == 'league_roundup'
+    assert not result['active_coverage_certified']
+    assert [(row['player_id'], row['status'], row['listed_player'])
+            for row in result['game_day_roster_evidence']] == [('137123-7', 'inactive', 'Player 6')]
+    assert not review(raw, retrieved_at='2026-11-26T16:01:00Z')['game_day_roster_evidence']
+    with pytest.raises(ValueError, match='exact matchup'):
+        review(raw.replace(b'BILLS</h3>', b'PACKERS</h3>'))
+    with pytest.raises(ValueError, match='incomplete'):
+        review(raw.replace(b'<h3>BILLS', b'<p>Player 4 is active</p><h3>BILLS'))
+
+
 def team_fixture():
     contest, daily, kwargs = single()
     contest, daily = (raw.replace(b'KC', b'NE') for raw in (contest, daily))

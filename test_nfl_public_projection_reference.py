@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from nfl_public_projection_reference import (collect_4for4_reference, collect_propsims_reference,
                                              match_propsims_contest, parse_4for4_page, parse_propsims_fanduel)
+from nfl_public_projection_reference import DFF_NFL, DFF_NFL_HTML, DFF_NFL_SINGLE, reparse_dff_nfl_capture
 import pytest
 
 PAGE = '''<h1>2026 Fantasy Football Projections - FanDuel - RB - Week 12</h1>
@@ -38,6 +39,28 @@ def test_public_table_uses_player_link_and_checks_header_date_format():
     for invalid in [PAGE.replace('FanDuel','DraftKings'), PAGE.replace('EST','EDT')]:
         with pytest.raises(ValueError):
             parse_4for4_page(invalid, season=2026, week=12, position='RB')
+
+
+def test_dff_single_game_requires_exact_fanduel_board_and_date():
+    raw = b"""<h1>NFL PROJECTIONS: SHOWDOWN &amp; SINGLE-GAME</h1>
+    <time data-type="updated" itemprop="dateModified" datetime="2026-11-26T15:05:00Z">Thu, Nov 26, 2026, 10:05 AM ET</time>
+    <table><tr><th>FD FP PROJECTED</th></tr>
+    <tr class="projections-listing" data-start_date="2026-11-26" data-week="12" data-name="James Cook III"
+        data-pos="RB" data-team="BUF" data-opp="KC" data-loc="vs" data-ppg_proj="14" data-salary="7000"
+        data-player_id="james-cook"></tr></table>"""
+    scope = dict(contest_id='123', contest_sha256='cont', daily_sha256='daily')
+    player = dict(player_id='123-1', player='James Cook III', team='BUF', game='KC@BUF',
+                  positions=['RB'], status='', projection_fd=17.9, salary=7000)
+    audit = dict(scope, players=[player], single_game=True)
+    capture = dict(scope, format=DFF_NFL_HTML, source=DFF_NFL_SINGLE, week=12, slate_date='2026-11-26',
+                   published_at='2026-11-26T15:05:00Z')
+    _, [(matched, row)] = reparse_dff_nfl_capture(raw, capture, audit)
+    assert matched['player_id'] == player['player_id'] and row['projection_fd'] == 14
+    assert not reparse_dff_nfl_capture(raw, dict(capture, slate_date='2026-11-27'), audit)[1]
+    with pytest.raises(ValueError, match='FanDuel board'):
+        reparse_dff_nfl_capture(raw.replace(b'FD FP PROJECTED', b'DK FP PROJECTED'), capture, audit)
+    with pytest.raises(ValueError, match='scope'):
+        reparse_dff_nfl_capture(raw, dict(capture, source=DFF_NFL), audit)
 
 
 def test_exact_contest_and_unbackdated_reference():

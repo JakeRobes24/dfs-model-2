@@ -32,6 +32,7 @@ DEFENSE_NAMES = {norm(name.split()[-1]): code for code, name in TEAMS.items()}
 MAX_HTML = 2 * 1024 * 1024
 FOURFORFOUR_HTML = '4for4_fanduel_html'
 DFF_NFL = 'https://www.dailyfantasyfuel.com/nfl/projections/fanduel/'
+DFF_NFL_SINGLE = 'https://www.dailyfantasyfuel.com/nfl/showdown-single-game-projections/fanduel'
 DFF_NFL_HTML = 'dailyfantasyfuel_nfl_fanduel_html'
 
 
@@ -189,19 +190,22 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
                 purpose='Public weekly comparison. No consensus vote or projection replacement.')
 
 
-def parse_dff_nfl_page(raw, *, slate_date, week):
+def parse_dff_nfl_page(raw, *, slate_date, week, single_game=False):
     soup = BeautifulSoup(raw, 'html.parser')
     title = soup.find('h1')
     clocks = soup.select('time[data-type="updated"][itemprop="dateModified"][datetime]')
-    if (title is None or title.get_text(' ', strip=True).casefold() != 'fanduel nfl projections'
-            or len(clocks) != 1 or not any(c.get_text(' ', strip=True) == 'FD FP PROJECTED' for c in soup.select('table th'))):
+    boards = [table for table in soup.select('table')
+              if any(header.get_text(' ', strip=True) == 'FD FP PROJECTED' for header in table.select('th'))]
+    label = 'nfl projections: showdown & single-game' if single_game else 'fanduel nfl projections'
+    if (title is None or title.get_text(' ', strip=True).casefold() != label
+            or len(clocks) != 1 or len(boards) != 1):
         raise ValueError('Daily Fantasy Fuel publication or FanDuel board could not be verified.')
     published = stamp(clocks[0]['datetime'])
     et = published.astimezone(ZoneInfo('America/New_York'))
     if clocks[0].get_text(' ', strip=True) != f'{et:%a, %b} {et.day}, {et:%Y}, {et.strftime("%I:%M").lstrip("0")} {et:%p} ET':
         raise ValueError('Daily Fantasy Fuel publication clocks disagree.')
     rows = []
-    for row in soup.select('tr.projections-listing'):
+    for row in boards[0].select('tr.projections-listing'):
         if row.get('data-start_date') != slate_date or row.get('data-week') != str(week):
             continue
         name, position = row.get('data-name', '').strip(), row.get('data-pos')
@@ -222,37 +226,41 @@ def parse_dff_nfl_page(raw, *, slate_date, week):
 
 
 def reparse_dff_nfl_capture(raw, capture, audit):
-    if (capture.get('format') != DFF_NFL_HTML or capture['source'] != DFF_NFL or audit['single_game']
+    single_game = audit['single_game']
+    expected_url = DFF_NFL_SINGLE if single_game else DFF_NFL
+    if (capture.get('format') != DFF_NFL_HTML or capture['source'] != expected_url
             or type(capture.get('week')) is not int or not 1 <= capture['week'] <= 18
             or any(capture.get(k) != audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256'))):
         raise ValueError('invalid_original_dff_nfl_scope')
-    published, rows = parse_dff_nfl_page(raw, slate_date=capture['slate_date'], week=capture['week'])
+    published, rows = parse_dff_nfl_page(raw, slate_date=capture['slate_date'], week=capture['week'], single_game=single_game)
     if stamp(capture['published_at']) != published:
         raise ValueError('conflicting_publication_clock')
     return published, _match_fd_rows(audit, rows)
 
 
 def collect_dff_nfl_reference(audit, *, slate, season, week, cutoff_utc):
-    if audit['single_game'] or not 1 <= week <= 18:
-        raise ValueError('Daily Fantasy Fuel NFL reference requires an original Classic contest and regular-season week.')
-    with urlopen(Request(DFF_NFL, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
-        if response.geturl() != DFF_NFL:
+    if not 1 <= week <= 18:
+        raise ValueError('Daily Fantasy Fuel NFL reference requires a regular-season week.')
+    single_game = audit['single_game']
+    source = DFF_NFL_SINGLE if single_game else DFF_NFL
+    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+        if response.geturl() not in (source, source + '/'):
             raise ValueError('Unexpected reference page redirect.')
         raw = response.read(MAX_HTML+1)
     observed = datetime.now(timezone.utc)
     if len(raw) > MAX_HTML or observed > stamp(cutoff_utc):
         raise ValueError('Daily Fantasy Fuel response missed size or decision limits.')
     scope = {k: audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256')}
-    published, rows = parse_dff_nfl_page(raw, slate_date=slate.isoformat(), week=week)
+    published, rows = parse_dff_nfl_page(raw, slate_date=slate.isoformat(), week=week, single_game=single_game)
     if published > observed:
         raise ValueError('Daily Fantasy Fuel publication postdates retrieval.')
     token=sha256(raw).hexdigest()
-    original=dict(scope, source=DFF_NFL, format=DFF_NFL_HTML, season=season, week=week, slate_date=slate.isoformat(),
+    original=dict(scope, source=source, format=DFF_NFL_HTML, season=season, week=week, slate_date=slate.isoformat(),
                   published_at=published.isoformat(), observed_at=observed.isoformat(), sha256=token,
                   payload_b64=b64encode(raw).decode('ascii'))
     matches = defaultdict(list)
     for p, row in _match_fd_rows(audit, rows):
-        matches[p['player_id']].append(dict(row, player_id=p['player_id'], source=DFF_NFL,
+        matches[p['player_id']].append(dict(row, player_id=p['player_id'], source=source,
             original_capture_sha256=token, published_at=original['published_at'], observed_at=original['observed_at']))
     return dict(scope, season=season, week=week, cutoff_utc=cutoff_utc, rows=[r[0] for r in matches.values() if len(r)==1],
                 ambiguous_ids=sorted(pid for pid,r in matches.items() if len(r)!=1), original_captures=[original])
@@ -264,8 +272,6 @@ DAILY_TIPS = 'https://dailyfantasy.tips/nfl/'
 
 def compare_daily_tips(html, audit):
     """Compare exact FanDuel contest IDs on the public FanDuel-specific table."""
-    if audit['single_game']:
-        raise ValueError('Use the Classic FanDuel projection reference for a Classic contest.')
     soup = BeautifulSoup(html, 'html.parser')
     headers = ['Player', 'Pos', 'Team', 'Opp', 'Salary', 'Proj', 'Value', 'FD ID']
     tables = [table for table in soup.select('table')
@@ -418,18 +424,18 @@ def match_propsims_contest(audit, rows):
             sorted(pid for pid, records in matches.items() if len(records) != 1))
 
 
-def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=None, include_originals=False):
+def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=None, include_originals=False, schedule=None):
     """Collect a Sunday FanDuel reference with full contest schedule verification."""
     from nfl_weather import SCOREBOARD, ET, fetch_json, match_schedule
 
-    if audit['single_game'] or slate.weekday() != 6 or not 1 <= week <= 18:
+    if slate.weekday() != 6 or not 1 <= week <= 18:
         raise ValueError('PropSims covers Sunday main-slate Classic games.')
     cutoff = stamp(cutoff_utc)
     clock = now if now is not None else lambda: datetime.now(timezone.utc)
     matchups = {game(player['game']) for player in audit['players']}
     schedule_url = f'{SCOREBOARD}?dates={slate:%Y%m%d}'
     try:
-        schedule = fetch_json(schedule_url)
+        schedule = schedule if schedule is not None else fetch_json(schedule_url)
         week_events = [event for event in schedule['events']
                        if event.get('season', {}).get('year') == season
                        and event.get('season', {}).get('type') == 2
