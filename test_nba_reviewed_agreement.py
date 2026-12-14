@@ -294,3 +294,74 @@ def test_website_opt_in_reaches_candidates_and_recovered_checkpoint(slate_inputs
     assert files[ARTIFACT] == raw and (files['contest.csv'], files['daily.csv']) == (contest, daily)
     recovered_scores, _ = replay_scoring_inputs(files['nba_scoring_inputs.json'], contest, daily, NOW.date())
     pd.testing.assert_series_equal(scores.adjusted_fd_points, recovered_scores.adjusted_fd_points)
+
+
+def test_propsims_workload_uses_capture_clock_and_keeps_p50(slate_inputs):
+    from nba_reference_intake import numerical_review_queue, reviewed_numerical_choices
+    from nba_registered_provider import normalize_reviewed_rows
+    from slate_research import PROPSIMS, _parse_propsims_board
+
+    _, _, pool, player, _, _ = slate_inputs
+    published = NOW - timedelta(minutes=7)
+    raw = f'''<h1>NBA DFS Tuesday, November 24</h1>
+    <div class="updstamp"><time datetime="{published.isoformat()}"></time></div>
+    <table><tr><td class="player"><a>{player.fanduel_name}</a>
+    <div class="msub">ATL · PG vs BOS</div></td>
+    <td data-f="fd_p50" data-v="31"></td><td data-f="min_p50" data-v="28"></td></tr></table>'''.encode()
+    meta = dict(capture(raw, PROPSIMS, NOW - timedelta(minutes=2)), published_at=published.isoformat(),
+                projection_basis='unconditional', forecast_statistic='overall_median')
+    (workload, points), _ = _parse_propsims_board(raw, NOW.date(), NOW)
+    workload[0]['numerical_capture'] = meta
+    choices = numerical_review_queue({}, points, {meta['sha256']: meta}, [], pool, NOW.date(), NOW, workload=workload)
+    [(token, choice)] = choices.items()
+    assert choice['metric'] == 'minutes' and choice['published_at'] == published.isoformat()
+    decisions = [dict(review_id=token, decision='approve', reviewer='Control', reason='Exact metric',
+                      basis_evidence='Original min_p50 header', lineage_evidence='Synthetic independent provider',
+                      access_evidence='Synthetic public board', role_evidence='No role changes in the control')]
+    reviewed = reviewed_numerical_choices(decisions, choices, {meta['sha256']: meta}, NOW.date(), NOW)
+    notes, points, ceilings, audit = normalize_reviewed_rows(reviewed, pool, NOW.date(), NOW)
+    assert notes[0]['minutes'] == 28 and notes[0]['forecast_statistic'] == 'overall_median'
+    assert not points and not ceilings
+    changed = dict(reviewed[0], value=35, review=dict(reviewed[0]['review'], value=35))
+    assert normalize_reviewed_rows([changed], pool, NOW.date(), NOW)[0] == []
+    forged_mean = dict(reviewed[0], forecast_statistic='expected_minutes')
+    assert normalize_reviewed_rows([forged_mean], pool, NOW.date(), NOW)[0] == []
+
+
+def test_rotogrinders_aggregate_requires_exact_open_scheduled_game(slate_inputs):
+    from slate_research import ROTOGRINDERS, parse_rotogrinders_capture
+
+    _, _, _, player, schedule, _ = slate_inputs
+    published = NOW - timedelta(minutes=5)
+    raw = f'''<p><b>FPTS Updated</b><span data-role="localtime" data-value="{published.isoformat()}"></span></p>
+    <a data-field="schedule" data-value="12|13">{NOW.date().isoformat()} 7:00pm</a>
+    <table><thead><tr><th>PLAYER</th><th>TEAM</th><th>OPP</th><th>MINUTES</th><th>PTS</th>
+    <th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th></tr></thead>
+    <tbody><tr data-schedule="12"><td><a data-role="modal">{player.fanduel_name}</a></td>
+    <td>ATL</td><td>BOS</td><td>31</td><td>20</td><td>2</td><td>3</td><td>1</td><td>1</td><td>3</td>
+    </tr></tbody></table>'''.encode()
+    meta = capture(raw, ROTOGRINDERS, NOW)
+    (minutes, points), _ = parse_rotogrinders_capture(raw, NOW.date(), NOW, meta, schedule=schedule)
+    assert (minutes[0]['game'], minutes[0]['minutes'], points[0]['points']) == ('ATL@BOS', 31, 29.9)
+    with pytest.raises(ValueError, match='No verifiable'):
+        parse_rotogrinders_capture(raw, NOW.date(), NOW, meta)
+    with pytest.raises(ValueError, match='No verifiable'):
+        parse_rotogrinders_capture(raw, NOW.date(), NOW, meta, schedule=[dict(schedule[0], gameStatus=2)])
+
+
+@pytest.mark.parametrize('published,caption', [('2026-11-24T22:00:00Z', 'Nov 24, 05:00 PM ET'),
+                                               ('2026-11-24', 'publication unverified'),
+                                               (None, 'publication unverified')])
+def test_reference_display_preserves_verified_time_or_unknown(monkeypatch, published, caption):
+    from types import SimpleNamespace
+    import site_ui
+
+    comparison = pd.DataFrame([dict(fanduel_id='1', fanduel_name='Example', research_check='Review')])
+    captions, downloads = [], []
+    monkeypatch.setattr(site_ui, 'compare_reference', lambda *_: comparison)
+    monkeypatch.setattr(site_ui, 'st', SimpleNamespace(
+        caption=captions.append, dataframe=lambda *args, **kwargs: None,
+        download_button=lambda label, data, *args, **kwargs: downloads.append(data)))
+    result = site_ui.render_reference_board(None, [], published, 'Example board', 'Advisory')
+    assert result.equals(comparison) and caption in captions[0]
+    assert ('2026-11-24T17:00:00-05:00' in downloads[0]) == ('unverified' not in caption)

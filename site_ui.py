@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from advanced_ui import render_advanced
-from evidence import validate_sources
+from evidence import publication_times, validate_sources
 from history_intake_ui import render_slate_archive, render_archive_receipt_check
 from history_panel import render_history_panel
 from slate_results_ui import render_post_slate
@@ -218,7 +218,15 @@ def render_reference_board(scored, rows, stamp, source, context, *, key_prefix='
     if comparison.empty:
         st.info(f'{source} has no eligible players matched by name, game and FanDuel salary.')
         return comparison
-    st.caption(f'{source} · {stamp:%b %d, %I:%M %p ET} · {len(comparison)} matched. {context}')
+    publication = publication_times(pd.Series([stamp])).iloc[0]
+    if pd.notna(publication):
+        publication = publication.tz_convert(ET)
+        display_time = publication.strftime('%b %d, %I:%M %p ET')
+        published_at = publication.isoformat()
+    else:
+        display_time = 'publication unverified'
+        published_at = None
+    st.caption(f'{source} · {display_time} · {len(comparison)} matched. {context}')
     labels = {'fanduel_name': 'Player', 'projected_fd_points': 'DAILY FD',
               'adjusted_fd_points': 'Model FD', 'reference_points': 'Source FD',
               'points_gap': 'Points gap', 'adjusted_minutes': 'Model minutes',
@@ -230,7 +238,7 @@ def render_reference_board(scored, rows, stamp, source, context, *, key_prefix='
     display = pd.concat([comparison.loc[flagged], comparison.loc[~flagged]])
     st.dataframe(display[columns].rename(columns=labels), hide_index=True)
     st.download_button(f'Download {source} comparison',
-                       display.assign(reference_provider=source, source_updated_at=stamp.isoformat())
+                       display.assign(reference_provider=source, source_updated_at=published_at)
                        [['fanduel_id', *columns, 'reference_provider', 'source_updated_at']].to_csv(index=False),
                        f"{source.lower().replace(' ', '_')}_comparison.csv", mime='text/csv',
                        key=f'{key_prefix}reference_download_{source}')

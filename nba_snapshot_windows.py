@@ -94,6 +94,8 @@ def _parsed(event,pool,slate,cutoff):
     from slate_research import (LINEUPEXPERTS_TODAY, NBA_HOUSE, RW_MINUTES, match_public,
                                 parse_lineupexperts_reference, parse_nba_house_minutes,
                                 parse_rotowire_minutes)
+    from matchwiz_reference import MATCHWIZ, parse_matchwiz
+
     c=event['capture']; raw=verified_bytes(c,slate,cutoff); provider=event['provider']
     if raw is None:return {},False
     exact_reparse = True
@@ -106,6 +108,8 @@ def _parsed(event,pool,slate,cutoff):
             games_by_team = {team: games.iloc[0] for team, games in pool.groupby('team').game
                              if games.nunique() == 1}
             rows, exact_reparse = parse_rotowire_minutes(raw, slate, games_by_team)
+        elif provider == 'MatchWiz' and c['url'] == MATCHWIZ:
+            rows = parse_matchwiz(raw, slate, stamp(c['retrieved_at']))
         else:
             # Other forecasts stay at observed-reference status.
             rows, exact_reparse = event['rows'], False
@@ -122,7 +126,9 @@ def _parsed(event,pool,slate,cutoff):
             try:v=float(v)
             except (ValueError,TypeError):continue
             if not math.isfinite(v) or v<0 or v>(48 if metric=='minutes' else 150):continue
-            basis=(r.get('projection_basis','unknown'),r.get('conditional_on_playing'),r.get('reference_salary'),r.get('role'))
+            basis = (r.get('projection_basis', 'unknown'), r.get('conditional_on_playing'),
+                     r.get('reference_salary'), r.get('role') or r.get('reference_role'),
+                     r.get('provider_player_id'))
             vals[(pid,metric)]=(v,basis)
     return vals,exact_reparse
 

@@ -77,12 +77,13 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
     the code checks binding, source identity, range, bytes, and contest identity.
     A same-day retrieval alone never stands in for a source publication.
     """
-    from slate_research import match_public
+    from slate_research import PROPSIMS, _parse_propsims_board, match_public
     cutoff=pd.Timestamp(cutoff)
     if cutoff.tzinfo is None: raise ValueError('Aware cutoff required')
     notes, points, ceilings, audit=[],[],[],[]
     ids=pool.set_index('fanduel_id')
     seen_keys=set()
+    propsims_boards = {}
     for r in rows:
         provider=r.get('provider'); metric=r.get('metric'); value=r.get('value'); pid=r.get('fanduel_id')
         reason=''; cap=CAPABILITIES.get(provider); source=r.get('source'); capture=r.get('numerical_capture') or {}; review=r.get('review') or {}
@@ -102,6 +103,9 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         comparable_review = (action in {'supersede_daily', 'recover_missing_daily'} or
                              action in {'review_disagreement', 'review_deeper_disagreement'}
                              and bool(str(review.get('daily_conflict_evidence') or '').strip()))
+        expected_statistic = {'points': 'expected_fd_points', 'minutes': 'expected_minutes', 'p85': 'fd_p85'}.get(metric)
+        if provider == 'PropSims' and source == PROPSIMS and metric == 'minutes':
+            expected_statistic = 'overall_median'
         key=(provider,metric,pid,str(pub))
         if not cap or metric not in cap[2] or family_for_provider_url(source)!=cap[1]: reason='Provider/metric not verified for this pathway'
         elif r.get('platform')!='FanDuel' or r.get('slate_date')!=slate.isoformat() or not isinstance(pid,str) or pid not in ids.index: reason='Wrong platform/date/identity'
@@ -113,8 +117,9 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                 or not all(str(review.get(k) or '').strip() for k in ('comparability_evidence', 'workload_evidence'))):
             reason='Published points require a documented comparable, non-conditional board and workload review'
         elif not published_projection and (r.get('projection_basis')!='unconditional' or r.get('conditional_on_playing') is not False): reason='Invalid value or conditional/unknown role basis'
-        elif not published_projection and r.get('forecast_statistic') != {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[metric]: reason='Wrong metric semantics'
-        elif r.get('snapshot_window') is not None and window is None: reason='Unverified observation window'
+        elif not published_projection and r.get('forecast_statistic') != expected_statistic: reason='Wrong metric semantics'
+        elif (r.get('snapshot_window') is not None or provider == 'MatchWiz') and window is None:
+            reason='Unverified observation window'
         elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
         elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
         elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
@@ -136,22 +141,23 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                         if len(matches)!=1 or matches[0].get(field)!=n or matches[0].get('reference_salary')!=float(ids.loc[pid,'salary']) or pd.Timestamp(stamp)!=pub:
                             raise ValueError('Value mismatch')
                     except (ValueError,TypeError,KeyError,IndexError):reason='FTA raw capture does not reproduce the reviewed value'
-            if not reason and provider == 'PropSims':
-                from slate_research import PROPSIMS, _parse_propsims_board
-
-                if source == PROPSIMS:
-                    # The paired public board publishes medians and labeled P85.
-                    # Reconcile the original quantile directly and keep its
-                    # median outside the typed expected-points route.
-                    try:
-                        (_, original), _ = _parse_propsims_board(raw, slate, cutoff)
-                        matches = [row for row in match_public(pool, original, slate=slate)
-                                   if row['fanduel_id'] == pid]
-                        if (metric != 'p85' or len(matches) != 1 or matches[0].get('fd_p85') != n
-                                or _stamp(matches[0]['published_at']) != pub):
-                            raise ValueError('Original PropSims basis, value or clock mismatch')
-                    except (ValueError, TypeError, KeyError, IndexError):
-                        reason = 'PropSims original board does not reproduce the reviewed P85'
+            if not reason and provider == 'PropSims' and source == PROPSIMS:
+                try:
+                    token = capture['sha256']
+                    if token not in propsims_boards:
+                        (workload, distributions), _ = _parse_propsims_board(raw, slate, cutoff)
+                        propsims_boards[token] = {
+                            'minutes': match_public(pool, workload, slate=slate),
+                            'p85': match_public(pool, distributions, slate=slate),
+                        }
+                    values = propsims_boards[token].get(metric, ())
+                    matches = [row for row in values if row['fanduel_id'] == pid]
+                    field = 'minutes' if metric == 'minutes' else 'fd_p85'
+                    if (len(matches) != 1 or matches[0].get(field) != n
+                            or _stamp(matches[0].get('published_at') or matches[0]['observed_at']) != pub):
+                        raise ValueError('Original PropSims basis, value or clock mismatch')
+                except (ValueError, TypeError, KeyError, IndexError):
+                    reason = 'PropSims original board does not reproduce the reviewed metric'
         if key in seen_keys: reason='Duplicate provider/metric/player publication'
         seen_keys.add(key)
         audit.append(dict(provider=provider,metric=metric,fanduel_id=pid,value=value,status=reason or 'Validated operator capture',family=cap[1] if cap else None))
@@ -173,7 +179,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
             points.append(dict(common,points=n,forecast_statistic='expected_fd_points',fallback_basis_attested=False,operator_consensus_review=dict(decision='reviewed_ordinary_fd_points',slate_date=slate.isoformat(),fanduel_id=pid,source=source,capture_sha256=capture['sha256'],points=n,reason=review['reason'])))
         elif metric=='minutes':
             notes.append(dict(common,minutes=n,official=False,status=common.get('status', ''),starter='',role='',independent_group=cap[1],
-                              forecast_statistic='expected_minutes'))
+                              forecast_statistic=expected_statistic))
         else:
             ceilings.append(dict(common,fd_p85=n,forecast_statistic='fd_p85',ceiling_percentile=85,registered_p85=True))
     # Contradictory duplicate observations cannot silently revive earlier rows.

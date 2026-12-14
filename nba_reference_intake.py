@@ -7,7 +7,7 @@ import json
 import pandas as pd
 from evidence import numerical_forecast_definition, publication_times
 from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
-from slate_research import match_public, match_opponent_reference
+from slate_research import PROPSIMS, match_public, match_opponent_reference
 
 # Explicit field semantics: partial component estimates are not complete FD scores.
 METRICS = {
@@ -25,7 +25,7 @@ METRICS = {
 }
 
 
-def _capture_ok(record, captures, slate, cutoff):
+def _capture_ok(record, captures, slate, cutoff, verified):
     meta=record.get('numerical_capture') or {}; h=meta.get('sha256'); raw=captures.get(h) if h else None
     if not raw: return False
     if any(meta.get(k)!=raw.get(k) for k in ('url','sha256','slate_date','retrieved_at')): return False
@@ -36,13 +36,16 @@ def _capture_ok(record, captures, slate, cutoff):
     if meta.get('url')!=expected or meta.get('slate_date')!=slate.isoformat(): return False
     seen=publication_times(pd.Series([meta.get('retrieved_at')])).iloc[0]
     if pd.isna(seen) or seen>cutoff or seen.tz_convert('America/New_York').date()!=slate: return False
-    try:
-        data=b64decode(raw['payload_b64'],validate=True)
-        return bool(data and sha256(data).hexdigest()==h)
-    except (KeyError,ValueError,TypeError): return False
+    if h not in verified:
+        try:
+            data = b64decode(raw['payload_b64'], validate=True)
+            verified[h] = bool(data and sha256(data).hexdigest() == h)
+        except (KeyError, ValueError, TypeError):
+            verified[h] = False
+    return verified[h]
 
 
-def reference_review_queue(references, captures, pool, slate, cutoff):
+def reference_review_queue(references, captures, pool, slate, cutoff, *, verified=None):
     """Every exact matched board value remains visible, with its own evidence limitations.
 
     No reference row is promoted here. Unmatched and ambiguous rows remain in the
@@ -50,6 +53,7 @@ def reference_review_queue(references, captures, pool, slate, cutoff):
     """
     cutoff=pd.Timestamp(cutoff)
     if cutoff.tzinfo is None: raise ValueError('Aware cutoff required')
+    verified = {} if verified is None else verified
     records=[];summary=[]; ids=pool.set_index('fanduel_id')
     for provider,fields in METRICS.items():
         board=references.get(provider,([],None))
@@ -63,7 +67,7 @@ def reference_review_queue(references, captures, pool, slate, cutoff):
             # Opponent-only match is explicitly advisory, never an exact source identity.
         seen=set();valid_bytes=0;dated=0
         for row in unique:
-            pid=row['fanduel_id']; capture_ok=_capture_ok(row,captures,slate,cutoff)
+            pid=row['fanduel_id']; capture_ok=_capture_ok(row,captures,slate,cutoff,verified)
             pub=publication_times(pd.Series([row.get('published_at')])).iloc[0]
             timed=not pd.isna(pub) and cutoff-pd.Timedelta(hours=6)<=pub<=cutoff
             if timed and capture_ok:
@@ -99,20 +103,26 @@ def numerical_review_queue(references, points, captures, windows, pool, slate, c
     """Prepare exact typed choices from verified captures and observed windows."""
     from nba_registered_provider import CAPABILITIES, family_for_provider_url
 
-    records, _ = reference_review_queue(references, captures, pool, slate, cutoff)
+    verified = {}
+    records, _ = reference_review_queue(references, captures, pool, slate, cutoff, verified=verified)
     caps = {family: (provider, metrics) for provider, (_, family, metrics) in CAPABILITIES.items()}
     prices = pool.set_index('fanduel_id').salary
     for row in match_public(pool, [*points, *workload], slate=slate):
         family = family_for_provider_url(row.get('source'))
-        if family not in caps or not _capture_ok(row, captures, slate, pd.Timestamp(cutoff)):
+        if family not in caps or not _capture_ok(row, captures, slate, pd.Timestamp(cutoff), verified):
             continue
         provider, metrics = caps[family]
         meta = row['numerical_capture']
         from nba_snapshot_windows import stamp
 
-        published, retrieved = stamp(row.get('published_at')), stamp(meta['retrieved_at'])
+        reported = row.get('published_at')
+        captured = meta.get('published_at')
+        if reported not in (None, '') and captured not in (None, '') and stamp(reported) != stamp(captured):
+            continue
+        reported = captured if reported in (None, '') else reported
+        published, retrieved = stamp(reported), stamp(meta['retrieved_at'])
         dated = pd.notna(published) and pd.Timestamp(cutoff) - pd.Timedelta(hours=6) <= published <= retrieved
-        if row.get('published_at') not in (None, '') and not dated:
+        if reported not in (None, '') and not dated:
             continue
         for metric, field in (('points', 'points'), ('p85', 'fd_p85'), ('minutes', 'minutes')):
             definition = numerical_forecast_definition(metric, row.get('forecast_statistic'),
@@ -123,7 +133,7 @@ def numerical_review_queue(references, points, captures, windows, pool, slate, c
             records.append(dict(provider=provider, metric=metric, value=row[field], fanduel_id=row['fanduel_id'],
                 player=row['player'], team=row['team'], game=row['game'], source=meta['url'],
                 contest_salary=int(prices[row['fanduel_id']]), provider_salary=None, raw_verified=True,
-                publication_current=dated, published_at=row.get('published_at'), capture_sha256=meta['sha256'],
+                publication_current=dated, published_at=reported, capture_sha256=meta['sha256'],
                 retrieved_at=meta['retrieved_at'], projection_basis=row.get('projection_basis'),
                 limitations='Verify projection basis, permitted use, independent lineage and current role'))
     eligible = {}
@@ -198,6 +208,8 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
                 raise ValueError('An undated NBA forecast requires a documented observed update interval.')
             review.update(snapshot_window=row['snapshot_window'], cache_and_update_evidence=decision['cache_and_update_evidence'])
         statistic = {'points':'expected_fd_points','minutes':'expected_minutes','p85':'fd_p85'}[row['metric']]
+        if row['metric'] == 'minutes' and row['provider'] == 'PropSims' and row['source'] == PROPSIMS:
+            statistic = 'overall_median'
         basis, conditional = 'unconditional', False
         if decision.get('forecast_definition') == 'published_projection':
             eligible_action = (action in {'supersede_daily', 'recover_missing_daily'} or daily_conflict

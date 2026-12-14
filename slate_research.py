@@ -1,5 +1,5 @@
 """Point-in-time research for a reconciled NBA pool. Network sources fail independently."""
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -607,6 +607,11 @@ ROTOGRINDERS = 'https://rotogrinders.com/projected-stats/nba'
 def rotogrinders_research(slate, as_of):
     raw = fetch_paired_provider(ROTOGRINDERS)
     capture = _numerical_capture(raw, ROTOGRINDERS, slate)
+    return parse_rotogrinders_capture(raw, slate, as_of, capture)
+
+
+def parse_rotogrinders_capture(raw, slate, as_of, capture, *, schedule=()):
+    """Reconcile public projection rows with the dated filters and original schedule."""
     soup = BeautifulSoup(raw, 'html.parser')
     label = soup.find(string=lambda value: value and value.strip() == 'FPTS Updated')
     clock = label.parent.parent.select_one('[data-role="localtime"][data-value]') if label else None
@@ -623,14 +628,30 @@ def rotogrinders_research(slate, as_of):
             or not as_of - timedelta(hours=6) <= stamp <= as_of):
         raise ValueError('RotoGrinders estimates are stale or not for the current slate')
     games = {}
+    aggregate_ids = set()
     for item in soup.select('[data-field="schedule"][data-value]'):
+        label = item.get_text(strip=True)
+        token = item['data-value']
+        if (re.fullmatch(r'\d+(?:\|\d+)+', token)
+                and re.fullmatch(rf'{slate.isoformat()} \d{{1,2}}:\d{{2}}[ap]m', label, re.I)):
+            aggregate_ids.update(token.split('|'))
         match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) (\d{1,2}:\d{2}[ap]m) \(([A-Z]+) @ ([A-Z]+)\)',
-                             item.get_text(strip=True), re.I)
+                             label, re.I)
         if not item['data-value'].isdigit() or not match or match[1] != slate.isoformat():
             continue
         tip = datetime.strptime(f'{match[1]} {match[2]}', '%Y-%m-%d %I:%M%p').replace(tzinfo=ET)
         if as_of < tip:
             games[item['data-value']] = tuple(map(team_code, match.groups()[2:]))
+    scheduled = defaultdict(set)
+    for fixture in schedule:
+        away = team_code(fixture.get('awayTeam', {}).get('teamTricode', ''))
+        home = team_code(fixture.get('homeTeam', {}).get('teamTricode', ''))
+        clock = publication_times(pd.Series([fixture.get('gameTimeUtc')])).iloc[0]
+        if (away and home and away != home and pd.notna(clock)
+                and clock.tz_convert(ET).date() == slate and as_of < clock
+                and fixture.get('gameStatus') in (1, '1')):
+            scheduled[frozenset((away, home))].add((away, home))
+
     notes, projections = [], []
     weights = {'PTS': 1, 'REB': 1.2, 'AST': 1.5, 'STL': 3, 'BLK': 3, 'TO': -1}
     for table in soup.select('table'):
@@ -638,14 +659,18 @@ def rotogrinders_research(slate, as_of):
         if not {'TEAM', 'OPP', 'MINUTES', *weights}.issubset(columns):
             continue
         for row in table.select('tbody tr[data-schedule]'):
-            matchup = games.get(row['data-schedule'])
+            source_game = row['data-schedule']
+            matchup = games.get(source_game)
             cells = [cell.get_text(strip=True) for cell in row.find_all('td', recursive=False)]
             name = row.select_one('a[data-role="modal"]')
-            if not matchup or not name or len(cells) != len(columns):
+            if not name or len(cells) != len(columns):
                 continue
             fields = dict(zip(columns, cells))
             team, opponent = map(team_code, (fields['TEAM'], fields['OPP']))
-            if not team or not opponent or {team, opponent} != set(matchup):
+            clubs = frozenset((team, opponent))
+            if matchup is None and source_game in aggregate_ids and len(scheduled.get(clubs, ())) == 1:
+                matchup, = scheduled[clubs]
+            if not team or not opponent or matchup is None or clubs != set(matchup):
                 continue
             try:
                 minutes = float(fields['MINUTES'])
