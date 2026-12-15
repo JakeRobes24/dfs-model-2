@@ -2,6 +2,95 @@
 import pandas as pd
 import numpy as np
 from model import norm
+from provider_identity import provider_family as source_family
+from provider_identity import deduplicate_forecasts
+
+
+def independent_forecasts(frame, player_column, *value_columns):
+    """Filter one dated observation per feed, keeping the input frame schema."""
+    if frame.empty:
+        return frame, set()
+    selected, disputed = [], set()
+    for player, group in frame.assign(_position=range(len(frame))).groupby(player_column, sort=False):
+        keys = lambda row: tuple(row[col] if pd.notna(row[col]) else None for col in value_columns)
+        distinct, conflict = deduplicate_forecasts(group.to_dict('records'), signature=keys)
+        selected.extend(row['_position'] for row in distinct)
+        if conflict:
+            disputed.add(player)
+    return frame.iloc[sorted(selected)], disputed
+
+
+def numerical_forecast_definition(metric, statistic=None, basis=None, conditional=None):
+    """Classify a provider observation while retaining its original terminology."""
+    def tag(value):
+        return value.strip().casefold().replace(' ', '_') if isinstance(value, str) else ''
+
+    stat, availability, quantity = tag(statistic), tag(basis), tag(metric)
+    conditional_basis = any(not value.startswith('unconditional') and
+                            ('conditional' in value or 'given_play' in value) for value in (stat, availability))
+    is_conditional = (conditional is True or (type(conditional) in (int, float) and conditional == 1)
+                      or tag(conditional) in {'true', 'yes', '1', '1.0'} or conditional_basis)
+    if 'median' in stat or quantity in {'median', 'median_fd'}:
+        kind = 'median'
+    elif quantity in {'p85', 'p85_fd', 'fd_p85', 'ceiling'} or 'p85' in stat or 'percentile' in stat:
+        kind = 'ceiling'
+    elif quantity in {'minutes', 'expected_minutes'}:
+        kind = 'projected_minutes'
+    elif quantity in {'points', 'mean_candidate', 'projection_fd', 'unknown_basis'}:
+        if stat in {'mean', 'expected_value', 'expected_points', 'expected_fd_points', 'average'}:
+            kind = 'expected_mean'
+        elif stat in {'projection', 'published_fd_projection'} or quantity == 'mean_candidate':
+            kind = 'published_projection'
+        else:
+            kind = 'unclassified_points'
+    else:
+        kind = 'workload_or_component'
+    if is_conditional and kind in {'expected_mean', 'published_projection', 'unclassified_points'}:
+        kind = 'conditional_projection'
+    return dict(kind=kind, metric=metric, statistic=statistic, availability_basis=basis,
+                conditional_on_playing=is_conditional)
+
+
+def publication_times(values):
+    """Require an original explicit timezone before normalizing to UTC."""
+    dated = values.astype('string').fillna('').str.strip()
+    has_offset = dated.str.contains(r'(?:Z|[+-]\d{2}:?\d{2})$', regex=True)
+    return pd.to_datetime(dated.where(has_offset), utc=True, errors='coerce', format='mixed')
+
+
+def unconditional_mask(frame):
+    """Keep explicitly conditional rows out of ordinary scoring inputs.
+
+    Legacy inputs without a basis column keep their existing contract.
+    If a basis column is supplied, require an explicitly unconditional value.
+    """
+    good = pd.Series(True, index=frame.index)
+    if 'projection_basis' in frame:
+        good &= frame.projection_basis.astype('string').fillna('').str.strip().str.casefold().eq('unconditional')
+    if 'conditional_on_playing' in frame:
+        good &= ~frame.conditional_on_playing.astype('string').fillna('').str.strip().str.casefold().isin({'true', '1', '1.0', 'yes'})
+    return good
+
+
+def retrieval_review(frame, publication, as_of):
+    """Validate supplied retrieval times without fabricating missing metadata.
+
+    Missing retrieval is a legacy coverage gap, not evidence of a successful
+    fetch. A supplied timestamp must be aware and between publication and cutoff.
+    """
+    reason = pd.Series('', index=frame.index, dtype=object)
+    if 'retrieved_at' not in frame:
+        return reason
+    raw = frame.retrieved_at.astype('string').fillna('').str.strip()
+    supplied = raw.ne('')
+    retrieved = publication_times(raw)
+    reason.loc[supplied & retrieved.isna()] = 'Invalid retrieval timestamp'
+    reason.loc[supplied & retrieved.notna() & publication.notna()
+               & retrieved.lt(publication)] = 'Retrieved before publication'
+    reason.loc[supplied & retrieved.notna()
+               & retrieved.gt(pd.Timestamp(as_of))] = 'Retrieved after as-of time'
+    return reason
+
 
 def validate_sources(df):
     required={'player','source','minutes'}
@@ -9,15 +98,20 @@ def validate_sources(df):
     if missing: raise ValueError(f'Missing source columns: {sorted(missing)}')
     e=df.copy()
     e['minutes']=pd.to_numeric(e.minutes,errors='coerce')
-    e['valid_minutes']=e.minutes.between(0,48)
-    e['independent_group']=e.get('independent_group',e.source).fillna(e.source)
+    e['valid_minutes']=e.minutes.between(0,48) & unconditional_mask(e)
+    supplied=e.get('independent_group',e.source).astype('string').fillna('').str.strip().str.casefold()
+    fallback=e.source.astype('string').fillna('').str.strip().str.casefold()
+    supplied=supplied.where(supplied.ne(''), fallback)
+    e['independent_group']=e.source.map(source_family).fillna(supplied)
     e['key']=e.player.map(norm)
     e['duplicate_group']=e.duplicated(['key','independent_group'],keep=False)
-    if 'observed_at' in e:
-        e['observed_at']=pd.to_datetime(e.observed_at,utc=True,errors='coerce')
-        e['stale_or_undated']=e.observed_at.isna()
-    else:e['stale_or_undated']=True
+    if 'published_at' in e and 'observed_at' in e and 'original_observed_at' not in e:
+        e['original_observed_at'] = e.observed_at
+    dates = e.get('published_at', e.get('observed_at', pd.Series(pd.NA, index=e.index, dtype='string')))
+    e['observed_at'] = publication_times(dates)
+    e['stale_or_undated'] = e.observed_at.isna()
     return e
+
 
 def evaluate_minutes(predictions,actuals):
     """predictions: player,source,minutes; actuals: player,actual_minutes.

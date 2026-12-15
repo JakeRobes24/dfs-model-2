@@ -3,12 +3,14 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+import json
 
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from model import SLOTS, allowed_slots, optimize_late_swap
+from slate_execution import pack
 from slate_import import reconcile_exports
 from slate_research import ET, RW_MINUTES, historical_context, score_slate
 
@@ -141,7 +143,8 @@ def test_contest_tip_checks_scope_date_and_early_start():
     assert started_contest_games([early], ['LAL@LAC'], AS_OF) == (set(), False)
 
 
-def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
+@pytest.mark.parametrize('numbered', [False, True])
+def test_late_swap_preserves_second_util_and_ignores_other_closed_players(numbered):
     ids = [f'123-{i}' for i in range(11)]
     pool = pd.DataFrame({
         'fanduel_id': ids, 'fanduel_name': ids, 'eligible': True, 'salary': 6500,
@@ -152,6 +155,9 @@ def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
     })
     pool.loc[8, 'eligible'] = False
     original = pd.DataFrame({'slot': SLOTS, 'fanduel_id': ids[:9]})
+    if numbered:
+        from nba_swap_execution import LABELS
+        original = original.assign(slot=LABELS).iloc[::-1]
     result = optimize_late_swap(pool, original, [ids[8], ids[10]])
     assert result.slot.tolist() == SLOTS
     assert result.iloc[8].fanduel_id == ids[8] and result.iloc[8].locked
@@ -165,16 +171,25 @@ def test_late_swap_preserves_second_util_and_ignores_other_closed_players():
         optimize_late_swap(pool.assign(eligible=False), original, [ids[8], ids[10]])
 
 
+class _SlateClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        when = datetime(2026, 11, 30, 18, 0, tzinfo=ET)
+        return when.astimezone(tz) if tz is not None else when.replace(tzinfo=None)
+
+
 def test_streamlit_late_swap_compares_entered_and_candidate_slots():
     contest, daily = uploads()
     # The first matchup locks; all remaining players remain open.
-    with (patch('site_ui.public_research', return_value=([], [], [])),
+    with (patch('site_ui.datetime',_SlateClock),
+          patch('site_ui.public_research', return_value=([], [], [])) as news,
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[
               dict(awayTeam={'teamTricode': away}, homeTeam={'teamTricode': home},
-                   gameTimeUtc=(datetime.now(ET) + timedelta(minutes=45)).isoformat(), gameStatus=1)
+                   gameTimeUtc=(_SlateClock.now(ET) + timedelta(minutes=45)).isoformat(), gameStatus=1)
               for away,home in [('BOS','NYK'),('CHI','TOR')]
-          ]),
+          ]) as schedule,
           patch('site_ui.started_contest_games', return_value=(set(), True)) as game_state):
         app = AppTest.from_file(str(ROOT / 'app_staging.py'), default_timeout=45).run()
         app.file_uploader(key='slate_contest').upload('contest.csv', contest.to_csv(index=False).encode(), 'text/csv')
@@ -182,6 +197,21 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         app.button(key='slate_optimize').click().run()
         lineups = app.session_state['slate_results'][1][0]
         entered = lineups.loc[lineups.lineup.eq(1), ['slot', 'fanduel_id']]
+        # During the final pre-tip window an exact personal roster can be
+        # reviewed without opening a new whole-lineup solve.
+        schedule.return_value = [dict(game, gameTimeUtc=(
+            _SlateClock.now(ET) + timedelta(minutes=4 + 40 * index)).isoformat())
+                                 for index, game in enumerate(schedule.return_value)]
+        app.run()
+        app.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
+        app.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
+                                                      'text/csv').run()
+        app.selectbox(key='nba_direct_swap_slot').select('C').run()
+        app.button(key='nba_direct_swap_run').click().run()
+        assert not app.exception and not app.error
+        assert not any(button.key == 'slate_late_swap_run' for button in app.button)
+        assert app.session_state['nba_execution'][1]['nba_direct_swap_receipt.json']
+        app.radio(key='slate_swap_entry_method').set_value('Select players').run()
         game_state.return_value = ({'BOS/NYK'}, True)
         app.run()
         assert app.radio(key='slate_swap_entry_method').value == 'Select players'
@@ -198,6 +228,9 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         app.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
         app.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
                                                       'text/csv').run()
+        peer = lineups.loc[lineups.lineup.eq(2), ['slot', 'fanduel_id']].assign(entry='peer-2')
+        peer_raw = peer.to_csv(index=False, lineterminator='\r\n').encode()
+        app.file_uploader(key='nba_swap_peer_entries').upload('peers.csv', peer_raw, 'text/csv').run()
         app.button(key='slate_late_swap_run').click().run()
         assert not app.exception and not app.error
         assert app.button(key='slate_optimize').disabled
@@ -207,6 +240,48 @@ def test_streamlit_late_swap_compares_entered_and_candidate_slots():
         assert swap.loc[swap.locked, 'changed'].eq(False).all()
         assert any('Projected points change' in caption.value for caption in app.caption)
         assert any('UTIL 2' in frame.value.get('slot', []).tolist() for frame in app.dataframe if 'slot' in frame.value)
+
+        # Recorded reviews must remain auditable after a fresh official OUT
+        # changes the pool and invalidates the playable swap recommendation.
+        direct_record = 'nba_saved_direct_swap_review.json'
+        swap_record = 'nba_saved_late_swap_review.json'
+        manifest, files = app.session_state['nba_execution']
+        archives = {name: files[name] for name in (direct_record, swap_record)}
+        receipt = json.loads(archives[swap_record])
+        assert receipt['status'] == 'reviewed_alternative'
+        assert receipt['started_games'] == ['BOS/NYK']
+        assert receipt['input_sha256'] == manifest['stages']['import']['evidence']
+        assert receipt['files']['nba_swap_actions.json'].encode() == files['nba_swap_actions.json']
+        assert receipt['files']['nba_entered_swap.csv'].encode() == files['nba_entered_swap.csv']
+        assert receipt['files']['nba_swap_peer_entries_upload.csv'].encode() == peer_raw
+        prior_open = next(player for player in swap.fanduel_id if player not in locked)
+        player = contest.set_index('Id').loc[prior_open]
+        news.return_value = ([dict(player=player.Nickname, team=player.Team, game=player.Game,
+                                  source='NBA', independent_group='nba', official=True,
+                                  status='out', starter='', role='', minutes=None,
+                                  observed_at=(_SlateClock.now(ET)-timedelta(minutes=1)).isoformat())], [], [])
+        app.button(key='slate_refresh').click().run()
+        assert not app.exception and not app.error
+        assert not any('Projected points change' in c.value for c in app.caption)
+        execution = app.session_state['nba_execution']
+        assert 'nba_swap_actions.json' not in execution[1]
+        assert {name: execution[1][name] for name in archives} == archives
+
+        fresh = AppTest.from_file(str(ROOT / 'app_staging.py'), default_timeout=45).run()
+        fresh.file_uploader(key='nba_checkpoint_upload').upload('checkpoint.zip', pack(execution), 'application/zip').run()
+        fresh.button(key='nba_checkpoint_recover').click().run()
+        fresh.button(key='nba_checkpoint_continue').click().run()
+        assert not fresh.exception and not fresh.error
+        assert 'late_swap_result' not in fresh.session_state
+        assert {name: fresh.session_state['nba_execution'][1][name] for name in archives} == archives
+        assert any(expander.label == 'Earlier lineup reviews' for expander in fresh.expander)
+        fresh.radio(key='slate_swap_entry_method').set_value('Upload CSV').run()
+        fresh.file_uploader(key='slate_late_swap').upload('entered.csv', entered.to_csv(index=False).encode(),
+                                                        'text/csv').run()
+        assert fresh.button(key='slate_late_swap_run').disabled
+        next(widget for widget in fresh.radio if (widget.key or '').startswith('nba_saved_peer_choice_')).set_value(
+            'Use saved peers I have rechecked').run()
+        assert not fresh.exception and not fresh.button(key='slate_late_swap_run').disabled
 
         # A game starting during a solve invalidates the old and new swap
         # results, even when the returned roster was legal at solve start.
@@ -298,6 +373,7 @@ def test_owner_live_slate_archive_keeps_replay_capture_stable_on_retry():
     owner = {'email': environment['DFS_HISTORY_OWNER_EMAIL'], 'email_verified': True, 'is_logged_in': True}
     with (patch.dict('os.environ', environment, clear=True), patch.object(st, 'user', owner),
           patch('site_ui.public_research', return_value=([], [], [])),
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=[]),
           patch('history_intake_ui.games_for_date', side_effect=OSError) as schedule,
@@ -365,11 +441,13 @@ def test_prepared_contingency_runtime_survives_news_refresh():
     contest['Injury Indicator'] = ''
     scratch = contest.loc[0, 'Id']
     contest.loc[0, ['Injury Indicator', 'Salary']] = ['Q', 3500]
-    daily.loc[0, ['fantasy', 'minutes']] = [85., 40.]
+    daily.loc[0, ['fantasy', 'minutes', 'salary']] = [85., 40., 3500]
     schedule = [dict(awayTeam={'teamTricode':away}, homeTeam={'teamTricode':home},
-                     gameTimeUtc=(datetime.now(ET)+timedelta(minutes=45)).isoformat(), gameStatus=1)
+                     gameTimeUtc=(_SlateClock.now(ET)+timedelta(minutes=45)).isoformat(), gameStatus=1)
                 for away,home in [('BOS','NYK'),('CHI','TOR')]]
-    with (patch('site_ui.public_research', return_value=([], [], [])) as news,
+    with (patch('site_ui.datetime',_SlateClock),
+          patch('site_ui.public_research', return_value=([], [], [])) as news,
+          patch('slate_research.get_reference_research', return_value=({}, {})),
           patch('site_ui.public_rotations', return_value=([], 'Unavailable')),
           patch('site_ui.public_slate_schedule', return_value=schedule) as clock):
         app = AppTest.from_file(str(ROOT/'app_staging.py'),default_timeout=60).run()
@@ -395,7 +473,7 @@ def test_prepared_contingency_runtime_survives_news_refresh():
         note=dict(player=contest.loc[0,'Nickname'],team='BOS',game='BOS@NYK',
                   fanduel_id=scratch,source='NBA',independent_group='nba',official=True,
                   status='out',starter='',role='',minutes=None,
-                  observed_at=(datetime.now(ET)-timedelta(minutes=1)).isoformat())
+                  observed_at=(_SlateClock.now(ET)-timedelta(minutes=1)).isoformat())
         news.return_value=([note],[],[])
         app.run()
         assert not app.exception
@@ -525,3 +603,13 @@ def test_nov25_verified_short_names_keep_contest_identity_and_team_guards():
         assert imported(contest,wrong_team).identity_match == 'unmatched'
         duplicate = pd.concat([daily,daily.iloc[[0]].assign(player=short)])
         assert imported(contest,duplicate).identity_match == 'ambiguous'
+
+
+def test_duplicate_or_naive_tip_does_not_certify_schedule():
+    from site_ui import started_contest_games
+
+    game = dict(awayTeam={'teamTricode':'NYK'}, homeTeam={'teamTricode':'BOS'},
+                gameTimeUtc=(AS_OF + pd.Timedelta(minutes=30)).isoformat(), gameStatus=1)
+    assert started_contest_games([game, game], ['NYK@BOS'], AS_OF) == (set(), False)
+    naive = dict(game, gameTimeUtc=(AS_OF + pd.Timedelta(minutes=30)).replace(tzinfo=None).isoformat())
+    assert started_contest_games([naive], ['NYK@BOS'], AS_OF) == (set(), False)

@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pandas as pd
 
 from market_evidence import review_player_props, summarize_player_props
+from nba_confirmed_role_shadow import compare_frozen_role_shadow
 from nba_projection_review import compare_adjustment_methods, compare_frozen_projections
 from nba_distribution_review import review_distribution, summarize_distribution
 from nba_source_accuracy import review_sources, summarize_sources, head_to_head
@@ -53,6 +54,7 @@ def run(pool_path, day, output_path):
     replay = build_replay_rows(pool, results, day)
     accuracy = compare_frozen_projections(replay)
     shadow = compare_shadow_forecasts(replay)
+    role_shadow = compare_frozen_role_shadow(replay)
     methods = compare_adjustment_methods(replay)
     decomposition = decompose_played_errors(replay)
     decomposition_summary = summarize_decomposition(decomposition)
@@ -86,6 +88,8 @@ def run(pool_path, day, output_path):
             zipped.writestr('player_decision_summary.csv', decision_summary.to_csv(index=False))
             if not shadow.empty:
                 zipped.writestr('shadow_research_comparison.csv', shadow.to_csv(index=False))
+            if not role_shadow.empty:
+                zipped.writestr('confirmed_role_shadow_comparison.csv', role_shadow.to_csv(index=False))
             if not methods.empty:
                 zipped.writestr('adjustment_comparison.csv', methods.to_csv(index=False))
             if not props.empty:

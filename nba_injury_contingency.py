@@ -8,8 +8,7 @@ inputs separately. No probabilities or automatic teammate boosts are inferred.
 from time import monotonic
 from math import isfinite
 import pandas as pd
-from model import optimize, SLOTS, allowed_slots
-from nba_classic_rules import validate_team_roster
+from model import allowed_slots, optimize, roster_slots, slot_salary, validate_roster_teams
 from collections import Counter
 from itertools import combinations
 
@@ -41,14 +40,16 @@ def prepare_contingencies(pool, baseline, *, time_budget_seconds=45,
     if baseline.empty:
         raise ValueError('A nonempty baseline is required')
     source=pool.set_index('fanduel_id')
+    slots = roster_slots(pool)
     groups=list(baseline.groupby('lineup'))
     for _, roster in groups:
-        if (Counter(roster.slot)!=Counter(SLOTS) or not roster.fanduel_id.is_unique
+        if (Counter(roster.slot)!=Counter(slots) or not roster.fanduel_id.is_unique
                 or not roster.fanduel_id.isin(source.index).all()):
             raise ValueError('Invalid baseline roster')
-        validate_team_roster(pool, roster.fanduel_id)
+        validate_roster_teams(pool, roster.fanduel_id)
         rows=source.loc[roster.fanduel_id]
-        if (not rows.eligible.all() or rows.salary.sum()>60000
+        costs = [slot_salary(row, slot) for slot, (_, row) in zip(roster.slot, rows.iterrows(), strict=True)]
+        if (not rows.eligible.all() or any(pd.isna(cost) for cost in costs) or sum(costs)>60000
                 or any(s not in allowed_slots(e) for s,e in zip(roster.slot,rows.roster_eligibility))):
             raise ValueError('Baseline contains ineligible player, slot or salary')
     exposure=baseline.fanduel_id.value_counts()

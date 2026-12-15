@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "minutes_before_first_lock": {
+    "research_review": 240,
+    "initial_candidates": 150,
+    "challengers": 90,
+    "portfolio": 60,
+    "recoverable_checkpoint": 45,
+    "entry_ready": 30,
+    "late_news_only": 15
+  },
+  "NBA": {
+    "contest_format": "NBA_CLASSIC",
+    "lineup_count": 4,
+    "salary_cap": 60000,
+    "max_overlap": 7,
+    "exclude_low_confidence": false,
+    "mean_points_weight": 0.75,
+    "reviewed_ceiling_weight": 0.25,
+    "daily_point_weight": 0.60,
+    "independent_point_weight": 0.40,
+    "minimum_independent_point_families": 2,
+    "point_consensus_max_disagreement": 5,
+    "simulation_seed": 42,
+    "simulation_draws": 4000,
+    "initial_solver_seconds": 180,
+    "starter_capture_max_age_minutes": 5
+  },
+  "NFL": {
+    "lineup_challenger_count": 4,
+    "classic_max_overlap": 8,
+    "single_game_max_overlap": 5,
+    "single_game_mvp_multiplier": 1.5,
+    "source_max_age_hours": 24,
+    "review_solver_seconds": 30,
+    "score_policy": "Preserve header-labeled DAILY scores. Independently corroborated gaps follow the existing reviewed NFL gates."
+  },
+  "selection_review": {
+    "tournament_priority": "Review credible upside, leverage, concentration, dependence and game environments; use later games to break close NBA decisions where the contest allows swaps.",
+    "personal_challenger": "Compare salary to established production, check LineupExperts where comparable, then matchup and later game in a close tie. Retain personal entries separately.",
+    "personal_challenger_status": "manual"
+  }
+}

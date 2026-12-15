@@ -4,6 +4,7 @@ from datetime import timedelta
 from statistics import median
 import json
 import math
+import re
 
 import pandas as pd
 
@@ -17,13 +18,20 @@ def fair_over_probability(over, under):
     return (1 / over) / (1 / over + 1 / under)
 
 
+def market_timestamp(value):
+    """Do not infer UTC for a provider timestamp that lacks an offset."""
+    if not isinstance(value, str) or not re.search(r'(?:Z|[+-]\d{2}:?\d{2})$', value.strip()):
+        return pd.NaT
+    return pd.to_datetime(value, utc=True, errors='coerce')
+
+
 def upcoming_markets(events, slate, as_of, games):
     expected = {matchup_key(game) for game in games}
     by_game = defaultdict(list)
     for event in events:
         away, home = map(team_code, (event.get('away_team', ''), event.get('home_team', '')))
         game = f'{away}@{home}'
-        tip = pd.to_datetime(event.get('commence_time'), utc=True, errors='coerce')
+        tip = market_timestamp(event.get('commence_time'))
         if (not away or not home or away == home or matchup_key(game) not in expected
                 or pd.isna(tip) or tip <= as_of or tip.tz_convert('America/New_York').date() != slate):
             continue
@@ -32,8 +40,7 @@ def upcoming_markets(events, slate, as_of, games):
 
 
 def fresh_stamp(market, book, as_of):
-    stamp = pd.to_datetime(market.get('last_update') or book.get('last_update'),
-                           utc=True, errors='coerce')
+    stamp = market_timestamp(market.get('last_update') or book.get('last_update'))
     return stamp if pd.notna(stamp) and as_of - timedelta(hours=2) <= stamp <= as_of else None
 
 
@@ -43,14 +50,19 @@ def game_market_evidence(events, slate, as_of, games):
     for game, event in upcoming_markets(events, slate, as_of, games):
         home = game.split('@')[1]
         books = {}
+        conflicts = set()
         for book in event.get('bookmakers', []):
             quotes = {}
+            ambiguous = set()
             for market in book.get('markets', []):
                 stamp = fresh_stamp(market, book, as_of)
                 if stamp is None:
                     continue
-                quotes[market.get('key')] = (market.get('outcomes', []), stamp)
-            if not book.get('key') or not {'totals', 'spreads'} <= quotes.keys():
+                key = market.get('key')
+                if key in quotes:
+                    ambiguous.add(key)
+                quotes[key] = (market.get('outcomes', []), stamp)
+            if not book.get('key') or not {'totals', 'spreads'} <= quotes.keys() or ambiguous.intersection({'totals','spreads'}):
                 continue
             totals, totals_at = quotes['totals']
             spreads, spreads_at = quotes['spreads']
@@ -72,8 +84,13 @@ def game_market_evidence(events, slate, as_of, games):
                                 for price in prices.values()) else None)
             quotes_at = min(totals_at, spreads_at)
             previous = books.get(book['key'])
+            candidate = (quotes_at, game_total, home_spread, fair_over)
             if previous is None or quotes_at > previous[0]:
-                books[book['key']] = (quotes_at, game_total, home_spread, fair_over)
+                books[book['key']] = candidate
+                conflicts.discard(book['key'])
+            elif quotes_at == previous[0] and candidate != previous:
+                conflicts.add(book['key'])
+        books = {key: value for key, value in books.items() if key not in conflicts}
         if books:
             total = median(quote[1] for quote in books.values())
             home_spread = median(quote[2] for quote in books.values())

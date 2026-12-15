@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "slate_date": "2026-11-29",
+  "research_checkpoint": "09ad70bc543a7265cde666fc94df3f257e006f16",
+  "observed_production_main_ref": "2d86b31e2b2dad505f91317377933bfbef2f5857",
+  "hosted_deployment_verified": false,
+  "workflow_runs": [
+    {
+      "id": 46247391051,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391074,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391065,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391048,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391042,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391135,
+      "conclusion": "success"
+    },
+    {
+      "id": 46247391066,
+      "conclusion": "success"
+    }
+  ],
+  "contest_id": null,
+  "contest_sha256": null,
+  "daily_sha256": null,
+  "slate_certified": false,
+  "nba_policy": "unchanged incumbent",
+  "nfl_policy": "incumbent; research advisory/shadow only",
+  "mlb": "deferred",
+  "promotion": false,
+  "blockers": [
+    "exact contest CSV and DAILY inputs not supplied for this handoff",
+    "slate-specific current status/source coverage and rules not verified",
+    "NFL staging review-only",
+    "prospective research validation and exact archive replay incomplete"
+  ],
+  "resume": "after Sunday NBA and NFL post-slate review"
+}

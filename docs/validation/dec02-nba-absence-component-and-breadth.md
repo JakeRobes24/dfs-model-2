@@ -1,0 +1,15 @@
+# December 2 NBA absence-component and candidate breadth checkpoint
+
+## Numerical evidence
+
+Original SportsDataverse archive SHA256 379e1df457a0bd7e07a5225bfb28d245750ae231db00f3137a776cc576da629c. Exact game/team/day joins and six prior team games; explicit target DNP is retrospective event-selection evidence, not a verified pre-lock injury. Major workload >=3 prior played games, >=15 minutes per team game across six and >=20 mean minutes over last two played games. One explicit target major DNP; no missing target major records. Recipient requires >=4 prior played games, >=2 same-last-known-role games per absence state, excludes other major DNP comparison games. Identical historical forecast minutes for all alternatives.
+
+Previous season: 1,923 team windows, 194 single-major-absence events, 21 usable events, 114 matched player rows. Later season: 405 windows, 23 events, two usable events, nine matched player rows. Earlier-season calibration of shrinkage grid 0/30/60/120/240/1e9 pseudo-minutes selected 1e9 (effectively no extra absence-specific rate shift). Later date-weighted FD MAE 9.0424 pooled, 8.7067 same-role, 8.7067 effectively unadjusted same-role. Too little later support for predictive claims; no additional live injury boost. Preserve timed official status, confirmed roles and actual opportunity data prospectively. Do not conflate minutes and production rates.
+
+Reproducible script, matched rows, evaluation rows, metrics and archive fingerprint retained in conversation artifact Dec02_absence_component_transfer.zip, SHA256 4ef6d785838cf28073f34592f7a7a99a1e1c94b8fb2a6e0031dd3d3cade02957. Not uploaded to repository.
+
+## Implemented challenger controls
+
+At 36f3aee: `model.optimize` accepts optional exact-ID required/excluded players and minimum count above a specified salary threshold, retaining ordinary eligibility, slots, cap, team limits, original scores and late-swap separation. `nba_candidate_breadth.compare_candidate_structures` interleaves explicitly nominated inclusion, core-exclusion and premium-count scenarios, uses bounded solve counts/time slices, deduplicates rosters and records attempted/skipped/no-roster/feasible-unproven/optimal statuses and unrounded reviewed-mean cost. No realized outcomes input, no scoring boost, no automatic entry selection. Two new regression modules test legality, score preservation, holds, incompatible options, budgets and scenario reporting. CI run 46820333596 pending at inspection; do not declare passing until verified.
+
+Next: connect the optional diagnostic to the ordinary pre-tip workflow, use timestamped supported nominations, archive exact inputs/settings/results, and compare incumbent versus broader generation at equal candidate and compute budgets on fresh frozen slates. No automatic exposure cap, no forced entries. Preserve existing portfolio and late-swap workflows, RC1 hosted persistence/backup, NFL backlog, no paid subscriptions, no production deployment. Prior green runtime checkpoint 97417fc (12 workflows passed). December 1 outcome ledger still partial; personal-only picks are not model decisions.

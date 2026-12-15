@@ -21,7 +21,7 @@ def audit_frozen_pool(pool_csv, actuals_csv, lineups_csv=None):
         if status=="PLAYED":
             if not raw: raise ValueError("Played result missing points")
             score=float(raw)
-            if not math.isfinite(score) or score<0: raise ValueError("Invalid actual score")
+            if not math.isfinite(score): raise ValueError("Invalid actual score")
             if not a.get("source_url","").strip() or not a.get("verified_at_utc","").strip():
                 raise ValueError("Played result requires source and timestamp")
         else:

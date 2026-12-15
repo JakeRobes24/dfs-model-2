@@ -3,6 +3,8 @@
 All player data and source responses are explicitly synthetic.
 """
 from datetime import datetime, timedelta
+from hashlib import sha256
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,7 +34,8 @@ def test_current_site_import_review_and_optimize(monkeypatch):
         return [],points,[('Synthetic test sources','Fixture only')]
 
     with patch('site_ui.public_research',side_effect=research), patch(
-            'site_ui.public_rotations',return_value=([],'Synthetic test: no rotation rows')):
+            'site_ui.public_rotations',return_value=([],'Synthetic test: no rotation rows')), patch(
+            'site_ui.render_slate_archive') as archive:
         app = AppTest.from_file(str(ROOT/'app_staging.py'),default_timeout=120).run()
         assert not app.exception
         app.file_uploader(key='slate_contest').upload(f'{target}-fixture.csv',contest,'text/csv')
@@ -52,6 +55,14 @@ def test_current_site_import_review_and_optimize(monkeypatch):
         comparison = next(t.value for t in app.dataframe if 'Best distinct alternative FD' in t.value)
         assert len(comparison)==4
         assert any('Lineup 1 ·' in x.label for x in app.expander)
+        archived_pool, = archive.call_args.args
+        lineups = archive.call_args.kwargs['generated_lineups']
+        assert archived_pool.replay_optimizer_execution_json.nunique() == 1
+        receipt = json.loads(archived_pool.replay_optimizer_execution_json.iloc[0])
+        assert receipt['objective_weights'] == {'adjusted_fd_points': 1.}
+        assert receipt['requested_lineups'] == 4 and receipt['max_overlap'] == 7
+        assert receipt['exclude_low_confidence'] is False
+        assert receipt['generated_lineups_csv_sha256'] == sha256(lineups.to_csv(index=False).encode()).hexdigest()
         app.button(key='slate_clear_uploads').click().run()
         assert not app.exception
         assert all(w.key != 'slate_optimize' for w in app.button)

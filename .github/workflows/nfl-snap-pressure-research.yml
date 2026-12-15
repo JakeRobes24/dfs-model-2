@@ -1,0 +1,31 @@
+name: NFL snap and pressure research capture
+on:
+  pull_request:
+    paths:
+      - 'nfl_snap_pressure_research.py'
+      - 'test_nfl_snap_pressure_research.py'
+      - '.github/workflows/nfl-snap-pressure-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Retrieve public evidence and evaluate
+        run: python nfl_snap_pressure_research.py --output research-output
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nfl-snap-pressure-research
+          path: research-output/
+          if-no-files-found: warn
+          retention-days: 14
