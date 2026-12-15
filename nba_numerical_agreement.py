@@ -20,6 +20,7 @@ UNCERTAIN = {'o', 'out', 'd', 'doubtful', 'q', 'questionable', 'gtd', 'inactive'
 UNKNOWN = {'', 'unknown', 'unspecified', 'unverified', 'undocumented'}
 EXPECTATION = {'mean', 'expected_value', 'expected_points', 'expected_minutes', 'average'}
 PUBLISHED_FD_PROJECTION = 'published_fd_projection'
+GAP_ROLE_REVIEW = 'recover_missing_daily_role_review'
 
 
 def _tag(value):
@@ -33,7 +34,7 @@ def _number(value):
         return float('nan')
 
 
-def _vote(row, channel, family, as_of, news, *, reviewed=False):
+def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=False):
     supplied_capture = row.get('numerical_capture')
     if supplied_capture is None and reviewed:
         supplied_capture = row.get('reviewed_capture')
@@ -84,6 +85,38 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False):
         report.update(forecast_definition=definition, timing_basis=timing_basis, freshness_lower_bound=(
             freshness_bound.isoformat() if pd.notna(freshness_bound) and observed is not None else None),
             observed_freshness=observed, review=row['registered_review'])
+    if reviewed and gap_reparsed and row.get('gap_review_reparsed') is True:
+        report['gap_review_reparsed'] = True
+    if reviewed and timing_basis == 'retrieval_only':
+        # This is deliberately not an expected-mean vote. It is only considered
+        # by the bounded workload reference path below. Unknown update time stays null.
+        report.update(role='retrieval_reference',documented_expectation=False,
+                      provider_role=(observed or {}).get('provider_role'))
+        if (channel != 'minutes' or not observed or observed.get('raw_reparsed') is not True
+                or pd.notna(published) or pd.isna(retrieved) or not as_of-pd.Timedelta(minutes=45)<=retrieved<=as_of
+                or capture.get('url') != row['source'] or observed.get('current_sha256') != capture.get('sha256')
+                or definition['conditional_on_playing'] or not 0 < value <= 48
+                or ('feed','daily') in forecast_lineage_keys(row,family)):
+            reason = 'Invalid retrieval-only reference'
+        elif pd.notna(news):
+            witness = (observed or {}).get('post_news_workload') or {}
+            witness_clock, witness_seen = publication_times(pd.Series([
+                witness.get('published_at'), witness.get('retrieved_at')]))
+            if (witness.get('raw_reparsed') is True and witness.get('role') == 'corroboration_only'
+                    and witness.get('statistic') == 'overall_minutes_median'
+                    and witness.get('family') != family
+                    and pd.notna(witness_clock) and pd.notna(witness_seen)
+                    and news <= witness_clock <= witness_seen <= as_of and news <= retrieved
+                    and .95 <= _number(witness.get('play_probability')) <= 1
+                    and abs(_number(witness.get('value')) - value) <= 2
+                    and not forecast_lineage_keys(row, family).intersection(forecast_lineage_keys(witness))):
+                reason = 'Eligible retrieval-only workload reference, dated post-news corroboration; not independent vote'
+                report['post_news_workload'] = witness
+            else:
+                reason = 'Unknown update time after material player/team news; needs independent current workload'
+        else:
+            reason = 'Eligible retrieval-only workload reference, not independent vote'
+        return dict(report, reason=reason)
     if supplied_capture is not None and (not isinstance(supplied_capture, dict)
             or capture.get('url') != expected_url
             or not re.fullmatch(r'[a-fA-F0-9]{64}', str(capture.get('sha256', '')))):
@@ -206,13 +239,38 @@ def _independent_votes(rows):
     return targets + witnesses, ''
 
 
-def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
-    votes, problem = _independent_votes(rows)
+def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None):
+    rows = [row for row in rows if (row.get('review') or {}).get('agreement_decision') != GAP_ROLE_REVIEW]
+    retrieval = [row for row in rows if row['role']=='retrieval_reference']
+    votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
         return None, problem
     targets = [row for row in votes if row['role'] == 'estimate']
+    # Explicit candidate-only review. A real source plus native role/history
+    # support is not a second forecast. The old weights remain trial constants.
+    if opt_in and len(targets) == len(votes) == 1 and player is not None:
+        target=targets[0]; review=target.get('review') or {}
+        history=_number(player.get('history_games'))
+        role_supported=(isfinite(history) and history>=3 or player.get('prelock_starter')=='starter')
+        if (review.get('agreement_decision')=='bounded_role_review' and role_supported
+                and _independent_review(targets, require_disagreement=False)
+                and all(str(review.get(k) or '').strip() for k in ('workload_evidence','daily_conflict_evidence'))):
+            weight=REASONABLE if target['documented_expectation'] else UNDOCUMENTED
+            return dict(estimate=target['value'],weight=weight,spread=0.,votes=targets,
+                        method='bounded_role_review',review_band='role_supported_single_source'), ''
     if not targets or len(votes) < 2:
-        return None, 'Fewer than two fresh eligible source families'
+        if opt_in and channel == 'minutes' and player is not None and retrieval:
+            valid = [row for row in retrieval if row['reason'].startswith('Eligible retrieval-only')]
+            refs, conflict = deduplicate_forecasts(valid, signature=_vote_signature)
+            history, recent = _number(player.get('history_games')), _number(player.get('recent_mpg'))
+            confirmed = player.get('prelock_starter')
+            if (not conflict and len(refs)==1 and isfinite(history) and history>=3 and isfinite(recent)
+                    and abs(refs[0]['value']-recent)<=4
+                    and (confirmed not in {'starter','bench'} or confirmed==refs[0]['provider_role'])
+                    and all(abs(row['value']-refs[0]['value'])<=4 for row in targets)):
+                return dict(estimate=refs[0]['value'],weight=UNDOCUMENTED,spread=0.,votes=refs,
+                            method='retrieval_role_review',review_band='retrieval_only_history_supported'), ''
+        return None, 'Fewer than two fresh eligible source families' 
     values = [row['value'] for row in votes]
     spread = max(values) - min(values)
     band = agreement_band(spread)
@@ -262,9 +320,21 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None):
 
 def review_missing_points(rows):
     """Qualify exact reviewed point votes before checking missing-baseline workload."""
-    votes, problem = _independent_votes(rows)
+    votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
         return None, problem
+    # One explicitly reviewed compatible forecast is not two point votes.
+    # The missing-baseline applicator separately validates availability and workload.
+    targets = [row for row in votes if row['role'] == 'estimate']
+    if len(targets) == 1 and (targets[0].get('review') or {}).get('agreement_decision') == GAP_ROLE_REVIEW:
+        target = targets[0]
+        if (target.get('gap_review_reparsed') is not True or not _independent_review(targets, require_disagreement=False)
+                or not str(target['review'].get('workload_evidence') or '').strip()):
+            return None, 'Single-source missing DAILY requires exact reviewed original forecast and workload'
+        if any(abs(row['value'] - target['value']) > 4 for row in votes if row['role'] == 'corroboration_only'):
+            return None, 'Single-source missing DAILY has conflicting point corroboration'
+        return dict(estimate=target['value'], spread=0., votes=targets, review_band='single_forecast_workload_review',
+                    published_projection=bool(target.get('reviewed_published_projection')), gap_role_review=True), ''
     if (len(votes) < 2 or not _independent_review(votes, require_disagreement=False)
             or any(row['review'].get('agreement_decision') != 'recover_missing_daily' for row in votes)):
         return None, 'Missing DAILY needs two independent documented recovery records'
@@ -282,9 +352,13 @@ def review_missing_points(rows):
                 published_projection=bool(votes[0].get('reviewed_published_projection'))), ''
 
 
-def review_missing_workload(rows):
+def review_missing_workload(rows, *, gap_role_review=False):
     """Retain only current, independent, reviewed expected-minute observations."""
-    votes, problem = _independent_votes(rows)
+    rows = [row for row in rows if ((row.get('review') or {}).get('agreement_decision') == GAP_ROLE_REVIEW) == gap_role_review]
+    if gap_role_review:
+        rows = [row for row in rows if row.get('gap_review_reparsed') is True and
+                str((row.get('review') or {}).get('workload_evidence') or '').strip()]
+    votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
         return [], problem
     supported = [row for row in votes if row['documented_expectation'] and
@@ -321,7 +395,7 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
             for row in rows:
                 pid = row['fanduel_id']
                 checked[channel][pid].append(_vote(row, channel, row['registered_review_family'],
-                                                    as_of, cutoff.get(pid), reviewed=True))
+                                                    as_of, cutoff.get(pid), reviewed=True, gap_reparsed=True))
         for row in audit:
             review_audit[row.get('fanduel_id')].append(row)
 
@@ -337,16 +411,16 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     for i, player in result.iterrows():
         observations = {key: ledger.get(player.fanduel_id, []) for key, ledger in checked.items()}
         reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
-                                    opt_in=opt_in, channel='points'),
+                                    opt_in=opt_in, channel='points', player=player),
                    'minutes': _review(observations['minutes'], player.projected_minutes, 6,
-                                     opt_in=opt_in, channel='minutes')} if eligible_baseline.at[i] else {}
+                                     opt_in=opt_in, channel='minutes', player=player)} if eligible_baseline.at[i] else {}
         if not eligible_baseline.at[i] and not player.fallback_projection_applied and observations['points']:
             reviews['points'] = review_missing_points(observations['points'])
         result.at[i, 'agreement_evidence_json'] = json.dumps(
             {'observations': observations, 'lanes': reviews,
              **({'reviewed_inputs': review_audit.get(player.fanduel_id, [])} if opt_in else {})},
             sort_keys=True)
-        if not bool(player.eligible) or {_tag(player.injury_flag), _tag(player.prelock_status)} & UNCERTAIN:
+        if not bool(player.eligible) or _tag(player.prelock_status) in UNCERTAIN or (_tag(player.prelock_status) != 'available' and _tag(player.injury_flag) in UNCERTAIN):
             reason = 'Availability or eligibility hold'
         elif not eligible_baseline.at[i]:
             chosen, reason = reviews.get('points', (None, 'No usable DAILY baseline'))
@@ -420,6 +494,12 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 result.at[i, 'agreement_weight'] = weight
                 tier = 'Strong' if chosen['spread'] <= 2 + 1e-9 else 'Reasonable'
                 reason = f'{tier} agreement from {len(chosen["votes"])} families at {weight:.0%} weight'
+                if chosen.get('method') == 'bounded_role_review':
+                    reason = f'Candidate bounded role review: one forecast at {weight:.0%}; native role/history present, separate workload and DAILY conflict reviewed'
+                if chosen.get('method') == 'retrieval_role_review':
+                    reason = ('Candidate retrieval-only workload reference at 10%; publication unknown, native recent minutes corroborate, ' +
+                              ('dated post-news workload corroborates' if chosen['votes'][0].get('post_news_workload')
+                               else 'no known material change') + '; not an independent vote')
                 if weight == UNDOCUMENTED:
                     reason += ' with a documentation cap'
                 if any(vote['role'] == 'corroboration_only' for vote in chosen['votes']):

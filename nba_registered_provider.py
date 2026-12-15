@@ -70,7 +70,7 @@ def _stamp(value):
 
 
 def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
-                            agreement_clockless=None):
+                            agreement_clockless=None, agreement_schedule=()):
     """Convert actual reviewed rows to exact native evidence and audit every rejection.
 
     The reviewer must establish role basis, independent lineage and source timing;
@@ -100,7 +100,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         n=_number(value,0,48 if metric=='minutes' else 150)
         published_projection = r.get('forecast_statistic') == PUBLISHED_FD_PROJECTION
         action = review.get('agreement_decision')
-        comparable_review = (action in {'supersede_daily', 'recover_missing_daily'} or
+        comparable_review = (action in {'supersede_daily', 'recover_missing_daily', 'recover_missing_daily_role_review', 'bounded_role_review'} or
                              action in {'review_disagreement', 'review_deeper_disagreement'}
                              and bool(str(review.get('daily_conflict_evidence') or '').strip()))
         expected_statistic = {'points': 'expected_fd_points', 'minutes': 'expected_minutes', 'p85': 'fd_p85'}.get(metric)
@@ -131,6 +131,41 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                 raw=base64.b64decode(encoded,validate=True)
                 if not raw or sha256(raw).hexdigest()!=capture['sha256']: raise ValueError()
             except (ValueError,TypeError): reason='Capture bytes absent or digest mismatch'
+            if not reason and action == 'recover_missing_daily_role_review':
+                # Only original boards with a native exact reparser may enter this
+                # new gap-only path. Do not trust a typed value merely because a hash exists.
+                from slate_research import DFF, ROTOGRINDERS, parse_dff_capture, parse_rotogrinders_capture
+                try:
+                    if not agreement or metric not in {'points', 'minutes'}:
+                        raise ValueError('Gap review requires an original dated board')
+                    if not str(review.get('workload_evidence') or '').strip():
+                        raise ValueError('Missing workload review')
+                    if window is not None:
+                        # The existing native observed-change window already reparsed both original
+                        # captures and requires exact current bytes, value and bounded clocks.
+                        if (metric != 'minutes' or provider not in {'NBA House', 'RotoWire', 'MatchWiz'}
+                                or window.get('raw_reparsed') is not True or window.get('review_eligible') is not True
+                                or window.get('current_sha256') != capture['sha256'] or window.get('value') != n):
+                            raise ValueError('Unverified original workload change window')
+                        parsed = None
+                    elif provider == 'Daily Fantasy Fuel' and source == DFF and metric == 'points':
+                        parsed, _ = parse_dff_capture(raw, slate, cutoff, capture)
+                    elif provider == 'RotoGrinders' and source == ROTOGRINDERS:
+                        (minutes_rows, points_rows), _ = parse_rotogrinders_capture(raw, slate, cutoff, capture,
+                                                                                    schedule=agreement_schedule)
+                        parsed = points_rows if metric == 'points' else minutes_rows
+                    else:
+                        raise ValueError('Original dated reparser not supported for this gap review')
+                    if parsed is not None:
+                        matches = [item for item in match_public(pool, parsed, slate=slate) if item['fanduel_id'] == pid]
+                        if (len(matches) != 1 or matches[0].get(metric) != n
+                                or _stamp(matches[0].get('published_at') or matches[0].get('observed_at')) != pub):
+                            raise ValueError('Original player value or publication does not match')
+                    # Both public point boards have undocumented mean/DNP semantics.
+                    if metric == 'points' and not published_projection:
+                        raise ValueError('Public points must retain published-projection semantics')
+                except (ValueError, TypeError, KeyError, IndexError):
+                    reason = 'Single-source gap review original board does not reproduce the exact dated compatible metric'
             if not reason and provider=='Fantasy Team Advisors':
                 from slate_research import FTA_NBA_PREVIEW, parse_fta_nba_capture, match_public
                 if source==FTA_NBA_PREVIEW:
@@ -164,6 +199,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         if reason: continue
         clean_capture={k:v for k,v in capture.items() if k!='payload_b64'}
         common=dict(fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],source=source,slate_date=slate.isoformat(),published_at=pub.isoformat(),observed_at=pub.isoformat(),retrieved_at=seen.isoformat(),projection_basis='unconditional',conditional_on_playing=False,registered_review_family=cap[1],numerical_capture=clean_capture,registered_review=review)
+        if action == 'recover_missing_daily_role_review':
+            common['gap_review_reparsed'] = True
         if window:
             common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window',
                           snapshot_window=window, observed_freshness=window)

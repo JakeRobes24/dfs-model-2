@@ -11,11 +11,14 @@ _DOMAINS = {
     'rotoql.com': 'rotoql-stat-api', 'stat-api.com': 'rotoql-stat-api',
     'dailyfantasy.tips': 'dailyfantasy-tips', 'fantasysportsedge.com': 'fantasysportsedge',
     'dfs.studio': 'dfs-studio', 'footballguys.com': 'footballguys',
+    # FF Wrapped's published comparison forecasts use Sleeper's feed.
+    'ffwrapped.com': 'sleeper', 'sleeper.com': 'sleeper', 'sleeper.app': 'sleeper',
 }
 
 _LABELS = {
     'daily': 'daily', 'dailycsv': 'daily', 'dailybaseline': 'daily', 'dailyexport': 'daily',
     'dailyprojection': 'daily', 'dailyprojections': 'daily', 'numberfire': 'daily',
+    'fanduelresearchnumberfire': 'daily', 'ffwrapped': 'sleeper',
     'fanduel': 'daily', 'fanduelresearch': 'daily', 'dailyfantasyfuel': 'daily-fantasy-fuel',
     'dff': 'daily-fantasy-fuel', 'fantasypointsdata': 'fantasypoints',
     'fantasypointsdatasuite': 'fantasypoints', 'rotoql': 'rotoql-stat-api', 'statapi': 'rotoql-stat-api',

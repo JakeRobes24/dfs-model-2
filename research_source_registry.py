@@ -76,6 +76,9 @@ SOURCES = (
     ('Dunks & Threes','Public impact and rate reference','Not applicable','December 1 public expected EPM table displayed minutes, usage and per-100 statistical rates. Archive dates can reflect refitted models. Dated export access and independence from common NBA inputs are unverified. No projection vote.'),
     ('Basketball-Reference BPM','Public impact reference','Not applicable','Documented box-score rate, in impact points per 100 possessions. Underlying counting data are overlapping, and this is not a minutes, opportunities or fantasy-points forecast.'),
     ('StatSplits','Public postgame basic box candidate','Not applicable','Nov. 30 game-level basic production and minutes supported 115 exact contest joins over six final games. The inspected table has rounded minutes and omits steals, blocks and turnovers. Derived splits and input availability need verification before any pregame use.'),
+    ('Stat Pick','Manual research candidate','Manual research candidate','Previously reviewed public matchup, defense-vs-position and weekly role/rankings reference. Free player limits and access terms apply; no authorized bulk feed established. Verify current date, FanDuel scoring components, exact player scope and independent lineage; no automatic projection vote.'),
+    ('FF Wrapped','Not applicable','Manual historical workload candidate','Public NFL Spotlight and recent opportunities support role investigation. Player comparison projections and recent stats use Sleeper lineage; not an independent projection vote. Historical PPR expected points are not a prospective FanDuel forecast. Verify dates and role with official evidence.'),
+    ('FanDuel Research / numberFire','Manual baseline-lineage review','Manual baseline-lineage review','Potential shared DAILY baseline projection lineage; historical numberFire engine attribution documented. Current upstream version and exact DAILY provenance unverified. Never count the brands as independent corroboration; separately evaluate editorial or raw-stat evidence.'),
 )
 # Verified public access paths; links are not evidence of current coverage.
 # Recovered historical reference paths are not proof of present-day availability.
@@ -96,6 +99,9 @@ HISTORICAL_RESEARCH_LINKS = {
 }
 RESEARCH_LINKS = {
     'Bleacher Report': 'https://apps.apple.com/us/app/bleacher-report-sports-news/id418075935',
+    'Stat Pick': 'https://www.statpick.ai/',
+    'FF Wrapped': 'https://ffwrapped.com/nfl-spotlight',
+    'FanDuel Research / numberFire': 'https://www.fanduel.com/research/nba/fantasy/dfs-projections',
     'Sleeper': 'https://docs.sleeper.com/',
     'Fantasy Points': 'https://newsletter.fantasypoints.com/',
     'Huffalytics': 'https://huffalytics.com/nfl/w/12/',
@@ -283,7 +289,10 @@ def research_checklist(sport, source_status=()):
         else:
             current = 'Not verified by automatic refresh; use applicable reference or manual check'
         link = {('NFL', 'PropSims'): 'https://propsims.com/dfs/fanduel/',
-                ('NFL', 'Dimers'): 'https://www.dimers.com/nfl/player-projections'}.get((sport, name), RESEARCH_LINKS.get(name, ''))
+                ('NFL', 'Dimers'): 'https://www.dimers.com/nfl/player-projections',
+                ('NFL', 'FanDuel Research / numberFire'): 'https://www.fanduel.com/research/nfl/fantasy/dfs-projections',
+                ('NFL', 'Stat Pick'): 'https://www.statpick.ai/start-sit',
+                ('NBA', 'Stat Pick'): 'https://www.statpick.ai/nba/defense-vs-position' }.get((sport, name), RESEARCH_LINKS.get(name, ''))
         rows.append({'Source':name,'Integration':mode,'Research purpose':purpose,'Refresh evidence':current,
                      'Verified access link': link,
                      'Historical reference link': HISTORICAL_RESEARCH_LINKS.get(name, '')})
@@ -334,6 +343,7 @@ MANUAL_HISTORICAL = {
     'Linemate', 'WalterPicks', 'TheCapper', 'The Fantasy Footballers',
     'Fantasy Points', 'FantasySharks', 'Upper Hand Fantasy', 'FTN via nflverse', 'nflverse public data releases',
     'PBP Stats', 'SumerSports', 'NFL Next Gen Stats',
+    'Stat Pick', 'FF Wrapped', 'FanDuel Research / numberFire',
 }
 NBA_POINT_FAMILIES = {'Daily Fantasy Fuel', 'PropSims', 'RotoGrinders', 'LineupExperts'}
 NBA_MINUTE_PROVIDERS = {'RotoWire', 'NBA House', 'PropSims', 'RotoGrinders'}

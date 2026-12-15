@@ -465,6 +465,11 @@ def parse_rotowire_minutes(raw, slate, games_by_team):
 def dff_projections(slate, as_of):
     raw = fetch(DFF)
     capture = _numerical_capture(raw, DFF, slate)
+    return parse_dff_capture(raw, slate, as_of, capture)
+
+
+def parse_dff_capture(raw, slate, as_of, capture):
+    """Reparse the original dated public FD board; do not infer a mean basis."""
     soup = BeautifulSoup(raw, 'html.parser')
     html_text = soup.get_text(' ', strip=True)
     match = re.search(r'Updated At:\s*([A-Z][a-z]{2}, [A-Z][a-z]{2} \d+, \d{4}, \d{1,2}:\d{2} [AP]M) ET', html_text, re.I)
@@ -1528,6 +1533,10 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
             reviewed_manual = manual_minutes.loc[manual_minutes.timing_basis.eq('operator_review_cutoff')].copy()
             required = {'fanduel_id', 'team', 'game', 'slate_date', 'review_status_cutoff', 'review_evidence_sha256', 'review_reason'}
             accepted = []
+            status_rows = state_history.loc[state_history.review.eq('Reviewed') & state_history.status.str.casefold().isin(
+                {'available','probable','questionable','doubtful','out','inactive','suspended'})]
+            latest_status = {pid: set(group.loc[group.observed_at.eq(group.observed_at.max()),'status'].str.casefold())
+                             for pid,group in status_rows.groupby('fanduel_id')}
             if required <= set(reviewed_manual):
                 ids = pool.set_index('fanduel_id')
                 for pid, group in reviewed_manual.groupby('fanduel_id'):
@@ -1566,7 +1575,9 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
                             or not group.review_reason.fillna('').str.strip().ne('').all()
                             or not (pd.notna(row.projected_fd_points) and row.projected_fd_points > 0
                                     and pd.notna(row.projected_minutes) and row.projected_minutes > 0)
-                            or str(row.injury_flag).upper() in {'O', 'OUT', 'Q', 'D', 'GTD'}):
+                            or (str(row.injury_flag).upper() in {'O','OUT'})
+                            or (latest_status.get(pid, set()) not in (set(), {'available'}, {'probable'}))
+                            or (str(row.injury_flag).upper() in {'Q','D','GTD'} and latest_status.get(pid) != {'available'})):
                         continue
                     manual_minutes.loc[distinct.index, 'independent_group'] = families.loc[distinct.index].to_numpy()
                     accepted.extend(distinct.index)
@@ -1636,7 +1647,7 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     stale_state = state_history.loc[state_history.review.eq('Stale')]
     result, _ = apply_prelock(result, pd.concat([fresh, stale_state], ignore_index=True), as_of)
     audit = reviewed
-    uncertain = result.prelock_status.isin(['questionable', 'doubtful']) | result.injury_flag.isin(['Q', 'D', 'GTD'])
+    uncertain = result.prelock_status.isin(['questionable', 'doubtful']) | (result.injury_flag.isin(['Q', 'D', 'GTD']) & ~result.prelock_status.eq('available'))
     # Verified minutes adjustments and official scratches have priority.
     use_blend = (result.eligible & ~uncertain & ~source_conflict
                  & result.minutes_method.eq('DAILY_only_unverified')

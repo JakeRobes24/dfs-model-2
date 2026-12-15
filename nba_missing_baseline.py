@@ -195,12 +195,21 @@ def apply_reviewed_missing_baseline(scored, index, chosen, observations, as_of, 
 
     player = scored.loc[index]
     last_news = cutoffs.get(player.fanduel_id)
-    estimates, workload_reason = review_missing_workload(observations['minutes'])
+    single = chosen.get('gap_role_review') is True
+    if single and player.prelock_status != 'available':
+        return 'Single-source missing DAILY requires explicit current availability'
+    estimates, workload_reason = review_missing_workload(observations['minutes'], gap_role_review=single)
     if not estimates:
         return workload_reason
+    if single:
+        from provider_identity import forecast_lineage_keys
+        target_keys = forecast_lineage_keys(chosen['votes'][0])
+        estimates = [row for row in estimates if not target_keys.intersection(forecast_lineage_keys(row))]
+        if not estimates:
+            return 'Single-source missing DAILY needs distinct original workload lineage'
     minutes = [row['value'] for row in estimates]
     samples = _history(player.get('fallback_rate_history_json'), pd.Timestamp(as_of), player.prelock_starter)
-    if len(minutes) == 1:
+    if len(minutes) == 1 and not single:
         if pd.notna(last_news) or not samples or abs(minutes[0] - median(item['minutes'] for item in samples)) > MINUTE_SPREAD:
             return 'Needs independent current workload corroboration or matching recent official minutes'
     elif max(minutes) - min(minutes) > MINUTE_SPREAD:
@@ -211,16 +220,19 @@ def apply_reviewed_missing_baseline(scored, index, chosen, observations, as_of, 
         return 'Reviewed and established workload estimates disagree'
     method = 'reviewed_published_projection' if chosen['published_projection'] else 'reviewed_expected_mean'
     reason = 'Reviewed independent forecast consensus and corroborated current workload'
+    if single:
+        method = 'reviewed_single_forecast_workload'
+        reason = 'Candidate single published projection with separately reviewed independent current workload'
     scored.loc[index, ['fallback_fd_points', 'adjusted_fd_points', 'adjusted_minutes']] = [chosen['estimate'], chosen['estimate'], workload]
     scored.at[index, 'fallback_projection_applied'] = True
     scored.at[index, 'fallback_method'] = method
     scored.at[index, 'fallback_reason'] = reason
     scored.at[index, 'fallback_inputs_json'] = json.dumps(dict(version=METHOD_VERSION, points=chosen['votes'],
-        minutes=estimates, historical_boxes=samples if len(minutes) == 1 else [],
+        minutes=estimates, historical_boxes=samples if len(minutes) == 1 and not single else [],
         official_cutoff=last_news.isoformat() if pd.notna(last_news) else None,
         status=player.prelock_status, starter=player.prelock_starter, role=player.prelock_role), sort_keys=True)
     scored.at[index, 'projection_method'] = 'Fallback: reviewed published FD projections' if chosen['published_projection'] else 'Fallback: reviewed independent expected FD points'
     scored.at[index, 'projection_warning'] = 'Reviewed missing-DAILY projection; confirm availability before entry'
     scored.at[index, 'minutes_method'] = 'fallback_reviewed_minutes'
-    scored.at[index, 'confidence'] = 'medium'
+    scored.at[index, 'confidence'] = 'low' if single else 'medium'
     return reason

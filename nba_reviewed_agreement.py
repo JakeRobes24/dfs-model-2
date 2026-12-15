@@ -48,6 +48,8 @@ def prepare_reviewed_agreement(packet, pool, slate, as_of, schedule):
     columns = ['provider', 'metric', 'fanduel_id', 'value', 'status', 'family']
     for raw in rows:
         row = dict(raw, numerical_capture=hydrate(raw))
+        if isinstance(raw.get('corroborating_capture'), dict):
+            row['corroborating_capture'] = hydrate({'numerical_capture': raw['corroborating_capture']})
         review, capture = row.get('review'), row['numerical_capture']
         metric = row.get('metric')
         tip = tips.get(matchup_key(row.get('game', '')))
@@ -100,6 +102,18 @@ def prepare_reviewed_agreement(packet, pool, slate, as_of, schedule):
         if observation is not None and observation['value'] == row.get('value'):
             matched[raw_key] = observation
 
+    from nba_retrieval_review import retrieval_workload
+    retrieval_notes, ordinary, cache = [], [], {}
+    for row in accepted:
+        if row['review'].get('agreement_decision') != 'retrieval_role_review':
+            ordinary.append(row)
+            continue
+        try:
+            retrieval_notes.append(retrieval_workload(row,pool,slate,cutoff,parsed_cache=cache))
+            reason = 'Validated retrieval-only workload reference; unknown publication'
+        except (ValueError, KeyError, TypeError) as exc:
+            reason = str(exc)
+        audit.append(dict({key:row.get(key) for key in columns},status=reason))
     notes, points, _, reviewed = normalize_reviewed_rows(
-        accepted, pool, slate, cutoff, snapshot_windows=windows, agreement_clockless=matched)
-    return notes, points, [*audit, *reviewed.to_dict('records')]
+        ordinary, pool, slate, cutoff, snapshot_windows=windows, agreement_clockless=matched, agreement_schedule=schedule)
+    return notes + retrieval_notes, points, [*audit, *reviewed.to_dict('records')]

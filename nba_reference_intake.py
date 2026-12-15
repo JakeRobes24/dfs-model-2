@@ -195,14 +195,22 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
                 raise ValueError('Source spread resolution requires its review band and supporting evidence.')
             review['source_disagreement_decision'] = spread_action
         if action:
-            actions = {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily', 'recover_missing_daily'}
+            actions = {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily', 'recover_missing_daily', 'recover_missing_daily_role_review', 'bounded_role_review'}
             if (row['metric'] not in {'minutes', 'points'} or action not in actions or not lineages
                     or not (decision.get('reviewer') or '').strip()
-                    or action != 'recover_missing_daily' and not (decision.get('disagreement_evidence') or '').strip()
+                    or action not in {'recover_missing_daily','recover_missing_daily_role_review','bounded_role_review'} and not (decision.get('disagreement_evidence') or '').strip()
                     or action == 'recover_missing_daily' and row['metric'] != 'points'):
                 raise ValueError('NBA consensus escalation requires an explicit reviewer, independent lineage and documented disagreement.')
             review.update(agreement_decision=action, reviewer=decision['reviewer'],
                           disagreement_evidence=(decision.get('disagreement_evidence') or '').strip())
+        if action == 'recover_missing_daily_role_review':
+            if not (decision.get('workload_evidence') or '').strip():
+                raise ValueError('Single-source missing-DAILY review needs documented independent workload and role evidence.')
+            review['workload_evidence'] = decision['workload_evidence']
+        if action == 'bounded_role_review':
+            if not daily_conflict or not (decision.get('workload_evidence') or '').strip():
+                raise ValueError('Bounded role review needs separate workload and DAILY conflict review.')
+            review['workload_evidence']=decision['workload_evidence']
         if row['snapshot_window'] is not None:
             if not str(decision.get('cache_and_update_evidence') or '').strip():
                 raise ValueError('An undated NBA forecast requires a documented observed update interval.')
@@ -212,7 +220,7 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
             statistic = 'overall_median'
         basis, conditional = 'unconditional', False
         if decision.get('forecast_definition') == 'published_projection':
-            eligible_action = (action in {'supersede_daily', 'recover_missing_daily'} or daily_conflict
+            eligible_action = (action in {'supersede_daily', 'recover_missing_daily', 'recover_missing_daily_role_review', 'bounded_role_review'} or daily_conflict
                                and action in {'review_disagreement', 'review_deeper_disagreement'})
             if (row['metric'] != 'points' or not eligible_action or any(not (decision.get(k) or '').strip()
                     for k in ('comparability_evidence', 'workload_evidence'))):

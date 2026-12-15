@@ -91,10 +91,17 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         score_observed_at=daily_capture["observed_at"]
         score_records=[daily_capture["source_record_id"]]
         new_review = reviewed_gaps['rows'].get(pid) if reviewed_gaps else None
+        if new_review is not None and (new_review['decision'] == 'candidate_disputed_workload_hold' or
+                new_review.get('baseline_review', {}).get('decision') == 'use_gap_role_review' and
+                new_review['decision'] != 'candidate_role_supported_gap'):
+            unresolved.append({'player_id':pid,'player':p['player'],'reason':new_review['decision']})
+            continue
         if score is not None and new_review is not None and new_review.get('reviewed_baseline_fd') is not None:
             score = new_review['reviewed_baseline_fd']
             origin = ('reviewed_published_projection_baseline'
                       if new_review['decision'] == 'strong_published_projection_consensus'
+                      else 'candidate_role_supported_projection_baseline'
+                      if new_review['decision'] == 'candidate_role_supported_gap'
                       else 'reviewed_independent_mean_baseline')
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
@@ -106,6 +113,8 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
                 continue
             origin = ('reviewed_published_projection_gap'
                       if new_review['decision'] == 'reviewed_published_projection_gap'
+                      else 'candidate_role_supported_projection_gap'
+                      if new_review['decision'] == 'candidate_role_supported_gap'
                       else 'reviewed_independent_mean_gap')
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)
