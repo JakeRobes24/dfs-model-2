@@ -23,6 +23,10 @@ FIELDS = {
     'rectd': 'receiving_td', 'att': 'pass_attempts', 'payds': 'passing_yards',
     'patdpassing': 'passing_td', 'int': 'interceptions',
 }
+OPPORTUNITY_CONTEXT_FIELDS = {
+    'comp': 'completions', 'pa1d': 'passing_first_downs', 'ru1d': 'rushing_first_downs',
+    'rec1d': 'receiving_first_downs', 'fum': 'fumbles',
+}
 KICKER_FIELDS = {'ffpts': 'projection_fd', 'xp': 'extra_points', 'fg': 'field_goals'}
 DEFENSE_FIELDS = {
     'ffpts': 'projection_fd', 'pointsallowed': 'points_allowed', 'ydsallowed': 'yards_allowed',
@@ -39,7 +43,7 @@ FOOTBALLGUYS_HTML = 'footballguys_nfl_fanduel_html'
 FOOTBALLGUYS_FD = 'https://www.footballguys.com/projections/duration/fanduel'
 
 
-def parse_4for4_page(html, *, season, week, position):
+def parse_4for4_page(html, *, season, week, position, include_opportunity_context=False):
     soup = BeautifulSoup(html, 'html.parser')
     title = soup.find('h1')
     expected = f'{season} Fantasy Football Projections - FanDuel - {position} - Week {week}'
@@ -94,10 +98,15 @@ def parse_4for4_page(html, *, season, week, position):
         points = components.pop('projection_fd')
         if not matchup or points is None or not -30 <= points <= 150:
             continue
+        opportunity_context = {}
+        if include_opportunity_context:
+            opportunity_context = {metric: value for header, metric in OPPORTUNITY_CONTEXT_FIELDS.items()
+                                   if (value := number(values.get(header))) is not None and value >= 0}
         rows.append(dict(player=TEAMS[own] if is_defense else player_name, team=own, game=matchup,
                          position=position, projection_fd=points,
                          components={k: v for k, v in components.items() if v is not None and v >= 0},
-                         provider_player=link['href']))
+                         provider_player=link['href'],
+                         **({'opportunity_context': opportunity_context} if opportunity_context else {})))
     return published, rows
 
 
@@ -137,7 +146,11 @@ def reparse_4for4_capture(raw, capture, audit):
     binding = ('contest_id', 'contest_sha256', 'daily_sha256')
     if any(capture.get(k) != audit[k] for k in binding):
         raise ValueError('capture_scope_mismatch')
-    published, rows = parse_4for4_page(raw, season=season, week=week, position=position)
+    version = capture.get('opportunity_context_version')
+    if version is not None and (type(version) is not int or version != 1):
+        raise ValueError('invalid_original_4for4_opportunity_context_version')
+    published, rows = parse_4for4_page(raw, season=season, week=week, position=position,
+                                       include_opportunity_context=version == 1)
     if stamp(capture['published_at']) != published:
         raise ValueError('conflicting_publication_clock')
     return published, _match_fd_rows(audit, rows)
@@ -160,7 +173,8 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
             observed = clock()
             if len(page) > MAX_HTML:
                 raise ValueError('Public page exceeds size limit.')
-            published, rows = parse_4for4_page(page, season=season, week=week, position=position)
+            published, rows = parse_4for4_page(page, season=season, week=week, position=position,
+                                               include_opportunity_context=True)
         except (OSError, ValueError):
             return position, url, None, None, [], 'Public page unavailable or invalid', None
         if not published <= observed <= cutoff or cutoff - published > timedelta(hours=24):
@@ -176,7 +190,7 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
                 token = sha256(page).hexdigest()
                 originals.append(dict(scope, source=url, format=FOURFORFOUR_HTML, season=season, week=week,
                     position=position, published_at=published.isoformat(), observed_at=observed.isoformat(),
-                    sha256=token, payload_b64=b64encode(page).decode('ascii')))
+                    sha256=token, payload_b64=b64encode(page).decode('ascii'), opportunity_context_version=1))
                 capture['original_capture_sha256'] = token
             hits = _match_fd_rows(audit, rows) if status == 'Public reference read' else ()
             for player, row in hits:

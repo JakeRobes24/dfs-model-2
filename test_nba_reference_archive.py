@@ -118,3 +118,30 @@ def test_edgehalla_full_components_and_explicit_zero():
     e=json.loads(out[FIELDS[0]].iloc[0])[0]
     assert e['components']==dict(points=12,rebounds=4,assists=3,steals=0,blocks=1,turnovers=2)
     assert e['fd_points']==22.3
+
+
+def test_drop_coverage_keeps_only_exact_free_game_components_and_no_score():
+    from nba_drop_coverage_reference import drop_coverage_reference
+
+    pool = fixture()
+    player = pool.iloc[0].fanduel_name
+    row = pool.iloc[0]
+    away, home = row.game.split('@')
+    opponent = home if away == row.team else away
+    free = dict(player_id=1, player=player, team=row.team, opp=opponent, game='Public preview', minutes=24)
+    board = dict(slate_date=DAY.isoformat(), free_game=free['game'], rows=[
+        dict(free, stat='PTS', proj=15),
+        dict(free, stat='AST', proj=0),
+        dict(free, stat='PRA', proj=25),
+        dict(free, game='Restricted game', stat='REB', proj=10),
+    ])
+    schedule = [dict(awayTeam={'teamTricode':away}, homeTeam={'teamTricode':home},
+                     gameTimeUtc='2026-11-28T00:00:00Z')]
+    (reference,) = drop_coverage_reference(json.dumps(board), DAY, NOW, schedule)
+    assert reference['reference_pts'] == 15 and reference['reference_assists'] == 0
+    reference.update(retrieved_at=NOW, slate_date=DAY.isoformat())
+    frozen, coverage = freeze_reference_boards(pool, {'Drop Coverage':([reference], None)}, {}, DAY, NOW)
+    (record,) = json.loads(frozen[FIELDS[0]].iloc[0])
+    assert record['fd_points'] is None and record['scoring_accepted'] is False
+    assert record['components'] == {'points':15, 'assists':0}
+    assert coverage.set_index('provider').loc['Drop Coverage','matched_players'] == 1

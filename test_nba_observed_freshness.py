@@ -153,7 +153,7 @@ def test_points_keep_publication_and_median_separate_from_shadow_retrieval(input
 
 def test_public_response_capture_uses_bytes_and_actual_retrieval_clock(monkeypatch):
     raw = b'''Updated At: Thu, Dec 3, 2026, 6:00 PM ET
-      <table><tr class="projections-listing" data-start_date="2026-12-03"
+      <table><tr><th>FD FP PROJECTED</th></tr><tr class="projections-listing" data-start_date="2026-12-03"
       data-ppg_proj="33" data-name="Fixture Player 0" data-team="ATL" data-opp="BOS"></tr></table>'''
 
     class Clock(datetime):
@@ -162,8 +162,12 @@ def test_public_response_capture_uses_bytes_and_actual_retrieval_clock(monkeypat
             return NOW.astimezone(tz)
 
     monkeypatch.setattr('slate_research.datetime', Clock)
-    monkeypatch.setattr('slate_research.fetch', lambda _: raw)
     supplied_cutoff = NOW - timedelta(minutes=5)
+    wrong_platform = raw.replace(b'FD FP PROJECTED', b'DK FP PROJECTED')
+    monkeypatch.setattr('slate_research.fetch', lambda _: wrong_platform)
+    with pytest.raises(ValueError, match='FanDuel NBA projection board'):
+        dff_projections(SLATE, supplied_cutoff)
+    monkeypatch.setattr('slate_research.fetch', lambda _: raw)
     rows, _ = dff_projections(SLATE, supplied_cutoff)
     assert rows[0]['published_at'] == '2026-12-03T18:00:00-05:00'
     assert rows[0]['numerical_capture'] == dict(url=DFF, sha256=sha256(raw).hexdigest(),

@@ -126,7 +126,8 @@ def test_reference_refresh_isolated_from_failures_and_scoring():
         edge.assert_called_once_with(slate, ('BOS@NYK',))
     with patch('slate_research.lineupexperts_reference') as line:
         boards, status = get_reference_research(date(2026, 11, 24), now, ('BOS@NYK',))
-        assert not boards and len(status) == 6
+        assert not boards and len(status) == 7
+        assert status["Drop Coverage"] == "Historical slate: current reference not checked"
         line.assert_not_called()
     checklist = research_checklist('NBA', [('LineupExperts', 'Reference checked: 1 eligible match'),
                                           ('FantasySportsEdge', 'Reference unavailable'),

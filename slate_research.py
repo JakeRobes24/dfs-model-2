@@ -471,6 +471,11 @@ def dff_projections(slate, as_of):
 def parse_dff_capture(raw, slate, as_of, capture):
     """Reparse the original dated public FD board; do not infer a mean basis."""
     soup = BeautifulSoup(raw, 'html.parser')
+    heading = soup.find('h1')
+    boards = [table for table in soup.find_all('table')
+              if any(th.get_text(' ', strip=True) == 'FD FP PROJECTED' for th in table.find_all('th'))]
+    if len(boards) != 1 or (heading is not None and heading.get_text(' ', strip=True).casefold() != 'fanduel nba projections'):
+        raise ValueError('Daily Fantasy Fuel FanDuel NBA projection board could not be verified.')
     html_text = soup.get_text(' ', strip=True)
     match = re.search(r'Updated At:\s*([A-Z][a-z]{2}, [A-Z][a-z]{2} \d+, \d{4}, \d{1,2}:\d{2} [AP]M) ET', html_text, re.I)
     if not match:
@@ -479,7 +484,7 @@ def parse_dff_capture(raw, slate, as_of, capture):
     if stamp.date() != slate or not as_of - timedelta(hours=6) <= stamp <= as_of:
         raise ValueError('Independent projections are stale or for another day')
     rows = []
-    for row in soup.select('tr.projections-listing[data-start_date][data-ppg_proj]'):
+    for row in boards[0].select('tr.projections-listing[data-start_date][data-ppg_proj]'):
         if row['data-start_date'] != slate.isoformat():
             continue
         team, opponent = [team_code(row.get(key, '')) for key in ('data-team', 'data-opp')]
@@ -969,7 +974,7 @@ def reference_review_queue(scored, boards, as_of):
     Each row is one provider/player match. Unknown publication time is explicit.
     Old dated boards are excluded from the actionable queue. Scores are untouched.
     """
-    from research_source_registry import NBA_REFERENCE_BOARDS, NBA_MINUTES_REFERENCE_BOARDS
+    from research_source_registry import NBA_REFERENCE_BOARDS, NBA_MINUTES_REFERENCE_BOARDS, NBA_RETRIEVAL_MINUTES_BOARDS
 
     columns = ['fanduel_id', 'Player', 'Salary', 'Provider', 'Published UTC',
                'DAILY FD', 'Model FD', 'Reference FD', 'FD gap',
@@ -986,7 +991,7 @@ def reference_review_queue(scored, boards, as_of):
         records, stamp = boards[name][:2]
         published = None if stamp is None else pd.Timestamp(stamp)
         if published is None:
-            if name not in ('LineupExperts', 'MatchWiz', 'Edgehalla'):
+            if name not in ('LineupExperts', *NBA_RETRIEVAL_MINUTES_BOARDS):
                 continue
         elif (pd.isna(published) or published.tzinfo is None
               or not cutoff - pd.Timedelta(hours=6) <= published <= cutoff):
@@ -999,7 +1004,7 @@ def reference_review_queue(scored, boards, as_of):
                 matched.drop_duplicates('fanduel_id', keep=False)[['fanduel_id', 'reference_fd']],
                 on='fanduel_id', validate='one_to_one').rename(columns={'reference_fd':'reference_points'})
         elif name in NBA_MINUTES_REFERENCE_BOARDS:
-            if name in ('MatchWiz', 'Edgehalla'):
+            if name in NBA_RETRIEVAL_MINUTES_BOARDS:
                 # Retrieval timestamps are not publication timestamps.
                 def recent(record):
                     try:
@@ -1154,9 +1159,23 @@ def edgehalla_slate_reference(slate, contest_games, *, capture_sink=None):
                   retrieved_at=row['observed_at'],
                   slate_date=slate.isoformat(), conditional_on_playing=True,
                   reference_pts=row['points'],
-                  **{'reference_'+k: row[k] for k in ('rebounds','assists','steals','blocks','turnovers')})
+                  **{'reference_'+k: row[k] for k in ('rebounds','assists','steals','blocks','turnovers','three_pointers_made')
+                if k in row})
              for row in forecasts]
     return archive_reference_rows(raw, URL, slate, records, capture_sink, basis='conditional_on_playing'), None
+
+
+def drop_coverage_slate_reference(slate, contest_games, *, capture_sink=None):
+    from nba_drop_coverage_reference import URL, drop_coverage_reference
+
+    scope = {matchup_key(game) for game in contest_games}
+    schedule = [game for game in games_for_date(slate) if matchup_key(
+        f"{game['awayTeam']['teamTricode']}@{game['homeTeam']['teamTricode']}"
+    ) in scope]
+    raw = fetch(URL)
+    capture = _numerical_capture(raw, URL, slate)
+    records = drop_coverage_reference(raw, slate, capture['retrieved_at'], schedule)
+    return archive_reference_rows(raw, URL, slate, records, capture_sink, capture=capture), None
 
 
 def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, include_lineupexperts=True, permitted_providers=None):
@@ -1184,6 +1203,8 @@ def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, in
         permitted = set(permitted_providers)
         if not permitted <= set(NBA_REFERENCE_BOARDS):
             raise ValueError('Unknown permitted reference provider')
+        if 'Drop Coverage' in permitted:
+            jobs += (('Drop Coverage', lambda: drop_coverage_slate_reference(slate, contest_games, **kwargs)),)
         for name, _ in jobs:
             if name not in permitted:
                 status[name] = 'Unavailable: automated board collection not authorized for this run; permitted reference import only'

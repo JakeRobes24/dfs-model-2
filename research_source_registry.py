@@ -145,7 +145,8 @@ RESEARCH_LINKS = {
     'PFF Usage and Production': 'https://www.pff.com/news/fantasy-football-usage-production-report',
     'FantasyPros': 'https://api.fantasypros.com/public/v2/docs',
 }
-NBA_MINUTES_REFERENCE_BOARDS = ('MatchWiz', 'KeelStats', 'Edgehalla')
+NBA_RETRIEVAL_MINUTES_BOARDS = ('MatchWiz', 'Edgehalla', 'Drop Coverage')
+NBA_MINUTES_REFERENCE_BOARDS = (*NBA_RETRIEVAL_MINUTES_BOARDS, 'KeelStats')
 NBA_REFERENCE_BOARDS = ('LineupExperts', 'FantasySportsEdge', 'Fantasy Team Advisors',
                         *NBA_MINUTES_REFERENCE_BOARDS)
 

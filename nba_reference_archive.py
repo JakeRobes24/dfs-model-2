@@ -9,7 +9,7 @@ from datetime import date
 from collections import defaultdict
 import pandas as pd
 from nba_distribution_review import bounded,timestamp
-from research_source_registry import NBA_REFERENCE_BOARDS, NBA_MINUTES_REFERENCE_BOARDS, RESEARCH_LINKS
+from research_source_registry import NBA_REFERENCE_BOARDS, NBA_MINUTES_REFERENCE_BOARDS, NBA_RETRIEVAL_MINUTES_BOARDS, RESEARCH_LINKS
 from slate_research import match_public,compare_reference,compare_keelstats
 
 PROVIDERS=NBA_REFERENCE_BOARDS
@@ -68,7 +68,7 @@ def freeze_reference_boards(pool,boards,status,slate,observed_at):
                     # A transported response keeps its recorded retrieval time;
                     # the UI review clock only applies to unstamped legacy rows.
                     observed = timestamp(captured_at or item.get('retrieved_at'))
-                    if captured_at is not None or name in ('Edgehalla','MatchWiz'):
+                    if captured_at is not None or name in NBA_RETRIEVAL_MINUTES_BOARDS:
                         if (observed is None or not cutoff-pd.Timedelta(hours=6)<=observed<=cutoff
                                 or observed.tz_convert('America/New_York').date() != slate
                                 or item.get('slate_date') != slate.isoformat()):
@@ -85,10 +85,10 @@ def freeze_reference_boards(pool,boards,status,slate,observed_at):
                     if name == 'Edgehalla':
                         entry.update(conditional_on_playing=True, fd_points_basis='FanDuel from projected box components')
                     # Keep raw reported components; never fill an absent stat with zero.
-                    if name in ('Edgehalla','MatchWiz'):
+                    if name in NBA_RETRIEVAL_MINUTES_BOARDS:
                         fields = ({'points':'reference_pts','rebounds':'reference_reb','assists':'reference_ast'}
                                   if name=='MatchWiz' else {'points':'reference_pts', **{k:'reference_'+k for k in
-                                  ('rebounds','assists','steals','blocks','turnovers')}})
+                                  ('rebounds','assists','steals','blocks','turnovers','three_pointers_made')}})
                         components={k:bounded(item.get(col),0,150) for k,col in fields.items()}
                         components={k:v for k,v in components.items() if v is not None}
                         if components:

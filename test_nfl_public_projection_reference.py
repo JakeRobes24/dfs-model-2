@@ -43,6 +43,16 @@ def test_public_table_uses_player_link_and_checks_header_date_format():
             parse_4for4_page(invalid, season=2026, week=12, position='RB')
 
 
+def test_4for4_opportunity_context_is_separate_from_scoring_components():
+    page = PAGE.replace('<th>RuAtt</th>', '<th>RuAtt</th><th>Ru1D</th><th>Fum</th>')
+    page = page.replace('<td>18.2</td>', '<td>18.2</td><td>3.3</td><td>0</td>')
+    _, (legacy,) = parse_4for4_page(page, season=2026, week=12, position='RB')
+    _, (reviewed,) = parse_4for4_page(page, season=2026, week=12, position='RB',
+                                      include_opportunity_context=True)
+    assert reviewed.pop('opportunity_context') == {'rushing_first_downs': 3.3, 'fumbles': 0.0}
+    assert reviewed == legacy
+
+
 def test_dff_single_game_requires_exact_fanduel_board_and_date():
     raw = b"""<h1>NFL PROJECTIONS: SHOWDOWN &amp; SINGLE-GAME</h1>
     <time data-type="updated" itemprop="dateModified" datetime="2026-11-26T15:05:00Z">Thu, Nov 26, 2026, 10:05 AM ET</time>

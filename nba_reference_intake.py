@@ -21,7 +21,12 @@ METRICS = {
     'Edgehalla': {'reference_minutes':'minutes','reference_points':'points',
                   'reference_pts':'scoring_points','reference_rebounds':'rebounds',
                   'reference_assists':'assists','reference_steals':'steals',
-                  'reference_blocks':'blocks','reference_turnovers':'turnovers'},
+                  'reference_blocks':'blocks','reference_turnovers':'turnovers',
+                  'reference_three_pointers_made':'three_pointers_made'},
+    'Drop Coverage': {'reference_minutes':'minutes','reference_pts':'scoring_points',
+                      'reference_rebounds':'rebounds','reference_assists':'assists',
+                      'reference_steals':'steals','reference_blocks':'blocks',
+                      'reference_turnovers':'turnovers','reference_three_pointers_made':'three_pointers_made'},
 }
 
 
@@ -83,6 +88,7 @@ def reference_review_queue(references, captures, pool, slate, cutoff, *, verifie
             if provider=='KeelStats':reasons.append('Returning player redistribution limitation; role review required')
             if provider=='Edgehalla' or row.get('conditional_on_playing') is True:reasons.append('Conditional on playing; not unconditional')
             if provider=='MatchWiz':reasons.append('Partial stat line and projected role only')
+            if provider=='Drop Coverage':reasons.append('Public market components; forecast basis and publication not verified')
             if provider=='LineupExperts':reasons.append('Converted stat line; publication timing and basis need review')
             reasons.append('Explicit basis and independent lineage review required')
             for field,metric in fields.items():

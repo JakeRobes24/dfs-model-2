@@ -220,8 +220,8 @@ def historical_rate_shadow(frame):
     num = lambda name: pd.to_numeric(frame[name], errors='coerce').replace([np.inf,-np.inf], np.nan)
     base, mins = num('adjusted_fd_points'), num('adjusted_minutes')
     available = (frame.eligible.astype(str).str.lower().eq('true')
-                 & ~frame.injury_flag.fillna('').astype(str).str.upper().isin(['O','OUT','Q','D','GTD'])
-                 & ~frame.prelock_status.fillna('').astype(str).str.lower().isin(
+                 & ~frame.injury_flag.astype('string').fillna('').str.upper().isin(['O','OUT','Q','D','GTD'])
+                 & ~frame.prelock_status.astype('string').fillna('').str.lower().isin(
                      ['out','inactive','suspended','questionable','doubtful'])
                  & frame.shadow_rate_sources.fillna('').astype(str).str.strip().ne('')
                  & base.gt(0) & mins.between(10,48))

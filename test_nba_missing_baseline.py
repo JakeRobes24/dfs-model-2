@@ -51,7 +51,7 @@ def test_dated_dff_board_without_availability_basis_cannot_vote_for_fallback(mon
     from slate_research import dff_projections
 
     board = b'''Updated At: Tue, Nov 24, 2026, 3:15 PM ET
-      <table><tr class="projections-listing" data-start_date="2026-11-24"
+      <table><tr><th>FD FP PROJECTED</th></tr><tr class="projections-listing" data-start_date="2026-11-24"
         data-ppg_proj="33" data-name="Example Player" data-team="BOS" data-opp="NYK"></tr></table>'''
     monkeypatch.setattr('slate_research.fetch', lambda _: board)
     source_rows, _ = dff_projections(NOW.date(), NOW)

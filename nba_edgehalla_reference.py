@@ -36,7 +36,13 @@ def edgehalla_reference(raw, slate, observed_at, schedule):
         raise ValueError('No matching upcoming official games')
     soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('h1')
-    if heading is None or heading.get_text(' ', strip=True) != f'NBA Minutes Projections: {slate:%A, %B} {slate.day}':
+    label = f'{slate:%A, %B} {slate.day}'
+    header = heading.get_text(' ', strip=True) if heading else ''
+    expected_title = f'NBA Minutes Projections Today ({label}) | Edgehalla'
+    today_page = (header == 'NBA Minutes Projections Today' and soup.title is not None
+                  and soup.title.get_text(' ', strip=True) == expected_title
+                  and stamp.tz_convert('America/New_York').date() == slate)
+    if header != f'NBA Minutes Projections: {label}' and not today_page:
         raise ValueError('Wrong or unavailable Edgehalla slate date')
     rows = {}
     ambiguous = set()
@@ -66,6 +72,10 @@ def edgehalla_reference(raw, slate, observed_at, schedule):
                       for label, metric in METRICS.items()}
             if any(value is None for value in values.values()):
                 continue
+            if '3PM' in cols:
+                threes = bounded(cols['3PM'].get_text(' ', strip=True), 0, 48)
+                if threes is not None:
+                    values['three_pointers_made'] = threes
             key = (player_key(player), team, game)
             if key in rows:
                 ambiguous.add(key)

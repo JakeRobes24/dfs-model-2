@@ -111,4 +111,4 @@ def freeze_matchwiz_reference(pool, rows, slate, as_of):
     eligible = set(pool.loc[pool.eligible.eq(True),'fanduel_id'])
     evidence = {row['fanduel_id']: json.dumps(row, allow_nan=False)
                 for row in matches if row['fanduel_id'] in eligible and counts[row['fanduel_id']] == 1}
-    return pool.assign(matchwiz_reference_json=pool.fanduel_id.map(evidence).fillna(''))
+    return pool.assign(matchwiz_reference_json=pool.fanduel_id.map(evidence).astype('string').fillna(''))
