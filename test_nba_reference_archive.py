@@ -128,14 +128,16 @@ def test_drop_coverage_keeps_only_exact_free_game_components_and_no_score():
     row = pool.iloc[0]
     away, home = row.game.split('@')
     opponent = home if away == row.team else away
-    free = dict(player_id=1, player=player, team=row.team, opp=opponent, game='Public preview', minutes=24)
+    assert row.team == 'BOS' and opponent == 'NYK'
+    free = dict(player_id=1, player=player, team='Boston', opp='New York', game='Public preview', minutes=24)
     board = dict(slate_date=DAY.isoformat(), free_game=free['game'], rows=[
         dict(free, stat='PTS', proj=15),
         dict(free, stat='AST', proj=0),
         dict(free, stat='PRA', proj=25),
         dict(free, game='Restricted game', stat='REB', proj=10),
     ])
-    schedule = [dict(awayTeam={'teamTricode':away}, homeTeam={'teamTricode':home},
+    schedule = [dict(awayTeam={'teamTricode':away, 'teamName':'Celtics'},
+                     homeTeam={'teamTricode':home, 'teamName':'Knicks'},
                      gameTimeUtc='2026-11-28T00:00:00Z')]
     (reference,) = drop_coverage_reference(json.dumps(board), DAY, NOW, schedule)
     assert reference['reference_pts'] == 15 and reference['reference_assists'] == 0

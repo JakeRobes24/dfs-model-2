@@ -4,12 +4,24 @@ from collections import defaultdict
 import json
 
 from nba_distribution_review import bounded, timestamp
-from slate_import import player_key, team_code
+from slate_import import NBA_TEAMS, player_key, team_code
 
 URL = 'https://thedropcoverage.com/data/projections.json'
 COMPONENTS = {'PTS': 'reference_pts', 'REB': 'reference_rebounds', 'AST': 'reference_assists',
               '3PM': 'reference_three_pointers_made', 'STL': 'reference_steals',
               'BLK': 'reference_blocks', 'TOV': 'reference_turnovers'}
+
+
+_TEAM_NAMES = dict(entry.split(':', 1) for entry in NBA_TEAMS.split(';'))
+
+
+def _club_labels(code, club):
+    name = _TEAM_NAMES[code]
+    nickname = club.get('teamName')
+    city = club.get('teamCity')
+    if not city and isinstance(nickname, str) and name.endswith(' ' + nickname):
+        city = name[:-(len(nickname) + 1)]
+    return {code.casefold(), name.casefold()} | ({city.strip().casefold()} if isinstance(city, str) and city.strip() else set())
 
 
 def drop_coverage_reference(raw, slate, observed, schedule):
@@ -32,9 +44,7 @@ def drop_coverage_reference(raw, slate, observed, schedule):
         away, home = (game[side] for side in ('awayTeam', 'homeTeam'))
         away_code, home_code = (team_code(team.get('teamTricode', '')) for team in (away, home))
         if away_code and home_code and away_code != home_code:
-            names = [{code.casefold()} | ({club['teamCity'].strip().casefold()} if club.get('teamCity') else set())
-                     for code, club in ((away_code, away), (home_code, home))]
-            games.append((away_code, home_code, *names))
+            games.append((away_code, home_code, _club_labels(away_code, away), _club_labels(home_code, home)))
 
     rows = defaultdict(list)
     for record in payload['rows']:
