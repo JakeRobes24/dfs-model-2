@@ -1354,7 +1354,8 @@ def historical_context(pool, verified, rotations, slate):
         archive['minutes'] = archive.minutes.where(archive.minutes.notna(), pd.to_numeric(archive.actual_minutes, errors='coerce'))
         archive['suffix'] = archive.fanduel_id.str.extract(r'^\d+-(\d+)$')[0]
         archive['name_key'] = archive.name.map(player_key)
-    identities = [contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game) for row in pool.itertuples()]
+    identities = [contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team,
+                                      game=getattr(row, 'game', None)) for row in pool.itertuples()]
     name_counts = Counter(name for keys in identities for name in keys)
     records = []
     for player, keys in zip(pool.itertuples(), identities):
