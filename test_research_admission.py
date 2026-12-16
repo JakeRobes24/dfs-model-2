@@ -60,3 +60,18 @@ def test_joint_review_uses_exact_official_role_range_and_original_votes():
     assert _joint_review(player, choices, dict(review, official_game_ids=ids[:2]), NOW) is None
     choices['points']['estimate'] = 51
     assert _joint_review(player, choices, review, NOW) is None
+
+
+def test_bounded_nba_workload_honors_independence_and_original_clock():
+    row = vote('a', 27, action='bounded_role_review')
+    row['gap_review_reparsed'] = True
+    row['review'].update(workload_evidence='Reviewed opportunity',daily_conflict_evidence='Separate DAILY decision')
+    minutes = dict(vote('b', 30), gap_review_reparsed=True)
+    plan = dict(bounded=dict(reviewer='Control', reason='Exact workload',role_evidence='Known current starter',
+                             forecast_id='a'*64,workload_id='b'*64))
+    player = dict(history_games=3,prelock_starter='starter')
+    accepted, _ = _review([row],24,5,opt_in=True,channel='points',player=player,candidate=plan,workload=[minutes])
+    assert accepted['weight']==.20 and accepted['workload_witness']['value']==30
+    for witness in (dict(minutes, reason='Stale publication'), dict(minutes, gap_review_reparsed=False),
+                    dict(minutes, review=dict(minutes['review'], projection_lineages=['a']))):
+        assert _review([row],24,5,opt_in=True,channel='points',player=player,candidate=plan,workload=[witness])[0] is None

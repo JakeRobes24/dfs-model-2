@@ -129,6 +129,10 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             records=r["accepted_source_records"]
             score_observed_at=max((record["observed_at"] for record in records),key=stamp)
             score_records=[record["source_record_id"] for record in records]
+        if (reviewed_projection_evidence and reviewed_projection_evidence.get('admission_policy') is not None
+                and score == 0 and origin == 'DAILY'):
+            unresolved.append({'player_id':pid, 'player':p['player'], 'reason':'zero_daily_requires_gap_role_review'})
+            continue
         if type(score) not in (int,float) or not math.isfinite(score):
             unresolved.append({"player_id":pid,"player":p["player"],"reason":"missing_reviewed_score"})
             continue

@@ -492,3 +492,71 @@ def test_admission_v1_published_moderate_requires_exact_separate_reviews(second,
         assert score['score_origin'] == 'reviewed_published_projection_baseline'
         assert set(score['score_source_record_ids']) == set(hashes)
         assert pid in candidate['candidates'][0]['player_ids']
+
+
+@pytest.mark.parametrize('problem', [None, 'shared_lineage', 'no_workload', 'inactive'])
+def test_admission_v1_bounded_workload_is_independent_and_never_a_second_vote(problem):
+    from research_admission import VERSION
+
+    contest, daily, args, bundle, pid, players, row = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,23,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    forecast = capture(args, row, 25, 'alpha.example', '2026-11-26T14:00:00Z','2026-11-26T13:30:00Z')
+    witness = capture(args, row, 25, 'beta.example', '2026-11-26T14:00:00Z','2026-11-26T13:30:00Z',
+                      components={} if problem=='no_workload' else {'targets': 8})
+    bundle['captures'] = [forecast,witness]
+    bundle['rows'] = [source_row(pid,forecast,'alpha')]
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=23, decision='use_bounded_role_review',
+        reviewer='Control', reason='Existing bounded action', source_record_ids=[forecast['sha256']],
+        daily_conflict_evidence='DAILY review', workload_evidence='Dated role opportunity',
+        role_support_evidence='Current role corroborated')]
+    bundle['admission_policy'] = dict(version=VERSION, reviews={pid:dict(bounded=dict(reviewer='Control',
+        reason='Exact captures', role_evidence='Dated role support', forecast_id=forecast['sha256'],
+        role_witness=dict(capture_sha256=witness['sha256'], metric='targets', permission_reviewed=True,
+                          independence_reviewed=True, projection_lineages=['alpha' if problem=='shared_lineage' else 'beta'],
+                          reason='Exact role workload', lineage_evidence='Separate source')))})
+    if problem=='inactive':
+        args['game_day_roster_evidence'] = [roster_row(p,state='inactive' if p['player_id']==pid else 'active') for p in players]
+    result = optimize_reviewed_nfl(contest,daily,**args,reviewed_projection_evidence=bundle)
+    score = next((p for p in result['review']['accepted_players'] if p['player_id']==pid),None)
+    if not problem:
+        assert score['projection_fd'] == pytest.approx(23.4)
+        assert score['score_source_record_ids'] == [forecast['sha256']]
+    elif problem=='inactive':
+        assert score is None
+    else:
+        assert score['projection_fd'] == 23
+        assert result['review']['reviewed_gap_evidence']['rejected_evidence']
+
+
+def test_admission_v1_nfl_neutral_published_reference_preserves_expected_group(monkeypatch):
+    from research_admission import VERSION
+
+    monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'gamma.example', 'gamma')
+    contest,daily,args,bundle,pid,_,row = setup()
+    distinct, reviewed = published_source(args, row, 'gamma', 25.5)
+    bundle['captures'].append(distinct)
+    bundle['rows'].append(reviewed)
+    default = optimize_reviewed_nfl(contest,daily,**args,reviewed_projection_evidence=bundle)
+    assert not default['candidates']
+    group = dict(reviewer='Control',reason='Exact compatible group',role_evidence='Same role',
+                 comparability_evidence='Near estimate of a different statistic',basis='expected',
+                 voting_ids=[r['capture_sha256'] for r in bundle['rows'][:2]],reference_ids=[distinct['sha256']])
+    bundle['admission_policy'] = dict(version=VERSION,reviews={pid:dict(group=group)})
+    candidate = optimize_reviewed_nfl(contest,daily,**args,reviewed_projection_evidence=bundle)
+    scored = next(p for p in candidate['review']['accepted_players'] if p['player_id']==pid)
+    assert scored['projection_fd'] == 25.5 and set(scored['score_source_record_ids']) == set(group['voting_ids'])
+    native = candidate['review']['reviewed_gap_evidence']['rows'][pid]
+    assert distinct['sha256'] in native['group_reconciliation']['nonvoting']
+
+
+def test_admission_v1_retains_zero_daily_in_the_missing_review_queue():
+    from research_admission import VERSION
+
+    contest,daily,args,bundle,pid,_,_ = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,0,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    bundle.update(captures=[],rows=[],admission_policy=dict(version=VERSION,reviews={}))
+    candidate = optimize_reviewed_nfl(contest,daily,**args,reviewed_projection_evidence=bundle)
+    assert any(row['player_id']==pid and row['reason']=='zero_daily_requires_gap_role_review'
+               for row in candidate['review']['unresolved'])
