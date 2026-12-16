@@ -23,9 +23,14 @@ NFL_NAME_VARIANTS = {
 
 
 def nfl_contest_name_keys(row):
-    from nfl_daily_audit import norm
+    from nfl_daily_audit import TEAMS, norm, team
 
     name = norm(row['player'])
+    if row.get('positions') == ['DEF']:
+        full_name = TEAMS.get(team(row.get('team')))
+        if full_name and name == norm(full_name):
+            # Original provider boards may abbreviate a team defense to its mascot.
+            return {name, norm(full_name.rsplit(' ', 1)[-1])}
     player_id = row.get('player_id') or row.get('fanduel_id') or ''
     variant = NFL_NAME_VARIANTS.get(player_id.rsplit('-', 1)[-1])
     if variant and row.get('positions') == [variant[0]]:

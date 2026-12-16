@@ -69,6 +69,21 @@ def test_registered_4for4_family_passes_nfl_identity_provenance():
     assert result['matched_contest_id'] == '137393-88297'
 
 
+def test_nfl_team_defense_nickname_binds_to_the_same_team_and_game():
+    slate = date(2026, 12, 14)
+    pool = [dict(fanduel_id='137960-12554', player='Jacksonville Jaguars', team='JAC', game='PIT@JAC',
+                 positions=['DEF'])]
+    original = dict(player='Jaguars', team='JAX', game='PIT@JAX', source_family='daily-fantasy-fuel',
+                    source='https://www.dailyfantasyfuel.com/nfl/showdown-single-game-projections/fanduel',
+                    provider_player_id='16D', raw_sha256='1'*64, retrieved_at='2026-12-15T00:12:52Z',
+                    slate_date=slate.isoformat())
+    checked = contest_identity_review('NFL', pool, [original, dict(original, team='PIT'),
+        dict(original, game='JAX@PIT'), dict(original, player='Steelers')],
+        slate=slate, cutoff='2026-12-15T00:15:00Z')
+    assert checked[0]['matched_contest_id'] == '137960-12554'
+    assert [row['identity_review'] for row in checked[1:]] == ['unmatched_name_team_game'] * 3
+
+
 @pytest.mark.parametrize('sport,team,game,name,player_id', [
     ('NBA', 'NOP', 'NOP@MEM', 'Trey Murphy', '137688-157847'),
     ('NFL', 'NE', 'MIN@NE', 'Official Player', '137700-17'),
