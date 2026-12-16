@@ -120,6 +120,23 @@ def test_candidate_event_aware_freshness_keeps_original_clocks(failure):
     assert bool(target.get('event_aware_freshness')) == (failure is None)
     assert target['published_at'] == published.isoformat()
 
+
+def test_review_scope_accepts_equivalent_clock_spellings_and_rejects_future_or_naive():
+    from hashlib import sha256
+    from research_admission import bind_policy
+
+    contest, daily = b'original contest', b'original daily'
+    scope = dict(contest=contest, daily=daily, slate=NOW.date(), cutoff=NOW.to_pydatetime())
+    review = dict(version='admission-v1', reviews={}, slate_date=NOW.date().isoformat(),
+                  contest_sha256=sha256(contest).hexdigest(), daily_sha256=sha256(daily).hexdigest(),
+                  cutoff=NOW.isoformat().replace('+00:00', 'Z'))
+    assert bind_policy('admission-v1', review, **scope)['reviews'] == {}
+    earlier = dict(review, cutoff=(NOW - timedelta(minutes=5)).isoformat())
+    assert bind_policy('admission-v1', earlier, **scope, live=True)['reviewed_at'] == earlier['cutoff']
+    for clock in (NOW.tz_localize(None).isoformat(), (NOW + timedelta(minutes=1)).isoformat()):
+        with pytest.raises(ValueError):
+            bind_policy('admission-v1', dict(review, cutoff=clock), **scope, live=True)
+
 def test_bounded_nba_workload_honors_independence_and_original_clock():
     row = vote('a', 27, action='bounded_role_review')
     row['gap_review_reparsed'] = True

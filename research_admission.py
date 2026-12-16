@@ -113,16 +113,17 @@ def bind_policy(version, review, *, contest, daily, slate, cutoff, live=False):
         return dict(version=version, reviews={})
     if not isinstance(review, dict) or any(review.get(k) != value for k, value in scope.items()):
         raise ValueError('Research admission review does not match original inputs, slate or cutoff.')
+    try:
+        reviewed_at = datetime.fromisoformat(review.get('cutoff', ''))
+    except (TypeError, ValueError):
+        raise ValueError('Research admission review needs its original aware cutoff.') from None
+    if reviewed_at.utcoffset() is None:
+        raise ValueError('Research admission review needs its original aware cutoff.')
     if live:
-        try:
-            reviewed_at = datetime.fromisoformat(review.get('cutoff', ''))
-        except (TypeError, ValueError):
-            raise ValueError('Live research review needs its original aware cutoff.') from None
         from zoneinfo import ZoneInfo
-        if (reviewed_at.utcoffset() is None or reviewed_at > cutoff
-                or reviewed_at.astimezone(ZoneInfo('America/New_York')).date() != slate):
+        if reviewed_at > cutoff or reviewed_at.astimezone(ZoneInfo('America/New_York')).date() != slate:
             raise ValueError('Live research review must be from the current slate and precede the scoring cutoff.')
-    elif review.get('cutoff') != cutoff.isoformat():
+    elif reviewed_at != cutoff:
         raise ValueError('Research admission review does not match original inputs, slate or cutoff.')
     load_policy(review)
     return dict(version=review['version'], reviews=review['reviews'],
