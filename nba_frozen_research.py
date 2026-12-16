@@ -37,7 +37,7 @@ def restore_research(raw, pool, contest, daily, slate, as_of):
         logs = logs.assign(slate_date=logs.day, name=logs.fanduel_id.map(identities.fanduel_name),
                            actual_minutes=pd.to_numeric(logs.minutes, errors='raise'))
         logs = logs.loc[logs.played.eq(True)]
-    history = historical_context(pool, logs, [], slate)
+    history = historical_context(pool, logs, [], slate, current_role_only=True)
     points, notes = [], []
     candidates = [row for row in data['providers']
                   if (row.get('source') in POINT_SOURCE_GROUPS and row.get('projection_basis') == 'unconditional'

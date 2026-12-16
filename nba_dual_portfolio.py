@@ -191,6 +191,7 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
         artifacts.update(final_seat_report(audit, delivery=artifacts['nba_portfolio_candidates.csv'],
                                            inputs=receipts['input_sha256'], cutoff=common['as_of']))
         lane_scores = []
+        selectable_counts = {}
         fields = ['fanduel_id', 'fanduel_name', 'team', 'game', 'identity_match', 'import_issue',
                   'projected_fd_points', 'projected_minutes', 'adjusted_fd_points', 'adjusted_minutes',
                   'prelock_status', 'research_attention', 'projection_method', 'minutes_method',
@@ -198,6 +199,7 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
                   'agreement_reason', 'agreement_evidence_json']
         for lane, lane_pool in (('regular', regular), ('experimental', experimental)):
             solver_decisions = optimizer_pool_report(lane_pool, exclude_uncertain=solver['exclude_uncertain'])
+            selectable_counts[lane] = int(solver_decisions.solver_decision.eq('selectable').sum())
             selected = rosters.loc[rosters.lane.eq(lane)].groupby('fanduel_id').apply(
                 lambda rows: json.dumps(list(zip(rows.lineup.map(int), rows.entry_slot, strict=True))),
                 include_groups=False) if not rosters.empty else pd.Series(dtype=str)
@@ -221,7 +223,8 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
                 lanes[label] = dict(
                     objective='adjusted_fd_points' if label == 'regular' else 'experimental_objective',
                     totals=[row for row in totals if row['lane'] == label],
-                    eligible_ids=int(scored.eligible.sum()), numerical_changed_ids=sorted(changed_ids),
+                    scoring_eligible_ids=int(scored.eligible.sum()), solver_selectable_ids=selectable_counts[label],
+                    numerical_changed_ids=sorted(changed_ids),
                     recovered_missing_daily_ids=sorted(scored.index[recovery]),
                     affected_seats=seats[['lineup', 'entry_slot', 'fanduel_id']].to_dict('records'))
             bindings = {name: sha256(artifacts[name]).hexdigest() for name in (

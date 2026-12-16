@@ -1346,7 +1346,7 @@ def public_coverage(pool, notes, projections):
     return pd.DataFrame(rows)
 
 
-def historical_context(pool, verified, rotations, slate):
+def historical_context(pool, verified, rotations, slate, *, current_role_only=False):
     archive = verified.copy()
     if not archive.empty:
         archive['day'] = pd.to_datetime(archive.slate_date, errors='coerce').dt.date
@@ -1371,11 +1371,14 @@ def historical_context(pool, verified, rotations, slate):
             same_suffix = archive[archive.suffix.eq(player.fanduel_id.rsplit('-', 1)[-1]) & archive.day.lt(slate)]
             # Reuse matching evidence only. Any conflicting archived name vetoes the suffix.
             if len(same_suffix) and same_suffix.name_key.isin(keys).all():
-                # A player ID can identify the same person across trades. It
-                # does not make a former team's or unknown team's role current.
-                same_team = (same_suffix.team.map(team_code).eq(player.team) if 'team' in same_suffix
-                             else pd.Series(False, index=same_suffix.index))
-                verified_minutes = same_suffix.loc[same_team & same_suffix.minutes.between(1, 60)]
+                # Older personal records can lack a team. Keep them available
+                # to historical views and require explicit team binding for scoring.
+                past_team = (same_suffix.team.map(team_code) if 'team' in same_suffix
+                             else pd.Series('', index=same_suffix.index, dtype=str))
+                team_ok = past_team.eq(player.team)
+                if not current_role_only:
+                    team_ok |= past_team.isna() | past_team.eq('')
+                verified_minutes = same_suffix.loc[team_ok & same_suffix.minutes.between(1, 60)]
                 for day, values in verified_minutes.groupby('day').minutes:
                     if day >= slate - timedelta(days=21) and values.nunique() == 1 and day not in samples:
                         samples[day] = values.iloc[0]
