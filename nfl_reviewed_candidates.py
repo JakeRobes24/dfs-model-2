@@ -99,7 +99,9 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
         if score is not None and new_review is not None and new_review.get('reviewed_baseline_fd') is not None:
             score = new_review['reviewed_baseline_fd']
             origin = ('reviewed_published_projection_baseline'
-                      if new_review['decision'] in {'strong_published_projection_consensus', 'reviewed_moderate_published_projection'}
+                      if new_review['decision'] in {'strong_published_projection_consensus',
+                                                    'reviewed_moderate_published_projection',
+                                                    'reviewed_deep_published_projection'}
                       else 'candidate_role_supported_projection_baseline'
                       if new_review['decision'] in {'candidate_role_supported_gap', 'candidate_bounded_role_review'}
                       else 'reviewed_independent_mean_baseline')

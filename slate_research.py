@@ -480,7 +480,7 @@ def dff_projections(slate, as_of):
     return parse_dff_capture(raw, slate, as_of, capture)
 
 
-def parse_dff_capture(raw, slate, as_of, capture):
+def parse_dff_capture(raw, slate, as_of, capture, *, allow_same_slate_history=False):
     """Reparse the original dated public FD board; do not infer a mean basis."""
     soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.find('h1')
@@ -493,7 +493,8 @@ def parse_dff_capture(raw, slate, as_of, capture):
     if not match:
         raise ValueError('Independent projection update time unavailable')
     stamp = datetime.strptime(match[1], '%a, %b %d, %Y, %I:%M %p').replace(tzinfo=ET)
-    if stamp.date() != slate or not as_of - timedelta(hours=6) <= stamp <= as_of:
+    if (stamp.date() != slate or stamp > as_of
+            or not allow_same_slate_history and stamp < as_of - timedelta(hours=6)):
         raise ValueError('Independent projections are stale or for another day')
     rows = []
     for row in boards[0].select('tr.projections-listing[data-start_date][data-ppg_proj]'):
@@ -504,11 +505,13 @@ def parse_dff_capture(raw, slate, as_of, capture):
         name = row.get('data-name', '')
         if not (name and team and opponent and re.fullmatch(r'\d+(?:\.\d+)?', points)):
             continue
+        salary = row.get('data-salary', '')
         # The dated board does not attest whether the forecast includes DNP risk.
         # Preserve its legacy DAILY comparison while withholding a fallback vote.
         rows.append(dict(player=name, team=team, game=f'{team}@{opponent}', points=float(points),
                          source=DFF, observed_at=stamp.isoformat(), published_at=stamp.isoformat(),
                          projection_basis='unconditional', fallback_basis_attested=False,
+                         **({'provider_fd_salary': int(salary)} if salary.isdecimal() and int(salary) > 0 else {}),
                          numerical_capture=capture))
     if not rows:
         raise ValueError('Public projection table unavailable')
@@ -571,7 +574,7 @@ def propsims_research(slate, as_of):
     return (notes, points), detail
 
 
-def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
+def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False, allow_same_slate_history=False):
     soup = BeautifulSoup(raw, 'html.parser')
     heading = soup.select_one('h1')
     clock = soup.select_one('.updstamp time[datetime]')
@@ -589,7 +592,7 @@ def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
     expected_day = review_day + timedelta(days=1) if next_day_preview else review_day
     if (slate != expected_day
             or stamp.date() not in {slate, slate - timedelta(days=1)}
-            or not as_of - timedelta(hours=6) <= stamp <= as_of):
+            or stamp > as_of or not allow_same_slate_history and stamp < as_of - timedelta(hours=6)):
         raise ValueError('PropSims projections are stale or not for the current slate')
     notes, projections = [], []
     for cell in soup.select('td[data-f="fd_p50"][data-v]'):
@@ -601,7 +604,9 @@ def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
         minutes_cell = row.select_one('td[data-f="min_p50"][data-v]')
         if name is None or matchup is None or minutes_cell is None:
             continue
-        match = re.fullmatch(r'([A-Z]{2,3})\s*·.*?\s+(?:vs|@)\s+([A-Z]{2,3})', matchup.get_text(strip=True).removesuffix(' · not on main slate'))
+        scope = matchup.get_text(strip=True)
+        excluded = scope.endswith(' · not on main slate')
+        match = re.fullmatch(r'([A-Z]{2,3})\s*·.*?\s+(?:vs|@)\s+([A-Z]{2,3})', scope.removesuffix(' · not on main slate'))
         if not match:
             continue
         team, opponent = map(team_code, match.groups())
@@ -611,8 +616,12 @@ def _parse_propsims_board(raw, slate, as_of, *, next_day_preview=False):
             continue
         if not name.get_text(strip=True) or not team or not opponent or team == opponent or not (0 <= points <= 150 and 0 <= minutes <= 60):
             continue
+        salary_cell = row.select_one('td[data-f="fd_sal"][data-v]')
+        salary = salary_cell['data-v'] if salary_cell else ''
         common = dict(player=name.get_text(strip=True), team=team, game=f'{team}@{opponent}',
-                      source=PROPSIMS, observed_at=stamp.isoformat())
+                      source=PROPSIMS, observed_at=stamp.isoformat(),
+                      **({'provider_slate_scope': 'outside_main'} if excluded else {}),
+                      **({'provider_fd_salary': int(salary)} if salary.isdecimal() and int(salary) > 0 else {}))
         projections.append(dict(common, points=points, paired_minutes=minutes, published_at=stamp.isoformat(),
                                 projection_basis='unconditional', forecast_statistic='overall_median',
                                 **propsims_distribution(row, points)))
@@ -632,7 +641,7 @@ def rotogrinders_research(slate, as_of):
     return parse_rotogrinders_capture(raw, slate, as_of, capture)
 
 
-def parse_rotogrinders_capture(raw, slate, as_of, capture, *, schedule=()):
+def parse_rotogrinders_capture(raw, slate, as_of, capture, *, schedule=(), allow_same_slate_history=False):
     """Reconcile public projection rows with the dated filters and original schedule."""
     soup = BeautifulSoup(raw, 'html.parser')
     label = soup.find(string=lambda value: value and value.strip() == 'FPTS Updated')
@@ -647,7 +656,7 @@ def parse_rotogrinders_capture(raw, slate, as_of, capture, *, schedule=()):
     # A fresh previous-evening publication can cover that slate.
     if (slate != as_of.astimezone(ET).date()
             or stamp.date() not in {slate, slate - timedelta(days=1)}
-            or not as_of - timedelta(hours=6) <= stamp <= as_of):
+            or stamp > as_of or not allow_same_slate_history and stamp < as_of - timedelta(hours=6)):
         raise ValueError('RotoGrinders estimates are stale or not for the current slate')
     games = {}
     aggregate_ids = set()
@@ -1298,14 +1307,14 @@ def get_public_research(slate, as_of, *, include_house=True):
     return injuries + starters, projections, status
 
 
-def match_public(pool, records, *, slate=None):
+def match_public(pool, records, *, slate=None, include_scope_holds=False):
     """Require a unique roster match and consistent date/ID metadata when supplied."""
     identities = {}
     for row in pool.itertuples():
         for name in contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game):
             key = nba_roster_key(name, row.team, row.game)
             if key is not None:
-                identities.setdefault(key, []).append(row.fanduel_id)
+                identities.setdefault(key, []).append((row.fanduel_id, getattr(row, 'salary', None)))
     day = slate.isoformat() if slate is not None else None
     matched = []
     for row in records:
@@ -1315,9 +1324,16 @@ def match_public(pool, records, *, slate=None):
         key = nba_roster_key(player_key(row.get('player', '')), row.get('team'), row.get('game'))
         ids = identities.get(key, [])
         supplied = row.get('fanduel_id')
-        if len(ids) != 1 or (supplied is not None and (not isinstance(supplied, str) or supplied != ids[0])):
+        if len(ids) != 1 or (supplied is not None and (not isinstance(supplied, str) or supplied != ids[0][0])):
             continue
-        matched.append(dict(row, fanduel_id=ids[0]))
+        pid, contest_salary = ids[0]
+        provider_salary = row.get('provider_fd_salary')
+        hold = ('provider_salary_mismatch' if provider_salary is not None
+                and contest_salary is not None and provider_salary != contest_salary else
+                'provider_scope_unverified' if row.get('provider_slate_scope') == 'outside_main'
+                and (provider_salary is None or contest_salary is None) else None)
+        if not hold or include_scope_holds:
+            matched.append(dict(row, fanduel_id=pid, **({'provider_scope_hold': hold} if hold else {})))
     return matched
 
 
@@ -1334,7 +1350,8 @@ def public_coverage(pool, notes, projections):
         extra=sorted({r.get('source') for r in records if r.get('registered_review_family') and r.get('source')} - set(providers))
         for source in (*providers,*extra):
             raw = [row for row in records if row.get('source') == source]
-            matched = match_public(pool, raw)
+            matched = match_public(pool, raw, include_scope_holds=True)
+            scope_held = {row['fanduel_id'] for row in matched if row.get('provider_scope_hold')}
             ids = {row['fanduel_id'] for row in matched}
             covered = ids & eligible
             rows.append({
@@ -1342,6 +1359,7 @@ def public_coverage(pool, notes, projections):
                 'Matched rows': len(matched), 'Unmatched rows': len(raw) - len(matched),
                 'Eligible players matched': len(covered), 'Eligible players': len(eligible),
                 'Eligible players missing': len(eligible) - len(covered),
+                'Source scope holds': len(scope_held),
             })
     return pd.DataFrame(rows)
 

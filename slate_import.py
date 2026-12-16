@@ -107,6 +107,11 @@ VERIFIED_CONTEST_ALIASES = {
     '138042-228106': ('POR', 'DEN/POR', ('yanghansen', 'hansenyang')),
     '138042-248952': ('SAS', 'CLE/SAS', ('tarrisreed', 'tarrisreedjr')),
     '138042-84708': ('POR', 'DEN/POR', ('robertwilliams', 'robertwilliamsiii')),
+    # December 16 exact original FanDuel and DAILY rows agree on team and game.
+    '138097-248954': ('SAC', 'OKC/SAC', ('dariusacuff', 'dariusacuffjr')),
+    '138097-157847': ('BKN', 'BKN/DAL', ('treymurphy', 'treymurphyiii')),
+    '138097-110345': ('ORL', 'CLE/ORL', ('kevinporter', 'kevinporterjr')),
+    '138097-248952': ('SAS', 'SAS/TOR', ('tarrisreed', 'tarrisreedjr')),
 }
 
 

@@ -292,6 +292,46 @@ def test_published_baseline_requires_two_published_forecasts():
     assert next(p for p in result['review']['accepted_players'] if p['player_id'] == pid)['projection_fd'] == 23
 
 
+@pytest.mark.parametrize('fault', [None, 'shared', 'inactive', 'unbound'])
+def test_candidate_deep_published_forecasts_need_exact_separate_current_workload(monkeypatch, fault):
+    monkeypatch.setitem(REVIEWED_EXPORT_ORIGINS, 'gamma.example', 'gamma')
+    contest, daily, args, bundle, pid, players, row = setup(position='RB')
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,23,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    primary, alternate = published_source(args, row, 'alpha', 25), published_source(args, row, 'beta', 31)
+    witness = capture(args, row, 20, 'gamma.example', '2026-11-26T14:00:00Z',
+                      '2026-11-26T13:35:00Z', components={'rushing_attempts': 16})
+    bundle['captures'] = [primary[0], alternate[0], witness]
+    bundle['rows'] = [primary[1], alternate[1]]
+    forecast_ids = [item['capture_sha256'] for item in bundle['rows']]
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=23, decision='use_reviewed_projection',
+        reviewer='Control', reason='Exact independent forecasts', source_record_ids=forecast_ids,
+        daily_conflict_evidence='Controlled positive carry workload differs from DAILY')]
+    bundle['moderate_reviews'] = [dict(player_id=pid, reviewer='Control', reason='Reviewed forecasts',
+        source_record_ids=forecast_ids, disagreement_evidence='Independent models have different touchdown rates')]
+    deep = dict(forecast_ids=forecast_ids, reviewer='Control', reason='Resolved with independent workload',
+                disagreement_evidence='Touchdown assumption', daily_conflict_evidence='Verified carries',
+                role_witness=dict(capture_sha256=witness['sha256'], metric='rushing_attempts',
+                    permission_reviewed=True, independence_reviewed=True,
+                    projection_lineages=['alpha' if fault == 'shared' else 'gamma'],
+                    lineage_evidence='Separate control generator', reason='Reparsed carry forecast'))
+    if fault == 'unbound':
+        deep['forecast_ids'] = forecast_ids[:1]
+    bundle['admission_policy'] = dict(version='admission-v1', reviews={pid: {'deep': deep}})
+    if fault == 'inactive':
+        args['game_day_roster_evidence'] = [roster_row(player, state='inactive' if player['player_id'] == pid
+                                                     else 'active') for player in players]
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    native = result['review']['reviewed_gap_evidence']['rows'].get(pid)
+    if fault == 'inactive':
+        assert pid in result['review']['excluded_out_ids'] and native is None
+    elif fault:
+        assert native['reviewed_baseline_fd'] is None
+    else:
+        assert native['reviewed_baseline_fd'] == 28
+        assert native['deep_workload_witness']['value'] == 16
+        assert pid in result['candidates'][0]['player_ids']
+
 def test_existing_bounded_role_review_preserves_its_own_score_provenance():
     from nfl_full_pool_challenger import reviewed_mean_effects
 

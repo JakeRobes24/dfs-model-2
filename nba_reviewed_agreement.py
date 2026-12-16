@@ -114,7 +114,12 @@ def prepare_reviewed_agreement(packet, pool, slate, as_of, schedule):
         except (ValueError, KeyError, TypeError) as exc:
             reason = str(exc)
         audit.append(dict({key:row.get(key) for key in columns},status=reason))
+    policy = packet.get('admission_policy')
+    from research_admission import load_policy
+
+    plans = load_policy(policy)
+    freshness = {pid: review.get('freshness') for pid, review in (plans or {}).items()}
     notes, points, _, reviewed = normalize_reviewed_rows(
         ordinary, pool, slate, cutoff, snapshot_windows=windows, agreement_clockless=matched, agreement_schedule=schedule,
-        admission_candidate=packet.get('admission_policy') is not None)
+        admission_candidate=policy is not None, admission_freshness=freshness)
     return notes + retrieval_notes, points, [*audit, *reviewed.to_dict('records')]

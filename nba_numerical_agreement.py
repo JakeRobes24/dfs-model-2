@@ -11,7 +11,8 @@ from evidence import numerical_forecast_definition, publication_times
 from nba_missing_baseline import apply_reviewed_missing_baseline, usable_daily
 from prelock import independent_workload_median
 from provider_identity import deduplicate_forecasts, forecast_lineage_keys, upstream_key
-from research_admission import (compatible_group, exact_records, load_policy, operator_review, supported_rate)
+from research_admission import (compatible_group, event_freshness, exact_records, load_policy, operator_review,
+                                supported_rate)
 
 
 STRONG = 0.40
@@ -35,7 +36,7 @@ def _number(value):
         return float('nan')
 
 
-def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=False):
+def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=False, age_review=False):
     supplied_capture = row.get('numerical_capture')
     if supplied_capture is None and reviewed:
         supplied_capture = row.get('reviewed_capture')
@@ -131,7 +132,7 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=Fal
     elif (observed is None and (pd.isna(published) or pd.isna(retrieved) or not published <= retrieved <= as_of
           or pd.notna(capture_time) and not published <= capture_time <= as_of)):
         reason = 'Missing or incompatible publication and retrieval times'
-    elif observed is None and published < as_of - pd.Timedelta(hours=6):
+    elif not age_review and observed is None and published < as_of - pd.Timedelta(hours=6):
         reason = 'Stale publication'
     elif pd.notna(news) and (pd.isna(freshness_bound) or freshness_bound < news):
         reason = 'Predates reviewed player or team change'
@@ -151,6 +152,10 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=Fal
     elif _tag(row.get('status')) in UNCERTAIN or (row.get('play_probability') is not None
                                                   and not 0.90 <= probability <= 1):
         reason = 'Source indicates availability risk'
+    elif observed is None and published < as_of - pd.Timedelta(hours=6):
+        reason = 'Stale publication'
+        if capture.get('slate_date') == as_of.date().isoformat() and (verified or comparable or witness):
+            report['same_slate_freshness_reviewable'] = True
     elif comparable:
         reason = 'Eligible published projection for explicit consensus review'
     elif witness:
@@ -158,6 +163,34 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=Fal
     else:
         reason = 'Eligible vote' if verified else 'Eligible conservative reference with limited documentation'
     return dict(report, reason=reason)
+
+
+def _recheck_freshness(observations, plan, as_of, latest_event):
+    chosen = plan.get('freshness')
+    if not isinstance(chosen, dict):
+        return
+    for metric, votes in observations.items():
+        review = chosen.get(metric)
+        if not isinstance(review, dict):
+            continue
+        originals = [vote for vote in votes if vote['capture_sha256'] == review.get('forecast_id')]
+        witnesses = [vote for records in observations.values() for vote in records
+                     if vote['capture_sha256'] == review.get('witness_id') and vote['reason'].startswith('Eligible')
+                     and vote.get('published_at') and (vote.get('documented_expectation')
+                                                       or vote['role'] == 'corroboration_only')]
+        if len(originals) != 1 or not originals[0].get('same_slate_freshness_reviewable') or not witnesses:
+            continue
+        target = originals[0]
+        witness = witnesses[0]
+        if forecast_lineage_keys(target, target['family']) & forecast_lineage_keys(witness, witness['family']):
+            continue
+        trace = event_freshness(review, forecast_id=target['capture_sha256'], witness_id=witness['capture_sha256'],
+                                forecast_clock=pd.Timestamp(target['published_at']),
+                                witness_clock=pd.Timestamp(witness['published_at']), cutoff=as_of,
+                                latest_event=latest_event if pd.notna(latest_event) else None)
+        if trace:
+            target.update(event_aware_freshness=trace,
+                          reason='Eligible reviewed same-slate forecast with independent current corroboration')
 
 
 def agreement_band(spread):
@@ -259,10 +292,15 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
     targets = [row for row in votes if row['role'] == 'estimate']
     # Explicit candidate-only review. A real source plus native role/history
     # support is not a second forecast. The old weights remain trial constants.
-    if opt_in and len(targets) == len(votes) == 1 and player is not None:
+    bounded_options = len(targets) == 1 and (len(votes) == 1 or candidate is not None and all(
+        row['role'] == 'corroboration_only' and abs(row['value'] - targets[0]['value']) <= 2
+        for row in votes if row is not targets[0]))
+    if opt_in and bounded_options and player is not None:
         target=targets[0]; review=target.get('review') or {}
         history=_number(player.get('history_games'))
-        role_supported=(isfinite(history) and history>=3 or player.get('prelock_starter')=='starter')
+        role = player.get('prelock_starter')
+        role_supported=(isfinite(history) and history>=3 or role=='starter'
+                        or candidate is not None and role=='bench')
         if (review.get('agreement_decision')=='bounded_role_review' and role_supported
                 and _independent_review(targets, require_disagreement=False)
                 and all(str(review.get(k) or '').strip() for k in ('workload_evidence','daily_conflict_evidence'))):
@@ -349,7 +387,8 @@ def _candidate_group(votes, candidate):
         return votes, None
     return compatible_group(
         votes, candidate.get('group'), record_id=lambda v: v['capture_sha256'], value=lambda v: v['value'],
-        basis=lambda v: ('published' if v.get('reviewed_published_projection') else
+        basis=lambda v: ('corroboration' if v['role'] != 'estimate' else
+                         'published' if v.get('reviewed_published_projection') else
                          'expected' if v['documented_expectation'] else 'unclassified'),
         family=lambda v: v['family'])
 
@@ -408,7 +447,7 @@ def review_missing_workload(rows, *, gap_role_review=False):
     return supported, '' if supported else 'Missing DAILY needs current documented workload'
 
 
-def _joint_review(player, choices, review, as_of):
+def _joint_review(player, choices, review, as_of, observations=None):
     """Join authorized expected workload and production with official role-rate evidence."""
     from nba_missing_baseline import _history
 
@@ -423,18 +462,44 @@ def _joint_review(player, choices, review, as_of):
             or player.prelock_starter not in {'starter', 'bench'}):
         return None
     samples = _history(player.get('fallback_rate_history_json'), as_of, player.prelock_starter)
-    if (not supported_rate(samples, points['estimate'], minutes['estimate'])
-            or review.get('official_game_ids') != [row['game_id'] for row in samples]):
-        return None
+    if (supported_rate(samples, points['estimate'], minutes['estimate'])
+            and review.get('official_game_ids') == [row['game_id'] for row in samples]):
+        proof = dict(rate_samples=samples)
+    else:
+        witness = _joint_rate_witness(observations or {}, points, minutes, review.get('rate_witness'))
+        if not witness:
+            return None
+        proof = dict(rate_witness=witness)
     return dict(points=points['estimate'], minutes=minutes['estimate'],
                 diagnostic_fd_per_minute=points['estimate']/minutes['estimate'],
-                rate_samples=samples, review=review)
+                review=review, **proof)
+
+
+def _joint_rate_witness(observations, points, minutes, witness):
+    """Use a separate exact paired expected-score and workload reference as a feasibility check."""
+    if not operator_review(witness, ('production_evidence',)):
+        return None
+    used_lineages = {key for choice in (points, minutes) for vote in choice['votes']
+                     for key in forecast_lineage_keys(vote, vote['family'])}
+    selected = {}
+    for metric, choice in (('points', points), ('minutes', minutes)):
+        exact = [vote for vote in observations.get(metric, []) if vote.get('capture_sha256') == witness.get(metric + '_id')
+                 and vote.get('documented_expectation') and vote['reason'].startswith('Eligible')
+                 and abs(vote['value'] - choice['estimate']) <= 2
+                 and not (forecast_lineage_keys(vote, vote['family']) & used_lineages)]
+        if len(exact) != 1:
+            return None
+        selected[metric] = exact[0]
+    if selected['points']['family'] != selected['minutes']['family']:
+        return None
+    return selected
 
 
 def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap,
                               reviewed_inputs=None, admission_policy=None):
     """Select one adjustment lane and preserve strict outputs and the evidence trail."""
     as_of = pd.Timestamp(as_of)
+    plans = load_policy(admission_policy)
     checked = {'points': defaultdict(list), 'minutes': defaultdict(list)}
     review_audit = defaultdict(list)
     for channel, rows in [('points', projections), ('minutes', evidence)]:
@@ -453,14 +518,16 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 continue
             pid = row['fanduel_id']
             checked[channel][pid].append(_vote(row, channel, family, as_of, cutoff.get(pid),
-                                               reviewed=bool(registered_family)))
+                                               reviewed=bool(registered_family),
+                                               age_review=bool((plans or {}).get(pid, {}).get('freshness'))))
     if reviewed_inputs is not None:
         notes, points, audit = reviewed_inputs
         for channel, rows in [('points', points), ('minutes', notes)]:
             for row in rows:
                 pid = row['fanduel_id']
                 checked[channel][pid].append(_vote(row, channel, row['registered_review_family'],
-                                                    as_of, cutoff.get(pid), reviewed=True, gap_reparsed=True))
+                                                    as_of, cutoff.get(pid), reviewed=True, gap_reparsed=True,
+                                                    age_review=bool((plans or {}).get(pid, {}).get('freshness'))))
         for row in audit:
             review_audit[row.get('fanduel_id')].append(row)
 
@@ -473,12 +540,13 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     result['agreement_evidence_json'] = '[]'
     eligible_baseline = usable_daily(result)
     opt_in = reviewed_inputs is not None
-    plans = load_policy(admission_policy)
     if plans is not None and set(plans) - set(result.fanduel_id):
         raise ValueError('Research admission review contains an unknown NBA player ID.')
     for i, player in result.iterrows():
         observations = {key: ledger.get(player.fanduel_id, []) for key, ledger in checked.items()}
         plan = plans.get(player.fanduel_id, {}) if plans is not None else None
+        if plan and _tag(player.prelock_status) not in UNCERTAIN:
+            _recheck_freshness(observations, plan, as_of, cutoff.get(player.fanduel_id))
         reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
                                     opt_in=opt_in, channel='points', player=player, candidate=plan,
                                     workload=observations['minutes']),
@@ -487,7 +555,7 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
         if not eligible_baseline.at[i] and not player.fallback_projection_applied and observations['points']:
             reviews['points'] = review_missing_points(observations['points'], candidate=plan)
         eligible_choices = {key: item for key, (item, _) in reviews.items() if item is not None}
-        joint = _joint_review(player, eligible_choices, plan.get('joint'), as_of) if plan else None
+        joint = _joint_review(player, eligible_choices, plan.get('joint'), as_of, observations) if plan else None
         result.at[i, 'agreement_evidence_json'] = json.dumps(
             {'observations': observations, 'lanes': reviews,
              **({'joint_review': joint} if joint else {}),

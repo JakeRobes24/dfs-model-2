@@ -62,6 +62,64 @@ def test_joint_review_uses_exact_official_role_range_and_original_votes():
     assert _joint_review(player, choices, review, NOW) is None
 
 
+def test_candidate_accounts_for_a_competing_group_without_averaging_definitions():
+    rows = [vote('a', 34), vote('b', 35), vote('c', 45, published=True), vote('d', 44, published=True)]
+    review = dict(basis='expected', voting_ids=['a'*64, 'b'*64], reference_ids=['c'*64, 'd'*64],
+                  reviewer='Control', reason='Both original groups reviewed', role_evidence='Same role',
+                  comparability_evidence='Expected scores and a separate published definition')
+    assert _review(rows, 31.2, 5, opt_in=True, channel='points', candidate={'group': review})[0] is None
+    review['reference_resolutions'] = {'c'*64: 'Different availability definition', 'd'*64: 'Different metric'}
+    result, _ = _review(rows, 31.2, 5, opt_in=True, channel='points', candidate={'group': review})
+    assert result['estimate'] == 34.5
+    assert len(result['votes']) == 2
+
+
+def test_joint_role_uses_separate_paired_expected_reference_without_double_counting():
+    player = pd.Series(dict(prelock_starter='starter', fallback_rate_history_json='[]'))
+    choices = dict(points=dict(method='reviewed_consensus', estimate=34, votes=[vote('a', 33), vote('b', 35)]),
+                   minutes=dict(method='native_minutes_median', estimate=34, votes=[vote('c', 33), vote('d', 35)]))
+    review = dict(reviewer='Control', reason='Same official role', role_evidence='Starter',
+                  production_evidence='Independent paired control estimate',
+                  point_ids=['a'*64, 'b'*64], minute_ids=['c'*64, 'd'*64],
+                  rate_witness=dict(points_id='e'*64, minutes_id='e'*64, reviewer='Control',
+                                    reason='Separate family', production_evidence='Paired original expectations'))
+    originals = dict(points=[vote('e', 34)], minutes=[vote('e', 34)])
+    result = _joint_review(player, choices, review, NOW, originals)
+    assert (result['points'], result['minutes']) == (34, 34)
+    assert set(result['rate_witness']) == {'points', 'minutes'}
+    originals['points'][0]['value'] = 41
+    assert _joint_review(player, choices, review, NOW, originals) is None
+
+
+@pytest.mark.parametrize('failure', [None, 'event', 'unknown', 'lineage', 'future', 'source'])
+def test_candidate_event_aware_freshness_keeps_original_clocks(failure):
+    from nba_numerical_agreement import _recheck_freshness
+
+    published = NOW - timedelta(hours=9)
+    target = dict(vote('a', 30), published_at=published.isoformat(), same_slate_freshness_reviewable=True,
+                  reason='Stale publication')
+    current = dict(vote('b', 31), published_at=(NOW - timedelta(minutes=10)).isoformat())
+    checked = NOW - timedelta(minutes=2)
+    review = dict(reviewer='Control', reason='Same role and matchup', forecast_id='a'*64, witness_id='b'*64,
+                  official_coverage='Current controlled game status', news_coverage='Independent current updates',
+                  coverage_gaps='No private beat reporting', role_evidence='Same current role',
+                  forecast_definition='Comparable expected FanDuel points',
+                  event_disposition='no_unresolved_material_change', checked_at=checked.isoformat())
+    latest = None
+    if failure == 'event':
+        latest = NOW - timedelta(hours=2)
+    elif failure == 'unknown':
+        target['same_slate_freshness_reviewable'] = False
+    elif failure == 'lineage':
+        current['projection_lineages'] = ['a']
+    elif failure == 'future':
+        review['checked_at'] = (NOW + timedelta(minutes=1)).isoformat()
+    elif failure == 'source':
+        review['witness_id'] = 'c'*64
+    _recheck_freshness({'points': [target, current]}, {'freshness': {'points': review}}, NOW, latest)
+    assert bool(target.get('event_aware_freshness')) == (failure is None)
+    assert target['published_at'] == published.isoformat()
+
 def test_bounded_nba_workload_honors_independence_and_original_clock():
     row = vote('a', 27, action='bounded_role_review')
     row['gap_review_reparsed'] = True

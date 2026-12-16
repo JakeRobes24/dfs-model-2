@@ -15,7 +15,7 @@ from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from nfl_roster_evidence import ROSTER_SELECTABLE, provisional_player
 from provider_identity import forecast_lineage_keys, provider_family, upstream_key
-from research_admission import compatible_group, load_policy, operator_review
+from research_admission import compatible_group, event_freshness, exact_records, load_policy, operator_review
 from slate_execution import POLICY
 
 
@@ -171,7 +171,8 @@ def _team_news(players, evidence, roster):
     return news
 
 
-def _reviewed_value(row, player, captures, freshness_start, news_cutoff, *, gap_witness=None, cutoff=None):
+def _reviewed_value(row, player, captures, freshness_start, news_cutoff, *, gap_witness=None, cutoff=None,
+                    freshness_review=None, status=None):
     if (row.get('permission_reviewed') is not True or row.get('independence_reviewed') is not True
             or row.get('original_export_reviewed') is not True
             or any(not nonempty(row.get(k)) for k in ('reviewer', 'source_family', 'basis_evidence',
@@ -227,8 +228,18 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff, *, gap_
                 raise ValueError('missing_verified_change_interval')
             lower = prior['observed']
             timing = 'observed_value_change'
+    freshness = None
     if lower < freshness_start:
-        raise ValueError('stale_forecast_or_change_boundary')
+        if not published or not isinstance(freshness_review, dict):
+            raise ValueError('stale_forecast_or_change_boundary')
+        witness = _gap_role_witness(freshness_review, row, player, captures, status, freshness_start,
+                                    news_cutoff, bounded=True)
+        freshness = event_freshness(freshness_review, forecast_id=capture['token'],
+                                    witness_id=witness['capture_sha256'], forecast_clock=lower,
+                                    witness_clock=stamp(witness['published_at']), latest_event=news_cutoff,
+                                    cutoff=cutoff)
+        if not freshness:
+            raise ValueError('stale_forecast_without_verified_event_review')
     if news_cutoff is not None and lower <= news_cutoff:
         raise ValueError('predates_official_team_news')
     return dict(source=capture['source'], source_family=family, source_record_id=capture['token'],
@@ -237,6 +248,7 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff, *, gap_
                 observed_at=capture['observed'].isoformat(), freshness_basis=timing,
                 freshness_lower_bound=None if timing == 'retrieval_only_role_corroborated' else lower.isoformat(),
                 prior_capture_sha256=prior_token,
+                **({'event_aware_freshness': freshness, 'freshness_workload_witness': witness} if freshness else {}),
                 **({'role_witness': gap_witness, 'candidate_gap_only': True} if gap_witness else {}),
                 reviewer=row['reviewer'], basis_evidence=row['basis_evidence'],
                 lineage_evidence=row['lineage_evidence'], role_evidence=row['role_evidence'],
@@ -376,9 +388,14 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             baseline = baseline_reviews.get(pid, {})
             witness = (_gap_role_witness(baseline, row, player, captures, status[pid], freshness_start, news.get(key))
                        if baseline.get('decision') == 'use_gap_role_review' else None)
-            reviewed = _reviewed_value(row, player, captures, freshness_start, news.get(key), gap_witness=witness, cutoff=cutoff)
+            plan = (plans or {}).get(pid, {})
+            freshness = plan.get('freshness')
+            reviewed = _reviewed_value(
+                row, player, captures, freshness_start, news.get(key), gap_witness=witness, cutoff=cutoff,
+                freshness_review=(freshness or {}).get(row['capture_sha256']) if isinstance(freshness, dict) else None,
+                status=status[pid])
             if plans is not None and baseline.get('decision') == 'use_bounded_role_review':
-                bounded = plans.get(pid, {}).get('bounded')
+                bounded = plan.get('bounded')
                 if not operator_review(bounded, ('role_evidence',)) or bounded.get('forecast_id') != row['capture_sha256']:
                     raise ValueError('bounded_role_requires_exact_forecast_and_workload_review')
                 reviewed['role_witness'] = _gap_role_witness(
@@ -463,10 +480,27 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                             else 'published_projection_gap_incompatible_forecast_definitions')
             elif pid in baseline_reviews:
                 baseline = baseline_reviews[pid]
+                deep = (plans or {}).get(pid, {}).get('deep')
+                deep_witness = None
+                if (spread > 4 and reviewed and baseline['decision'] == 'use_reviewed_projection'
+                        and status[pid] == 'confirmed_active'
+                        and operator_review(deep, ('disagreement_evidence', 'daily_conflict_evidence'))
+                        and nonempty(approval.get('disagreement_evidence'))
+                        and nonempty(baseline.get('daily_conflict_evidence'))
+                        and exact_records(deep.get('forecast_ids'), [record['source_record_id'] for record in distinct])):
+                    player = players[pid]
+                    try:
+                        witnesses = [_gap_role_witness(deep, dict(record, capture_sha256=record['source_record_id']),
+                                     player, captures, status[pid], freshness_start,
+                                     news.get((player['team'], player['game'])), bounded=True) for record in distinct]
+                        deep_witness = witnesses[0]
+                    except (KeyError, TypeError, ValueError):
+                        pass
                 moderate = (plans is not None and 2 < spread <= 4 and reviewed
                             and nonempty(approval.get('disagreement_evidence'))
                             and nonempty(baseline.get('daily_conflict_evidence')) and baseline['daily_fd'] > 0)
-                decision = ('reviewed_moderate_published_projection' if moderate and baseline['decision'] == 'use_reviewed_projection'
+                decision = ('reviewed_deep_published_projection' if deep_witness
+                            else 'reviewed_moderate_published_projection' if moderate and baseline['decision'] == 'use_reviewed_projection'
                             else 'strong_published_projection_consensus' if spread <= 2
                             and baseline['decision'] == 'use_reviewed_projection'
                             else 'candidate_published_deep_requires_separate_review' if plans is not None and spread > 4
@@ -477,7 +511,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                 decision = 'published_projection_gap_requires_documented_spread'
         qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed',
                                  'strong_published_projection_consensus', 'reviewed_published_projection_gap',
-                                 'reviewed_moderate_published_projection'}
+                                 'reviewed_moderate_published_projection', 'reviewed_deep_published_projection'}
         if pid in baseline_reviews:
             baseline = baseline_reviews[pid]
             expected_ids = sorted(item['source_record_id'] for item in distinct)
@@ -507,6 +541,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             if plans is not None and baseline['daily_fd'] == 0 and baseline['decision'] != 'use_gap_role_review':
                 decision, value = 'zero_daily_requires_gap_role_review', None
             rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
+                             **({'deep_review': deep, 'deep_workload_witness': deep_witness}
+                                if decision == 'reviewed_deep_published_projection' else {}),
                              **({'group_reconciliation': group_trace, 'all_forecast_records': group} if group_trace else {}),
                              moderate_review=approval if reviewed else None, baseline_review=baseline,
                              reviewed_gap_fd=value if baseline['daily_fd'] is None else None,

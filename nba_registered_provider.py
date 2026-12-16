@@ -70,7 +70,8 @@ def _stamp(value):
 
 
 def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
-                            agreement_clockless=None, agreement_schedule=(), admission_candidate=False):
+                            agreement_clockless=None, agreement_schedule=(), admission_candidate=False,
+                            admission_freshness=None):
     """Convert actual reviewed rows to exact native evidence and audit every rejection.
 
     The reviewer must establish role basis, independent lineage and source timing;
@@ -98,6 +99,11 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         if agreement:
             window = observed if r.get('snapshot_window') is None or window == observed else None
         pub=_stamp(window['lower_bound'] if window else r.get('published_at')); seen=_stamp(capture.get('retrieved_at')); checked=_stamp(review.get('reviewed_at'))
+        freshness = (admission_freshness or {}).get(pid)
+        recheck = freshness.get(metric) if isinstance(freshness, dict) else None
+        older_original = (isinstance(recheck, dict) and recheck.get('forecast_id') == capture.get('sha256')
+                          and window is None and metric in {'points', 'minutes'} and pd.notna(pub)
+                          and pub.tz_convert('America/New_York').date() == slate)
         n=_number(value,0,48 if metric=='minutes' else 150)
         published_projection = r.get('forecast_statistic') == PUBLISHED_FD_PROJECTION
         action = review.get('agreement_decision')
@@ -123,7 +129,9 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         elif not published_projection and r.get('forecast_statistic') != expected_statistic: reason='Wrong metric semantics'
         elif (r.get('snapshot_window') is not None or provider == 'MatchWiz') and window is None:
             reason='Unverified observation window'
-        elif any(pd.isna(x) for x in (pub,seen,checked)) or not cutoff-pd.Timedelta(hours=6)<=pub<=seen<=checked<=cutoff or seen.tz_convert('America/New_York').date()!=slate: reason='Unverified/stale/future timing'
+        elif (any(pd.isna(x) for x in (pub,seen,checked)) or not pub<=seen<=checked<=cutoff
+              or pub < cutoff-pd.Timedelta(hours=6) and not older_original
+              or seen.tz_convert('America/New_York').date()!=slate): reason='Unverified/stale/future timing'
         elif capture.get('url')!=source or capture.get('slate_date')!=slate.isoformat() or not re.fullmatch(r'[a-f0-9]{64}',str(capture.get('sha256',''))): reason='Invalid capture metadata'
         elif review.get('decision')!='verified_current_slate_metric' or review.get('provider')!=provider or review.get('fanduel_id')!=pid or review.get('metric')!=metric or review.get('value')!=value or review.get('capture_sha256')!=capture.get('sha256') or review.get('independent_family')!=cap[1] or not all(str(review.get(k) or '').strip() for k in ('basis_evidence','lineage_evidence','reason')): reason='Unbound or incomplete operator review'
         elif ('feed', 'daily') in forecast_lineage_keys(r, cap[1]): reason='Provider uses the original DAILY feed'
@@ -150,7 +158,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                         if token not in minutes_boards:
                             if source == ROTOGRINDERS:
                                 (rows, _), _ = parse_rotogrinders_capture(
-                                    raw, slate, cutoff, capture, schedule=agreement_schedule)
+                                    raw, slate, cutoff, capture, schedule=agreement_schedule,
+                                    allow_same_slate_history=older_original)
                                 by_id = {}
                                 for item in match_public(pool, rows, slate=slate):
                                     by_id.setdefault(item['fanduel_id'], []).append(item)
@@ -185,10 +194,11 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                             raise ValueError('Unverified original workload change window')
                         parsed = None
                     elif provider == 'Daily Fantasy Fuel' and source == DFF and metric == 'points':
-                        parsed, _ = parse_dff_capture(raw, slate, cutoff, capture)
+                        parsed, _ = parse_dff_capture(raw, slate, cutoff, capture,
+                                                      allow_same_slate_history=older_original)
                     elif provider == 'RotoGrinders' and source == ROTOGRINDERS:
                         (minutes_rows, points_rows), _ = parse_rotogrinders_capture(raw, slate, cutoff, capture,
-                                                                                    schedule=agreement_schedule)
+                            schedule=agreement_schedule, allow_same_slate_history=older_original)
                         parsed = points_rows if metric == 'points' else minutes_rows
                     else:
                         raise ValueError('Original dated reparser not supported for this gap review')
@@ -216,7 +226,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                 try:
                     token = capture['sha256']
                     if token not in propsims_boards:
-                        (workload, distributions), _ = _parse_propsims_board(raw, slate, cutoff)
+                        (workload, distributions), _ = _parse_propsims_board(
+                            raw, slate, cutoff, allow_same_slate_history=older_original)
                         propsims_boards[token] = {
                             'minutes': match_public(pool, workload, slate=slate),
                             'p85': match_public(pool, distributions, slate=slate),
@@ -229,6 +240,9 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                         raise ValueError('Original PropSims basis, value or clock mismatch')
                 except (ValueError, TypeError, KeyError, IndexError):
                     reason = 'PropSims original board does not reproduce the reviewed metric'
+            if not reason and older_original and pub < cutoff-pd.Timedelta(hours=6) and not (
+                    raw_role_review or provider == 'PropSims' or action == 'native_minutes_median'):
+                reason = 'Older forecast needs an exact original metric reparse for event-aware review'
         if key in seen_keys: reason='Duplicate provider/metric/player publication'
         seen_keys.add(key)
         audit.append(dict(provider=provider,metric=metric,fanduel_id=pid,value=value,status=reason or 'Validated operator capture',family=cap[1] if cap else None))
