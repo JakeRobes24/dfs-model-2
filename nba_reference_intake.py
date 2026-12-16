@@ -202,7 +202,8 @@ def reviewed_numerical_choices(decisions, choices, captures, slate, cutoff):
             review['source_disagreement_decision'] = spread_action
         if action:
             actions = {'review_disagreement', 'review_deeper_disagreement', 'supersede_daily', 'recover_missing_daily', 'recover_missing_daily_role_review', 'bounded_role_review'}
-            if (row['metric'] not in {'minutes', 'points'} or action not in actions or not lineages
+            action_allowed = action in actions or (action == 'native_minutes_median' and row['metric'] == 'minutes')
+            if (row['metric'] not in {'minutes', 'points'} or not action_allowed or not lineages
                     or not (decision.get('reviewer') or '').strip()
                     or action not in {'recover_missing_daily','recover_missing_daily_role_review','bounded_role_review'} and not (decision.get('disagreement_evidence') or '').strip()
                     or action == 'recover_missing_daily' and row['metric'] != 'points'):

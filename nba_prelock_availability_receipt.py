@@ -144,6 +144,7 @@ def availability_bulletin(pool, notes, schedule, *, slate, cutoff, started, star
                           expected_starters=(), entered=()):
     """Report explicit professional availability, roster flags and starter evidence for the whole slate."""
     from slate_research import INJURY_HOST, player_key
+    from provider_identity import provider_family
 
     games = {matchup_key(game) for game in pool.game}
     allowed = OFFICIAL_OUT | {'available', 'probable', 'questionable', 'doubtful', 'gtd'}
@@ -196,14 +197,32 @@ def availability_bulletin(pool, notes, schedule, *, slate, cutoff, started, star
                         if value != 'unknown' and item['status'] not in statuses]
         flagged = {'O': 'out', 'OUT': 'out', 'Q': 'questionable', 'D': 'doubtful',
                    'GTD': 'gtd'}.get(row.injury_flag)
+        fresh = newest_time is not None and cutoff - newest_time <= timedelta(hours=6)
+        uncertainty = {'questionable', 'doubtful', 'gtd', 'conflicting_official'}
+        reviewable = uncertainty | OFFICIAL_OUT
+        reasons = []
+        if value in reviewable:
+            reasons.append('official_' + value if fresh else 'stale_official_' + value)
+        if flagged and (not fresh or value not in {'available', 'probable', flagged}):
+            reasons.append('unresolved_fanduel_' + flagged)
+        if not fresh or value in uncertainty:
+            for item in advisory.values():
+                if (item['source'].startswith('https://') and provider_family(item['source'])
+                        and item['status'] in reviewable
+                        and cutoff - _timestamp(item['publication']) <= timedelta(hours=6)):
+                    reasons.append('advisory_' + item['status'])
+        if fresh and value == 'available':
+            reasons = [reason for reason in reasons if not reason.startswith('unresolved_fanduel_')]
         states[row.fanduel_id] = value
         game = matchup_key(row.game)
         players.append(dict(fanduel_id=row.fanduel_id, player=row.fanduel_name, team=row.team, game=row.game,
                             official_status=value, latest_official=newest, advisory=list(advisory.values()),
                             advisory_conflicts=disagreement, contest_flag=flagged,
                             contest_flag_conflict=bool(flagged and statuses and flagged not in statuses),
-                            no_current_league_confirmation=(newest_time is None or
-                                cutoff - newest_time > timedelta(hours=6)),
+                            no_current_league_confirmation=not fresh, availability_review=bool(reasons),
+                            availability_review_reasons=sorted(set(reasons)),
+                            availability_action=('verify_open_game_status' if game not in started else 'locked_review_only')
+                            if reasons else None,
                             prior_report_count=len(official) - len(newest), locked=game in started,
                             daily_identity=row.identity_match))
     starter_scope = audit_starters(pool.assign(prelock_status=pool.fanduel_id.map(states)),
@@ -224,15 +243,18 @@ def availability_bulletin(pool, notes, schedule, *, slate, cutoff, started, star
             raise ValueError('Availability entry contains an unknown contest ID.')
         known_entries.append(dict(row, locked=player['locked'], official_status=player['official_status'],
                                   contest_flag=player['contest_flag'],
-                                  availability_review=player['official_status'] in
-                                      (OFFICIAL_OUT | {'doubtful', 'questionable', 'conflicting_official'})
-                                      or bool(player['contest_flag_conflict'])))
+                                  availability_review=player['availability_review'],
+                                  availability_review_reasons=player['availability_review_reasons'],
+                                  availability_action=player['availability_action']))
     return dict(slate_date=slate.isoformat(), cutoff=cutoff.isoformat(), players=players,
                 official_out=[r['fanduel_id'] for r in players if r['official_status'] in OFFICIAL_OUT],
                 uncertainty=[r['fanduel_id'] for r in players if r['official_status'] in
                              {'questionable', 'doubtful', 'gtd', 'conflicting_official'}
                              or r['contest_flag'] in {'questionable', 'doubtful', 'gtd'}],
-                reported_clears=[r['fanduel_id'] for r in players if r['official_status'] in {'available', 'probable'}],
+                reported_clears=[r['fanduel_id'] for r in players if r['official_status'] == 'available'
+                                 and not r['no_current_league_confirmation']],
+                reported_probable=[r['fanduel_id'] for r in players if r['official_status'] == 'probable'
+                                   and not r['no_current_league_confirmation']],
                 unmatched_reports=unmatched, outside_contest_games=out_of_scope,
                 starters=starter_scope, expected_starters=expected,
                 supplied_entries=known_entries, implicit_active=False)

@@ -84,6 +84,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
     ids=pool.set_index('fanduel_id')
     seen_keys=set()
     propsims_boards = {}
+    minutes_boards = {}
     for r in rows:
         provider=r.get('provider'); metric=r.get('metric'); value=r.get('value'); pid=r.get('fanduel_id')
         reason=''; cap=CAPABILITIES.get(provider); source=r.get('source'); capture=r.get('numerical_capture') or {}; review=r.get('review') or {}
@@ -131,6 +132,38 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                 raw=base64.b64decode(encoded,validate=True)
                 if not raw or sha256(raw).hexdigest()!=capture['sha256']: raise ValueError()
             except (ValueError,TypeError): reason='Capture bytes absent or digest mismatch'
+            if not reason and action == 'native_minutes_median':
+                # The workload value must come from the dated original table or
+                # the existing exact, reparsed observation interval.
+                from slate_research import ROTOGRINDERS, parse_rotogrinders_capture
+
+                try:
+                    if metric != 'minutes' or expected_statistic != 'expected_minutes':
+                        raise ValueError('Only expected minutes can enter this review')
+                    if window is not None:
+                        if window.get('raw_reparsed') is not True:
+                            raise ValueError('Workload update lacks original parsing')
+                    else:
+                        token = (capture['sha256'], capture['retrieved_at'], source)
+                        if token not in minutes_boards:
+                            if source == ROTOGRINDERS:
+                                (rows, _), _ = parse_rotogrinders_capture(
+                                    raw, slate, cutoff, capture, schedule=agreement_schedule)
+                                by_id = {}
+                                for item in match_public(pool, rows, slate=slate):
+                                    by_id.setdefault(item['fanduel_id'], []).append(item)
+                                minutes_boards[token] = {
+                                    key: (values[0]['minutes'], _stamp(values[0].get('published_at')
+                                          or values[0].get('observed_at')))
+                                    for key, values in by_id.items() if len(values) == 1}
+                            else:
+                                # Dated lineup pages can identify scope but their
+                                # retrieval clock alone never supplies publication.
+                                raise ValueError('Use the supported observed workload window')
+                        if minutes_boards[token].get(pid) != (n, pub):
+                            raise ValueError('Player workload or publication differs from the original')
+                except (ValueError, TypeError, KeyError, IndexError):
+                    reason = 'Native workload review needs an exact reparsed original value and verified clock'
             if not reason and action == 'recover_missing_daily_role_review':
                 # Only original boards with a native exact reparser may enter this
                 # new gap-only path. Do not trust a typed value merely because a hash exists.

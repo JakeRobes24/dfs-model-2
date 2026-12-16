@@ -77,7 +77,7 @@ def _portfolio_scenarios(groups, lane_pools, solver, primary, sensitivity):
     return reports
 
 
-def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision, include_final_audit=True):
+def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision, include_final_audit=True, include_delivery=True):
     """Generate two strict mean and two agreement conditional-P85 candidates.
 
     The caller enforces live game locks. The exact frozen inputs are retained
@@ -207,6 +207,31 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
                 strict_fd_points=lane_pool.fanduel_id.map(regular.set_index('fanduel_id').adjusted_fd_points))
             lane_scores.append(lane_receipt)
         artifacts['nba_final_lane_scores.csv'] = pd.concat(lane_scores, ignore_index=True).to_csv(index=False).encode()
+        if include_delivery:
+            lanes = {}
+            for label, candidates in rosters.groupby('lane', sort=True):
+                scored = regular if label == 'regular' else experimental
+                scored = scored.set_index('fanduel_id')
+                comparable = scored.eligible & scored.projected_fd_points.gt(0) & scored.adjusted_fd_points.notna()
+                changes = comparable & (scored.adjusted_fd_points - scored.projected_fd_points).abs().gt(1e-9)
+                recovery = (scored.eligible & ~scored.projected_fd_points.gt(0)
+                            & scored.adjusted_fd_points.gt(0) & scored.fallback_projection_applied.eq(True))
+                changed_ids = set(scored.index[changes | recovery])
+                seats = candidates.loc[candidates.fanduel_id.isin(changed_ids)]
+                lanes[label] = dict(
+                    objective='adjusted_fd_points' if label == 'regular' else 'experimental_objective',
+                    totals=[row for row in totals if row['lane'] == label],
+                    eligible_ids=int(scored.eligible.sum()), numerical_changed_ids=sorted(changed_ids),
+                    recovered_missing_daily_ids=sorted(scored.index[recovery]),
+                    affected_seats=seats[['lineup', 'entry_slot', 'fanduel_id']].to_dict('records'))
+            bindings = {name: sha256(artifacts[name]).hexdigest() for name in (
+                'nba_final_lane_scores.csv', 'nba_final_seat_challenges.csv',
+                'nba_portfolio_candidates.csv', 'nba_portfolio_objectives.csv',
+                'nba_portfolio_fanduel.csv', 'nba_portfolio_settings.json')}
+            artifacts['nba_final_delivery.json'] = (json.dumps(dict(
+                lanes=lanes, sha256=bindings, cutoff=common['as_of'],
+                inputs=receipts['input_sha256']), indent=2, sort_keys=True) + '\n').encode()
+
         scenarios = _portfolio_scenarios(grouped,
             {1: (regular, 'regular', 'adjusted_fd_points'),
              3: (weighted, 'experimental', 'experimental_objective')}, solver, primary, sensitivity)

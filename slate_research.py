@@ -1371,7 +1371,11 @@ def historical_context(pool, verified, rotations, slate):
             same_suffix = archive[archive.suffix.eq(player.fanduel_id.rsplit('-', 1)[-1]) & archive.day.lt(slate)]
             # Reuse matching evidence only. Any conflicting archived name vetoes the suffix.
             if len(same_suffix) and same_suffix.name_key.isin(keys).all():
-                verified_minutes = same_suffix[same_suffix.minutes.between(1, 60)]
+                # A player ID can identify the same person across trades. It
+                # does not make a former team's or unknown team's role current.
+                same_team = (same_suffix.team.map(team_code).eq(player.team) if 'team' in same_suffix
+                             else pd.Series(False, index=same_suffix.index))
+                verified_minutes = same_suffix.loc[same_team & same_suffix.minutes.between(1, 60)]
                 for day, values in verified_minutes.groupby('day').minutes:
                     if day >= slate - timedelta(days=21) and values.nunique() == 1 and day not in samples:
                         samples[day] = values.iloc[0]
