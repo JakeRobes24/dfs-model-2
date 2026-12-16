@@ -154,6 +154,25 @@ def test_review_bands_keep_experimental_weights_and_route_eligible_workload(slat
         assert row.agreement_weight == 0
 
 
+def test_dated_fta_preview_can_join_reviewed_minutes_when_its_original_matches(slate_inputs):
+    from slate_research import FTA_NBA_PREVIEW
+
+    _, _, pool, player, _, _ = slate_inputs
+    packet = workload_packet(slate_inputs, wire=37, method='native_minutes_median')
+    columns = ['n', 'team', 'opp', 'sal', 'proj', 'min', 'own', 'p85']
+    raw = json.dumps(dict(date=NOW.date().isoformat(), preview=True, generated='Nov 24, 4:45 PM ET',
+        cols=columns, slates=[dict(site='FanDuel', games=2, label='Main', rows=[
+            [player.fanduel_name, 'ATL', 'BOS', int(player.salary), 54, 33, None, 65],
+            [pool.iloc[2].fanduel_name, 'NYK', 'CHI', int(pool.iloc[2].salary), 48, 31, None, 59]])])).encode()
+    fta = capture(raw, FTA_NBA_PREVIEW, NOW - timedelta(minutes=5))
+    packet['rows'][0] = reviewed_row(player, 'Fantasy Team Advisors', 'fantasy-team-advisors', FTA_NBA_PREVIEW,
+        33, fta, published=(NOW - timedelta(minutes=15)).isoformat(), method='native_minutes_median')
+    selected = score(slate_inputs, packet).iloc[0]
+    assert selected.agreement_channel == 'minutes' and selected.adjusted_minutes == 35
+    packet['rows'][0]['value'] = packet['rows'][0]['review']['value'] = 33.5
+    assert score(slate_inputs, packet).iloc[0].agreement_channel == ''
+
+
 @pytest.mark.parametrize('control', ['reviewed', 'unreviewed', 'official_out', 'native_minutes', 'opposing_points'])
 def test_reviewed_minutes_can_supersede_provisional_rotation_only(slate_inputs, control):
     contest, daily, pool, player, schedule, history = slate_inputs

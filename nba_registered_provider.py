@@ -135,7 +135,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
             if not reason and action == 'native_minutes_median':
                 # The workload value must come from the dated original table or
                 # the existing exact, reparsed observation interval.
-                from slate_research import ROTOGRINDERS, parse_rotogrinders_capture
+                from slate_research import FTA_NBA_PREVIEW, ROTOGRINDERS, parse_rotogrinders_capture
 
                 try:
                     if metric != 'minutes' or expected_statistic != 'expected_minutes':
@@ -143,7 +143,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                     if window is not None:
                         if window.get('raw_reparsed') is not True:
                             raise ValueError('Workload update lacks original parsing')
-                    else:
+                    elif provider != 'Fantasy Team Advisors' or source != FTA_NBA_PREVIEW:
                         token = (capture['sha256'], capture['retrieved_at'], source)
                         if token not in minutes_boards:
                             if source == ROTOGRINDERS:
@@ -162,6 +162,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                                 raise ValueError('Use the supported observed workload window')
                         if minutes_boards[token].get(pid) != (n, pub):
                             raise ValueError('Player workload or publication differs from the original')
+                    # The dated FTA preview is independently reparsed below.
                 except (ValueError, TypeError, KeyError, IndexError):
                     reason = 'Native workload review needs an exact reparsed original value and verified clock'
             if not reason and action == 'recover_missing_daily_role_review':
