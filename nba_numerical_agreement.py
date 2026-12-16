@@ -295,7 +295,7 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
     bounded_options = len(targets) == 1 and (len(votes) == 1 or candidate is not None and all(
         row['role'] == 'corroboration_only' and abs(row['value'] - targets[0]['value']) <= 2
         for row in votes if row is not targets[0]))
-    if opt_in and bounded_options and player is not None:
+    if opt_in and bounded_options and player is not None and (candidate is None or channel == 'points'):
         target=targets[0]; review=target.get('review') or {}
         history=_number(player.get('history_games'))
         role = player.get('prelock_starter')
@@ -495,6 +495,31 @@ def _joint_rate_witness(observations, points, minutes, witness):
     return selected
 
 
+def _review_positive_baseline(player, observations, max_point_gap, opt_in, plan):
+    return {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
+                              opt_in=opt_in, channel='points', player=player, candidate=plan,
+                              workload=observations['minutes']),
+            'minutes': _review(observations['minutes'], player.projected_minutes, 6,
+                               opt_in=opt_in, channel='minutes', player=player, candidate=plan)}
+
+
+def _review_joint_with_reference(player, observations, plan, max_point_gap, opt_in, as_of):
+    """Separate a nominated reference only when the complete joint decision qualifies."""
+    decision = plan.get('joint') if plan else None
+    witness = decision.get('rate_witness') if isinstance(decision, dict) else None
+    if not operator_review(witness, ('production_evidence',)):
+        return None, None
+    voting = {metric: [row for row in observations[metric]
+                       if row.get('capture_sha256') != witness.get(metric + '_id')]
+              for metric in ('points', 'minutes')}
+    reviewed = _review_positive_baseline(player, voting, max_point_gap, opt_in, plan)
+    choices = {metric: review for metric, (review, _) in reviewed.items() if review is not None}
+    joint = _joint_review(player, choices, decision, as_of, observations)
+    if not joint or 'rate_witness' not in joint:
+        return None, None
+    return reviewed, joint
+
+
 def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap,
                               reviewed_inputs=None, admission_policy=None):
     """Select one adjustment lane and preserve strict outputs and the evidence trail."""
@@ -547,15 +572,18 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
         plan = plans.get(player.fanduel_id, {}) if plans is not None else None
         if plan and _tag(player.prelock_status) not in UNCERTAIN:
             _recheck_freshness(observations, plan, as_of, cutoff.get(player.fanduel_id))
-        reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
-                                    opt_in=opt_in, channel='points', player=player, candidate=plan,
-                                    workload=observations['minutes']),
-                   'minutes': _review(observations['minutes'], player.projected_minutes, 6,
-                                     opt_in=opt_in, channel='minutes', player=player, candidate=plan)} if eligible_baseline.at[i] else {}
+        joint = None
+        reviews = {}
+        if eligible_baseline.at[i]:
+            reviews, joint = _review_joint_with_reference(
+                player, observations, plan, max_point_gap, opt_in, as_of)
+            if reviews is None:
+                reviews = _review_positive_baseline(player, observations, max_point_gap, opt_in, plan)
         if not eligible_baseline.at[i] and not player.fallback_projection_applied and observations['points']:
             reviews['points'] = review_missing_points(observations['points'], candidate=plan)
         eligible_choices = {key: item for key, (item, _) in reviews.items() if item is not None}
-        joint = _joint_review(player, eligible_choices, plan.get('joint'), as_of, observations) if plan else None
+        if plan and joint is None:
+            joint = _joint_review(player, eligible_choices, plan.get('joint'), as_of, observations)
         result.at[i, 'agreement_evidence_json'] = json.dumps(
             {'observations': observations, 'lanes': reviews,
              **({'joint_review': joint} if joint else {}),
@@ -592,7 +620,9 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 result.at[i, 'projection_warning'] = ''
                 result.at[i, 'projection_method'] = 'Joint reviewed expected production and workload'
                 result.at[i, 'blend_status'] = 'Reviewed points and minutes applied'
-                reason = 'Exact expected production and minutes supported by official role-rate history'
+                reason = ('Exact expected production and minutes supported by a separate paired rate reference'
+                          if 'rate_witness' in joint else
+                          'Exact expected production and minutes supported by official role-rate history')
             elif {'points', 'minutes'} <= set(choices) and (
                     (choices['points']['estimate'] - player.projected_fd_points)
                     * (choices['minutes']['estimate'] - player.projected_minutes) < 0):
