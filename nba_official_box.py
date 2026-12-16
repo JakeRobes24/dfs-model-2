@@ -8,6 +8,7 @@ from slate_import import player_key, team_code
 
 ET = ZoneInfo('America/New_York')
 FD_FIELDS = ('points', 'reboundsTotal', 'assists', 'steals', 'blocks', 'turnovers')
+EXPLICIT_NONPARTICIPATION = re.compile(r'^(?:DNP|DND)\b', re.I)
 
 
 def played_minutes(value, *, allow_zero=False):
@@ -36,7 +37,7 @@ def confirmed_dnp(player, *, inactive=False):
         return False
     explicit = (inactive or str(flag) == '0'
                 or player.get('status') == 'INACTIVE'
-                or bool(re.match(r'^DNP\b', str(player.get('comment', '')), re.I)))
+                or bool(EXPLICIT_NONPARTICIPATION.match(str(player.get('comment', '')))))
     return (explicit and str(flag) != '1'
             and (clock in ('', None) or played_minutes(clock, allow_zero=True) == 0)
             and all(field not in stats or (type(stats[field]) is int and stats[field] == 0)
@@ -69,7 +70,7 @@ def _validate_team(club, duration):
             raise ValueError('Invalid official player participation flag')
         if minutes:
             if (player.get('played') in ('0', 0) or player.get('status') == 'INACTIVE'
-                    or re.match(r'^DNP\b', str(player.get('comment', '')), re.I)):
+                    or EXPLICIT_NONPARTICIPATION.match(str(player.get('comment', '')))):
                 raise ValueError('Conflicting official player participation')
             if any(type(value) is not int or value < 0 for value in values):
                 raise ValueError('Missing or invalid official player scoring counts')

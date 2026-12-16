@@ -106,6 +106,7 @@ VERIFIED_CONTEST_ALIASES = {
     # Original Dec. 15 FanDuel team/game and NBA report/box identities.
     '138042-228106': ('POR', 'DEN/POR', ('yanghansen', 'hansenyang')),
     '138042-248952': ('SAS', 'CLE/SAS', ('tarrisreed', 'tarrisreedjr')),
+    '138042-84708': ('POR', 'DEN/POR', ('robertwilliams', 'robertwilliamsiii')),
 }
 
 
