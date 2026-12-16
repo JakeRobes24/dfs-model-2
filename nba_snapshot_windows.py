@@ -187,7 +187,7 @@ def reviewed_window(row, windows):
     return w
 
 
-def metric_time(row, metric, value_field):
+def metric_time(row, metric, value_field, *, cutoff=None):
     """Use a verified observation lower bound without inventing publication."""
     if row.get('timing_basis')=='observed_change_window':
         from nba_registered_provider import CAPABILITIES, family_for_provider_url
@@ -216,15 +216,16 @@ def metric_time(row, metric, value_field):
                 or row.get('slate_date') not in (None, '', slate_date)
                 or not re.fullmatch(r'[a-fA-F0-9]{64}', str(capture.get('sha256', '')))
                 or pd.isna(published) or pd.isna(seen) or published > seen
+                or cutoff is not None and seen > pd.Timestamp(cutoff)
                 or row.get('published_at') not in (None, '') and direct != published):
             return None
         return published
     return row.get('published_at', row.get('observed_at'))
 
 
-def point_time(row):
+def point_time(row, *, cutoff=None):
     """Native ordinary-point freshness; fallback still requires publication."""
-    return metric_time(row, 'points', 'points')
+    return metric_time(row, 'points', 'points', cutoff=cutoff)
 
 
 def apply_news_windows(windows,pool,notes,slate,cutoff):
