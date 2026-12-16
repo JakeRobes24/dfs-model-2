@@ -402,3 +402,30 @@ def test_scoped_nfl_missing_score_hold_keeps_rankings_provisional_and_cannot_hol
     blocked = optimize_reviewed_nfl(contest, daily, **args, scoped_missing_score_ids=[pid])
     assert blocked['status'] == 'blocked_by_incomplete_review'
     assert not blocked['candidates']
+
+
+def test_verified_team_defense_has_no_individual_activity_requirement():
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, players, _ = setup(sport_format='classic', position='DEF')
+    args['game_day_roster_evidence'] = [roster_row(player) for player in players if player['player_id'] != pid]
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    roster = {row['player_id']: row for row in result['review']['roster_review']['rows']}
+    assert roster[pid]['decision'] == 'verified_team_unit'
+    assert roster[pid]['latest_record_ids'] == []
+    effect, = reviewed_mean_effects(result)['players']
+    assert effect['native_mean_fd'] == 25.5
+    assert effect['optimizer_seats'][0]['slot'] == 'DEF'
+    args['game_day_roster_evidence'] = []
+    held = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert not held['candidates']
+    assert held['review']['reviewed_gap_evidence']['rejected_evidence'][0]['reason'] == 'requires_confirmed_active'
+
+
+def test_one_boards_upstream_is_the_other_boards_provider_family():
+    contest, daily, args, bundle, pid, _, _ = setup()
+    bundle['rows'][0]['projection_lineages'] = ['alpha original model']
+    bundle['rows'][1]['projection_lineages'] = ['alpha']
+    output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert output['review']['reviewed_gap_evidence']['rows'][pid]['decision'] == 'shared_projection_lineage'
+    assert not output['candidates']

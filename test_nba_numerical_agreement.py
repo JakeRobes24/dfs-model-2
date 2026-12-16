@@ -230,3 +230,42 @@ def test_common_forecast_normalization_preserves_provider_definition(metric, sta
     value = numerical_forecast_definition(metric, statistic, basis)
     assert (value['kind'], value['statistic'], value['availability_basis'], value['conditional_on_playing']) == (
         kind, statistic, basis, conditional)
+
+
+def test_explicit_expected_fd_label_is_a_mean_without_requiring_operator_relabeling():
+    refs = [reference(DFF, 32, forecast_statistic='expected_fd_points'), reference(ROTOGRINDERS, 34)]
+    row = review(refs)
+    assert row.agreement_weight == .40
+    assert row.adjusted_fd_points == pytest.approx(.60 * 31.2 + .40 * 33)
+    assert review([dict(refs[0], conditional_on_playing=True), refs[1]]).agreement_weight == 0
+
+
+def test_bound_capture_clocks_reach_strict_consensus_without_using_retrieval_as_publication():
+    from slate_research import points_consensus
+
+    first = reference(DFF, 32)
+    second = reference(ROTOGRINDERS, 34, published_at=None, retrieved_at=None,
+                       numerical_capture=dict(url=ROTOGRINDERS, sha256='a' * 64, published_at=PUBLISHED,
+                                              retrieved_at=FETCHED, slate_date=NOW.date().isoformat()))
+    assert points_consensus([first, second], [], NOW).loc[PLAYER, 'source_count'] == 2
+    for incompatible in (dict(published_at=None), dict(url=DFF), dict(retrieved_at='2026-11-25T22:01:00Z')):
+        bad = dict(second, numerical_capture=dict(second['numerical_capture'], **incompatible))
+        assert points_consensus([first, bad], [], NOW).loc[PLAYER, 'source_count'] == 1
+    assert points_consensus([first, dict(second, published_at=FETCHED)], [], NOW).loc[PLAYER, 'source_count'] == 1
+
+
+def test_new_evidence_scores_after_official_clearance_restores_daily():
+    pool, history, note = inputs()
+    pool = pool.assign(team='BOS', game='BOS@ATL', injury_flag='O')
+    official = dict(note('NBA', 'nba', None), official=True, status='available')
+    refs = [reference(DFF, 32), reference(ROTOGRINDERS, 34)]
+    strict, _ = score_slate(pool, history, [official], [], NOW)
+    experimental, _ = score_slate(pool, history, [official], [], NOW,
+                                  numerical_policy='agreement', agreement_points=refs)
+    assert strict.iloc[0].minutes_method == 'official_available_baseline'
+    assert experimental.iloc[0].agreement_strict_fd_points == pytest.approx(31.2)
+    assert experimental.iloc[0].adjusted_fd_points == pytest.approx(.60 * 31.2 + .40 * 33)
+    newer = dict(official, observed_at='2026-11-24T20:30:00Z')
+    pending, _ = score_slate(pool, history, [newer], [], NOW,
+                             numerical_policy='agreement', agreement_points=refs)
+    assert pending.iloc[0].agreement_weight == 0

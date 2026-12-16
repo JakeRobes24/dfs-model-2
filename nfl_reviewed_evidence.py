@@ -13,8 +13,8 @@ from nfl_daily_audit import game, norm, team
 from nfl_public_projection_reference import FOURFORFOUR_HTML, NFL_HTML_CAPTURES
 from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
-from nfl_roster_evidence import provisional_player
-from provider_identity import provider_family, upstream_key
+from nfl_roster_evidence import ROSTER_SELECTABLE, provisional_player
+from provider_identity import forecast_lineage_keys, provider_family, upstream_key
 from slate_execution import POLICY
 
 
@@ -270,7 +270,7 @@ def _gap_role_witness(decision, row, player, captures, status, freshness_start, 
     lineages = witness.get('projection_lineages')
     if (not isinstance(lineages, list) or not lineages or any(not nonempty(v) or _baseline_lineage(v)
             or norm(v) in {'unknown','unverified'} for v in lineages)
-            or set(map(upstream_key,lineages)) & set(map(upstream_key,row.get('projection_lineages',[])))):
+            or forecast_lineage_keys(witness, alternate['family']) & forecast_lineage_keys(row, primary['family'])):
         raise ValueError('candidate_gap_workload_witness_lineage_unverified')
     original = _value(alternate, player)
     if norm(original.get('provider_injury_note') or '') in {
@@ -362,7 +362,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                 raise ValueError('unknown_contest_player')
             if player['projection_fd'] is not None and pid not in baseline_reviews:
                 raise ValueError('baseline_score_already_available')
-            if status[pid] != 'confirmed_active':
+            if status[pid] not in ROSTER_SELECTABLE:
                 if not pre_report_provisional:
                     raise ValueError('requires_confirmed_active')
                 if not provisional_player(player, status[pid]):
@@ -416,7 +416,7 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             if len({(i['projection_fd'], i['source_origin'], i['source_record_id']) for i in items}) > 1:
                 conflict = True
             distinct.append(items[0])
-        lineages = [lineage for item in distinct for lineage in item['projection_lineages']]
+        lineages = [key for item in distinct for key in forecast_lineage_keys(item, item['source_family'])]
         shared_lineage = len(lineages) != len(set(lineages))
         samples = [value['projection_fd'] for value in distinct]
         spread = max(samples) - min(samples)

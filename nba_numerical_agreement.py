@@ -43,7 +43,8 @@ def _vote(row, channel, family, as_of, news, *, reviewed=False, gap_reparsed=Fal
     basis = _tag(row.get('projection_basis') or capture.get('projection_basis'))
     statistic = _tag(row.get('forecast_statistic') or capture.get('forecast_statistic'))
     definition = numerical_forecast_definition(channel, statistic or None, basis or None, row.get('conditional_on_playing'))
-    expectation = statistic in EXPECTATION or (reviewed and definition['kind'] == 'expected_mean')
+    expectation = (definition['kind'] == 'expected_mean' if channel == 'points'
+                   else statistic in EXPECTATION)
     explicit_publication = row.get('published_at')
     captured_publication = capture.get('published_at')
     published, retrieved, capture_time, direct_clock, captured_clock = publication_times(pd.Series([
@@ -432,11 +433,16 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                     if result.at[i, 'fallback_projection_applied']:
                         result.at[i, 'agreement_channel'] = 'points'
                         result.at[i, 'agreement_weight'] = float('nan')
-        elif player.minutes_method != 'DAILY_only_unverified':
+        elif (player.minutes_method not in {'DAILY_only_unverified', 'official_available_baseline'}
+              and not (player.minutes_method == 'provisional_corroborated_rotation'
+                       and (reviews['minutes'][0] or {}).get('method') == 'native_minutes_median'
+                       and 'Conflicting official starter' not in player.prelock_change)):
             reason = 'Existing minutes or status adjustment takes priority'
         else:
             choices = {channel: review for channel, (review, _) in reviews.items() if review is not None}
-            if {'points', 'minutes'} <= set(choices) and (
+            if 'Conflicting official starter' in player.prelock_change:
+                reason = 'Conflicting current role evidence'
+            elif {'points', 'minutes'} <= set(choices) and (
                     (choices['points']['estimate'] - player.projected_fd_points)
                     * (choices['minutes']['estimate'] - player.projected_minutes) < 0):
                 reason = 'Point and minute lanes imply opposing adjustments and require review'

@@ -1403,7 +1403,18 @@ POINT_SOURCE_GROUPS = {
 
 def points_consensus(projections, evidence, as_of, *, fallback=False):
     """Weight verified point estimates by recency and count each source family once."""
+    from nba_snapshot_windows import point_time
+
     frame = pd.DataFrame(projections)
+    if not frame.empty and not fallback:
+        frame['time'] = publication_times(pd.Series([point_time(row) for row in projections], index=frame.index))
+        # The bound capture may keep retrieval separately from the parsed row.
+        captures = frame.get('numerical_capture')
+        if captures is not None:
+            capture_times = captures.map(lambda item: item.get('retrieved_at') if isinstance(item, dict) else None)
+            direct = frame.get('retrieved_at', pd.Series(None, index=frame.index, dtype=object))
+            frame['retrieved_at'] = direct.where(direct.notna() & direct.ne(''), capture_times)
+            frame = frame.loc[retrieval_review(frame.assign(retrieved_at=capture_times), frame.time, as_of).eq('')]
     columns = ['points', 'observed_at', 'source', 'source_count', 'spread', 'detail', 'inputs_json', 'propsims_distribution_json']
     if 'forecast_statistic' in frame:
         from nba_numerical_agreement import PUBLISHED_FD_PROJECTION
@@ -1428,12 +1439,8 @@ def points_consensus(projections, evidence, as_of, *, fallback=False):
         from nba_registered_provider import family_for_provider_url
         additional = frame.registered_review_family.eq(frame.source.map(family_for_provider_url)) & frame.get('reviewed_capture',pd.Series(None,index=frame.index)).map(lambda x:isinstance(x,dict))
         frame.loc[additional,'family'] = frame.loc[additional,'registered_review_family']
-    from nba_snapshot_windows import point_time
-    frame['time'] = publication_times(frame['published_at'] if 'published_at' in frame else frame.observed_at)
-    if not fallback and 'timing_basis' in frame:
-        mask=frame.timing_basis.eq('observed_change_window')
-        if mask.any():
-            frame.loc[mask,'time']=publication_times(frame.loc[mask].apply(lambda r:point_time(r.to_dict()),axis=1))
+    if fallback:
+        frame['time'] = publication_times(frame.published_at)
     frame['points'] = pd.to_numeric(frame.points, errors='coerce')
     # Minutes are paired only when supplied alongside the same provider's points.
     frame['paired_minutes'] = pd.to_numeric(frame.get('paired_minutes', pd.Series(index=frame.index, dtype=float)), errors='coerce')
@@ -1522,10 +1529,13 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
     notes = []
     for item in evidence:
         row = dict(item)
-        if pd.notna(row.get('minutes')) and 'published_at' in row:
+        if pd.notna(row.get('minutes')) and ('published_at' in row or 'numerical_capture' in row):
             from nba_snapshot_windows import metric_time
 
             row['observed_at'] = metric_time(row, 'minutes', 'minutes')
+            capture = row.get('numerical_capture')
+            if isinstance(capture, dict) and not row.get('retrieved_at'):
+                row['retrieved_at'] = capture.get('retrieved_at')
         # Legacy notes without a basis retain their earlier contract; explicit
         # conditional or unknown bases must survive to the numerical review.
         row['explicit_numeric_basis'] = 'projection_basis' in row

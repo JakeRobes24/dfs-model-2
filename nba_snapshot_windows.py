@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 from base64 import b64decode
 import math
+import re
 import pandas as pd
 from evidence import publication_times
 from nba_reference_intake import METRICS
@@ -201,7 +202,24 @@ def metric_time(row, metric, value_field):
             and w.get('fanduel_id')==row.get('fanduel_id') and w.get('source')==row.get('source')):
             return w.get('lower_bound')
         return None
-    return row.get('published_at',row.get('observed_at'))
+    capture = row.get('numerical_capture')
+    if isinstance(capture, dict) and capture.get('published_at') not in (None, ''):
+        from slate_research import NBA_HOUSE
+
+        url = row.get('source')
+        slate_date = capture.get('slate_date')
+        expected_url = f'{NBA_HOUSE}/{slate_date}' if url == NBA_HOUSE else url
+        published, seen, direct = publication_times(pd.Series([
+            capture.get('published_at'), capture.get('retrieved_at'), row.get('published_at'),
+        ]))
+        if (not expected_url or capture.get('url') != expected_url
+                or row.get('slate_date') not in (None, '', slate_date)
+                or not re.fullmatch(r'[a-fA-F0-9]{64}', str(capture.get('sha256', '')))
+                or pd.isna(published) or pd.isna(seen) or published > seen
+                or row.get('published_at') not in (None, '') and direct != published):
+            return None
+        return published
+    return row.get('published_at', row.get('observed_at'))
 
 
 def point_time(row):
