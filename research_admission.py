@@ -46,7 +46,7 @@ def compatible_group(records, review, *, record_id, value, basis, family):
         return records, None
     details = {str(name): [record_id(row) for row in items] for name, items in groups.items()}
     hold = dict(disposition='hold', groups=details)
-    if not operator_review(review, ('comparability_evidence', 'role_evidence')):
+    if ('unclassified' in groups or not operator_review(review, ('comparability_evidence', 'role_evidence'))):
         return [], dict(hold, reason='Mixed definitions require an explicit comparable-group review')
     group = groups.get(review.get('basis'), [])
     others = [row for row in records if row not in group]

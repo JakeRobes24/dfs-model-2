@@ -336,7 +336,8 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
     if not all(row['documented_expectation'] for row in votes):
         weight = min(weight, UNDOCUMENTED)
     return dict(estimate=estimate, weight=weight, spread=spread, votes=votes,
-                **({'review_band': band} if opt_in else {})), ''
+                **({'review_band': band} if opt_in else {}),
+                **({'group_reconciliation': group_trace} if group_trace else {})), ''
 
 
 def _candidate_group(votes, candidate):

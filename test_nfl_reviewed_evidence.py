@@ -465,3 +465,30 @@ def test_one_boards_upstream_is_the_other_boards_provider_family():
     output = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
     assert output['review']['reviewed_gap_evidence']['rows'][pid]['decision'] == 'shared_projection_lineage'
     assert not output['candidates']
+
+
+@pytest.mark.parametrize(('second','explicit','expected'), [(17, True, 15.5), (17, False, 12), (20, True, 12)])
+def test_admission_v1_published_moderate_requires_exact_separate_reviews(second, explicit, expected):
+    from research_admission import VERSION
+
+    contest, daily, args, bundle, pid, _, row = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,12,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    bundle['captures'], bundle['rows'] = map(list, zip(published_source(args, row, 'alpha', 14),
+                                                      published_source(args, row, 'beta', second)))
+    hashes = [r['capture_sha256'] for r in bundle['rows']]
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=12, decision='use_reviewed_projection',
+        reviewer='Control', reason='Existing baseline', source_record_ids=hashes,
+        daily_conflict_evidence='Separate opportunity review' if explicit else '')]
+    bundle['moderate_reviews'] = [dict(player_id=pid, reviewer='Control', reason='Independent comparable boards',
+        source_record_ids=hashes, disagreement_evidence='Reviewed within-role differences')] if explicit else []
+    default = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    assert next(p['projection_fd'] for p in default['review']['accepted_players'] if p['player_id']==pid) == 12
+    bundle['admission_policy'] = dict(version=VERSION, reviews={})
+    candidate = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    score = next(p for p in candidate['review']['accepted_players'] if p['player_id']==pid)
+    assert score['projection_fd'] == expected
+    if expected != 12:
+        assert score['score_origin'] == 'reviewed_published_projection_baseline'
+        assert set(score['score_source_record_ids']) == set(hashes)
+        assert pid in candidate['candidates'][0]['player_ids']
