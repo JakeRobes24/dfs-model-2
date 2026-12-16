@@ -75,3 +75,14 @@ def test_bounded_nba_workload_honors_independence_and_original_clock():
     for witness in (dict(minutes, reason='Stale publication'), dict(minutes, gap_review_reparsed=False),
                     dict(minutes, review=dict(minutes['review'], projection_lineages=['a']))):
         assert _review([row],24,5,opt_in=True,channel='points',player=player,candidate=plan,workload=[witness])[0] is None
+
+
+def test_candidate_minutes_median_corroborates_without_becoming_workload_estimate():
+    expected = vote('a', 29.0, action='comparison')
+    minutes_median = dict(vote('b', 31.0, action='comparison'),
+                          statistic='overall_median', documented_expectation=False)
+    legacy, _ = _review([expected,minutes_median],28,6,opt_in=True,channel='minutes')
+    candidate, _ = _review([expected,minutes_median],28,6,opt_in=True,channel='minutes',candidate={})
+    assert legacy['estimate'] == 30
+    assert candidate['estimate'] == 29
+    assert candidate['votes'][1]['role'] == 'corroboration_only'

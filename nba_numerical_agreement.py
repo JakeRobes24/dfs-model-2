@@ -243,6 +243,10 @@ def _independent_votes(rows):
 
 def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None, candidate=None, workload=()):
     rows = [row for row in rows if (row.get('review') or {}).get('agreement_decision') != GAP_ROLE_REVIEW]
+    if candidate is not None and channel == 'minutes':
+        rows = [dict(row, role='corroboration_only')
+                if row.get('statistic') == 'overall_median' and row['reason'].startswith('Eligible')
+                else row for row in rows]
     retrieval = [row for row in rows if row['role']=='retrieval_reference']
     votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
@@ -590,6 +594,7 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 if weight == UNDOCUMENTED:
                     reason += ' with a documentation cap'
                 if any(vote['role'] == 'corroboration_only' for vote in chosen['votes']):
-                    reason += '. High-participation median used only to corroborate'
+                    reason += ('. Minutes median used only to corroborate' if candidate is not None and channel == 'minutes'
+                               else '. High-participation median used only to corroborate')
         result.at[i, 'agreement_reason'] = reason
     return result
