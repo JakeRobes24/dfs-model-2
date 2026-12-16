@@ -118,3 +118,121 @@ def preserve_pretip_starters(current, previous=None):
             retained[key] = dict(row, checked_at=current['checked_at'])
     return dict(source=current['source'], final_entry_certified=False,
                 teams=[retained[key] for key in sorted(retained)])
+
+
+def recover_injury_report(raw, authenticated_notes, slate, cutoff):
+    """Recover omitted rows from a PDF already attested by the original packet."""
+    from hashlib import sha256
+    from slate_research import injury_records, injury_report_timestamp
+
+    digest = sha256(raw).hexdigest()
+    observations = {(row.get('source'), row.get('published_at'), row.get('retrieved_at'))
+                    for row in authenticated_notes if row.get('official') is True and row.get('raw_sha256') == digest}
+    if len(observations) != 1:
+        raise ValueError('Original injury report is not uniquely attested by this packet.')
+    source, published, retrieved = next(iter(observations))
+    publication, retrieval = _timestamp(published), _timestamp(retrieved)
+    if not (publication is not None and retrieval is not None and publication <= retrieval <= cutoff
+            and injury_report_timestamp(source or '', slate, cutoff) == publication):
+        raise ValueError('Attested injury report lacks exact publication and retrieval before cutoff.')
+    return [dict(row, published_at=published, retrieved_at=retrieved, raw_sha256=digest,
+                 slate_date=slate.isoformat())
+            for row in injury_records(raw, slate, publication, source)]
+
+
+def availability_bulletin(pool, notes, schedule, *, slate, cutoff, started, starter_freshness,
+                          expected_starters=(), entered=()):
+    """Report explicit professional availability, roster flags and starter evidence for the whole slate."""
+    from slate_research import INJURY_HOST, player_key
+
+    games = {matchup_key(game) for game in pool.game}
+    allowed = OFFICIAL_OUT | {'available', 'probable', 'questionable', 'doubtful', 'gtd'}
+    relevant = []
+    seen = set()
+    for row in notes:
+        source, value = row.get('source'), (row.get('status') or '').strip().lower()
+        published = _timestamp(row.get('published_at') or row.get('observed_at'))
+        retrieved = _timestamp(row.get('retrieved_at') or row.get('observed_at'))
+        game = matchup_key(game_code(row.get('game')))
+        if not (isinstance(source, str) and source and value in allowed and game
+                and published is not None and retrieved is not None and published <= retrieved <= cutoff
+                and (row.get('slate_date') or slate.isoformat()) == slate.isoformat()):
+            continue
+        key = (player_key(row.get('player', '')), row.get('team'), game, source, value, published)
+        if key in seen:
+            continue
+        seen.add(key)
+        relevant.append(dict(row, status=value, bulletin_row=len(relevant), matchup=game,
+                             publication=published.isoformat(), retrieval=retrieved.isoformat(),
+                             authority='official_league' if row.get('official') is True
+                             and source.startswith(INJURY_HOST + '/') else 'advisory'))
+    mapped = {row['bulletin_row']: row['fanduel_id'] for row in match_public(pool, relevant, slate=slate)}
+    by_id, unmatched, out_of_scope = defaultdict(list), [], []
+    for capture in relevant:
+        pid = mapped.get(capture['bulletin_row'])
+        info = {key: capture.get(key) for key in ('player', 'team', 'game', 'status', 'source', 'publication',
+                                                 'retrieval', 'raw_sha256', 'authority')}
+        if capture['matchup'] not in games:
+            out_of_scope.append(info)
+        elif not pid:
+            unmatched.append(info)
+        else:
+            by_id[pid].append(info)
+
+    players, states = [], {}
+    for row in pool.itertuples():
+        reports = by_id[row.fanduel_id]
+        official = [item for item in reports if item['authority'] == 'official_league']
+        newest_time = max((_timestamp(item['publication']) for item in official), default=None)
+        newest = [item for item in official if _timestamp(item['publication']) == newest_time]
+        statuses = {item['status'] for item in newest}
+        value = ('conflicting_official' if len(statuses) > 1 else
+                 next(iter(statuses), 'unknown'))
+        advisory = {}
+        for item in sorted(reports, key=lambda item: _timestamp(item['publication'])):
+            if item['authority'] == 'advisory':
+                advisory[item['source']] = item
+        disagreement = [item for item in advisory.values()
+                        if value != 'unknown' and item['status'] not in statuses]
+        flagged = {'O': 'out', 'OUT': 'out', 'Q': 'questionable', 'D': 'doubtful',
+                   'GTD': 'gtd'}.get(row.injury_flag)
+        states[row.fanduel_id] = value
+        game = matchup_key(row.game)
+        players.append(dict(fanduel_id=row.fanduel_id, player=row.fanduel_name, team=row.team, game=row.game,
+                            official_status=value, latest_official=newest, advisory=list(advisory.values()),
+                            advisory_conflicts=disagreement, contest_flag=flagged,
+                            contest_flag_conflict=bool(flagged and statuses and flagged not in statuses),
+                            no_current_league_confirmation=(newest_time is None or
+                                cutoff - newest_time > timedelta(hours=6)),
+                            prior_report_count=len(official) - len(newest), locked=game in started,
+                            daily_identity=row.identity_match))
+    starter_scope = audit_starters(pool.assign(prelock_status=pool.fanduel_id.map(states)),
+                                   notes, schedule, slate=slate, checked_at=cutoff,
+                                   freshness_minutes=starter_freshness)
+    expected = []
+    for row in expected_starters:
+        when = _timestamp(row.get('retrieved_at'))
+        if (when is not None and cutoff - timedelta(minutes=starter_freshness) <= when <= cutoff
+                and matchup_key(row.get('game', '')) in games
+                and row.get('slate_date') == slate.isoformat()):
+            expected.append({**row, 'confirmed': False})
+    roster = {row['fanduel_id']: row for row in players}
+    known_entries = []
+    for row in entered:
+        player = roster.get(row['fanduel_id'])
+        if player is None:
+            raise ValueError('Availability entry contains an unknown contest ID.')
+        known_entries.append(dict(row, locked=player['locked'], official_status=player['official_status'],
+                                  contest_flag=player['contest_flag'],
+                                  availability_review=player['official_status'] in
+                                      (OFFICIAL_OUT | {'doubtful', 'questionable', 'conflicting_official'})
+                                      or bool(player['contest_flag_conflict'])))
+    return dict(slate_date=slate.isoformat(), cutoff=cutoff.isoformat(), players=players,
+                official_out=[r['fanduel_id'] for r in players if r['official_status'] in OFFICIAL_OUT],
+                uncertainty=[r['fanduel_id'] for r in players if r['official_status'] in
+                             {'questionable', 'doubtful', 'gtd', 'conflicting_official'}
+                             or r['contest_flag'] in {'questionable', 'doubtful', 'gtd'}],
+                reported_clears=[r['fanduel_id'] for r in players if r['official_status'] in {'available', 'probable'}],
+                unmatched_reports=unmatched, outside_contest_games=out_of_scope,
+                starters=starter_scope, expected_starters=expected,
+                supplied_entries=known_entries, implicit_active=False)

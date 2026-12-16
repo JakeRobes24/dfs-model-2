@@ -216,7 +216,7 @@ def public_fta_reference(slate, as_of, games):
 def render_reference_board(scored, rows, stamp, source, context, *, key_prefix=''):
     comparison = compare_reference(scored, rows)
     if comparison.empty:
-        st.info(f'{source} has no eligible players matched by name, game and FanDuel salary.')
+        st.info(f'{source} has no eligible exact matches within the contest.')
         return comparison
     publication = publication_times(pd.Series([stamp])).iloc[0]
     if pd.notna(publication):

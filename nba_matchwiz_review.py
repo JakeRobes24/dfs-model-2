@@ -37,7 +37,7 @@ def review_matchwiz(replay):
                 or note.get('fanduel_id') != row.fanduel_id
                 or team_code(note.get('team','')) != team_code(row.team)
                 or matchup_key(note.get('game','')) != matchup_key(row.game)
-                or player_key(note.get('player','')) not in contest_player_keys(row.fanduel_name,row.fanduel_id)):
+                or player_key(note.get('player','')) not in contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)):
             continue
         retrieved = timestamp(note.get('retrieved_at'))
         forecast = bounded(note.get('reference_minutes'),0,48)

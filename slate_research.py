@@ -90,6 +90,16 @@ def _retry_transient(load, url):
     return load(url)
 
 
+def injury_report_timestamp(url, slate, cutoff):
+    if not url.startswith(INJURY_HOST + '/'):
+        return None
+    match = REPORT_FILENAME.search(url)
+    if not match:
+        return None
+    stamp = datetime.strptime(' '.join(match.groups()), '%Y-%m-%d %I_%M%p').replace(tzinfo=ET)
+    return stamp if slate - timedelta(days=1) <= stamp.date() <= slate and stamp <= cutoff else None
+
+
 def report_links(html, slate, as_of):
     soup = BeautifulSoup(html, 'html.parser')
     reports = []
@@ -97,13 +107,8 @@ def report_links(html, slate, as_of):
         url = unquote(link['href'])
         if url.startswith('/referee/'):
             url = INJURY_HOST + url
-        if not url.startswith(INJURY_HOST + '/'):
-            continue
-        match = REPORT_FILENAME.search(url)
-        if not match:
-            continue
-        stamp = datetime.strptime(' '.join(match.groups()), '%Y-%m-%d %I_%M%p').replace(tzinfo=ET)
-        if slate - timedelta(days=1) <= stamp.date() <= slate and stamp <= as_of:
+        stamp = injury_report_timestamp(url, slate, as_of)
+        if stamp is not None:
             reports.append((stamp, url))
     return sorted(set(reports), reverse=True)
 
@@ -369,7 +374,7 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
     return annotated, status
 
 
-def rotowire_starter_research(slate, as_of):
+def rotowire_starter_research(slate, as_of, *, expected_sink=None):
     """Read the free lineups page without also requesting projected minutes."""
     if slate != as_of.astimezone(ET).date():
         raise ValueError('Live starters require today’s slate')
@@ -397,7 +402,9 @@ def rotowire_starter_research(slate, as_of):
             pretip_teams[team] = matchup
             roster = game.select_one(f'.lineup__list.{side}')
             declared = roster.select_one('.lineup__status.is-confirmed') if roster else None
-            if declared is None:
+            expected = (declared is None and roster is not None and
+                        roster.select_one('.lineup__status.is-expected') is not None)
+            if declared is None and (not expected or expected_sink is None):
                 continue
             starters = []
             for row in roster.find_all('li', recursive=False):
@@ -407,6 +414,11 @@ def rotowire_starter_research(slate, as_of):
                 if player:
                     starters.append(player['title'])
             if len(set(starters)) == len(starters) == 5:
+                if expected:
+                    expected_sink.extend(dict(player=name, team=team, game=matchup, source=RW_LINEUPS,
+                                              retrieved_at=retrieved.isoformat(), slate_date=slate.isoformat(),
+                                              raw_sha256=digest) for name in starters)
+                    continue
                 notes.extend(dict(player=name, team=team, game=matchup, source=RW_LINEUPS,
                                   independent_group='rotowire', observed_at=retrieved.isoformat(),
                                   retrieved_at=retrieved.isoformat(), official=True,
@@ -415,8 +427,8 @@ def rotowire_starter_research(slate, as_of):
     return notes, pretip_teams
 
 
-def rotowire_research(slate, as_of):
-    notes, pretip_teams = rotowire_starter_research(slate, as_of)
+def rotowire_research(slate, as_of, *, expected_sink=None):
+    notes, pretip_teams = rotowire_starter_research(slate, as_of, expected_sink=expected_sink)
     try:
         raw_minutes = fetch(RW_MINUTES)
         capture = _numerical_capture(raw_minutes, RW_MINUTES, slate)
@@ -932,8 +944,8 @@ def match_opponent_reference(pool, records):
             teams = row.game.split('@')
             if (len(teams) == 2 and len(set(teams)) == 2 and row.team in teams
                     and opponent in teams and opponent != row.team
-                    and row.salary == record['reference_salary']
-                    and key in contest_player_keys(row.fanduel_name, row.fanduel_id)):
+                    and row.salary == record.get('reference_salary')
+                    and key in contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)):
                 ids.append(row.fanduel_id)
         if len(ids) == 1:
             matches.append(dict(record, fanduel_id=ids[0]))
@@ -950,14 +962,20 @@ def compare_reference(pool, records):
                'adjusted_fd_points', 'adjusted_minutes']
     compared = pool[columns].merge(matches.drop_duplicates('fanduel_id', keep=False),
                                    on='fanduel_id', validate='one_to_one')
-    compared = compared.loc[compared.salary.eq(compared.reference_salary) & compared.eligible].copy()
-    compared['points_gap'] = (compared.reference_points - compared.adjusted_fd_points).round(2)
+    quoted_salary = pd.to_numeric(compared.get('reference_salary', pd.Series(index=compared.index, dtype=float)),
+                                  errors='coerce')
+    valid_salary = (~compared.reference_salary.notna() | compared.salary.eq(quoted_salary)
+                    if 'reference_salary' in compared else pd.Series(True, index=compared.index))
+    compared = compared.loc[valid_salary & compared.eligible].copy()
+    projection = pd.to_numeric(compared.get('reference_points', pd.Series(index=compared.index, dtype=float)),
+                               errors='coerce')
+    compared['points_gap'] = (projection - compared.adjusted_fd_points).round(2)
     compared['research_check'] = ''
-    missing = ~compared.projected_fd_points.gt(0) & compared.reference_points.gt(0)
+    missing = ~compared.projected_fd_points.gt(0) & projection.gt(0)
     compared.loc[missing, 'research_check'] = 'Missing DAILY projection'
     compared.loc[~missing & compared.points_gap.abs().ge(5), 'research_check'] = 'Review points gap'
     compared.loc[~missing & compared.points_gap.abs().le(3) & compared.adjusted_fd_points.gt(0)
-                 & compared.reference_points.gt(0), 'research_check'] = 'Supports model estimate'
+                 & projection.gt(0), 'research_check'] = 'Supports model estimate'
     if 'reference_minutes' in compared:
         compared['minutes_gap'] = (compared.reference_minutes - compared.adjusted_minutes).round(2)
         minute_gap = compared.minutes_gap.abs().ge(4)
@@ -1284,7 +1302,7 @@ def match_public(pool, records, *, slate=None):
     """Require a unique roster match and consistent date/ID metadata when supplied."""
     identities = {}
     for row in pool.itertuples():
-        for name in contest_player_keys(row.fanduel_name, row.fanduel_id):
+        for name in contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game):
             key = nba_roster_key(name, row.team, row.game)
             if key is not None:
                 identities.setdefault(key, []).append(row.fanduel_id)
@@ -1336,7 +1354,7 @@ def historical_context(pool, verified, rotations, slate):
         archive['minutes'] = archive.minutes.where(archive.minutes.notna(), pd.to_numeric(archive.actual_minutes, errors='coerce'))
         archive['suffix'] = archive.fanduel_id.str.extract(r'^\d+-(\d+)$')[0]
         archive['name_key'] = archive.name.map(player_key)
-    identities = [contest_player_keys(row.fanduel_name, row.fanduel_id) for row in pool.itertuples()]
+    identities = [contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game) for row in pool.itertuples()]
     name_counts = Counter(name for keys in identities for name in keys)
     records = []
     for player, keys in zip(pool.itertuples(), identities):

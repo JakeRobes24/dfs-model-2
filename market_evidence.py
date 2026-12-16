@@ -110,7 +110,7 @@ def player_market_evidence(events, slate, as_of, pool):
     """Return same-line two-way prop quotes keyed to unambiguous contest players."""
     identities = defaultdict(list)
     for player in pool.itertuples():
-        for name in contest_player_keys(player.fanduel_name, player.fanduel_id):
+        for name in contest_player_keys(player.fanduel_name, player.fanduel_id, team=player.team, game=player.game):
             identities[matchup_key(player.game), name].append(player)
     rows = defaultdict(list)
     for game, event in upcoming_markets(events, slate, as_of, set(pool.game)):

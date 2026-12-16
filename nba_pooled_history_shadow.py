@@ -44,7 +44,7 @@ def attach_pooled_history(pool, rotations, slate):
                 groups[raw['team'],player_key(raw['player'])].append(dict(raw,game_date=day.isoformat()))
         except (KeyError,ValueError,TypeError,AttributeError):
             continue
-    aliases=[contest_player_keys(r.fanduel_name,r.fanduel_id) for r in pool.itertuples()]
+    aliases=[contest_player_keys(r.fanduel_name, r.fanduel_id, team=r.team, game=r.game) for r in pool.itertuples()]
     counts=Counter((r.team,k) for r,keys in zip(pool.itertuples(),aliases) for k in keys)
     encoded=[]
     for r,keys in zip(pool.itertuples(),aliases):
@@ -82,7 +82,7 @@ def pooled_prediction(row,slate):
             return None
         ids={str(r.get('nba_id') or '') for r in logs}
         dates=[_day(r['game_date']) for r in logs]
-        aliases=contest_player_keys(row.fanduel_name,row.fanduel_id)
+        aliases=contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)
         if (len(ids)!=1 or not next(iter(ids)).isdigit() or dates!=sorted(set(dates))
                 or any(not slate-timedelta(days=30)<=d<slate for d in dates)
                 or (slate-dates[-1]).days>MAX_LATEST_AGE_DAYS):

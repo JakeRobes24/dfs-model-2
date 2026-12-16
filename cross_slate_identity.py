@@ -73,7 +73,7 @@ def contest_identity_review(sport, pool, observations, *, slate, cutoff):
         if not isinstance(pid, str) or not re.fullmatch(r'\d+-\d+', pid) or pid in contest_ids:
             raise ValueError('Use one authoritative pool with distinct contest identities.')
         contest_ids.add(pid)
-        keys = (contest_player_keys(row['player'], pid) if sport == 'NBA'
+        keys = (contest_player_keys(row['player'], pid, team=row['team'], game=row['game']) if sport == 'NBA'
                 else nfl_contest_name_keys(row))
         for name in keys:
             key = identity(name, row['team'], row['game'])

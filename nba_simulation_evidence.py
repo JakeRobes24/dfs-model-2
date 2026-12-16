@@ -87,16 +87,19 @@ def recover_draw_archive(receipt, raw):
     return out
 
 
-def simulation_evidence(receipt, outcomes, training):
-    if not set(TRAINING_FIELDS)<=set(training):
+def training_evidence_bytes(training):
+    if not set(TRAINING_FIELDS) <= set(training):
         raise ValueError('Exact simulation training fields are required')
+    prior = training[list(TRAINING_FIELDS)].to_csv(index=False).encode()
+    if len(prior) > 4 * 1024 * 1024:
+        raise ValueError('Simulation training evidence exceeds the checkpoint budget')
+    return prior
+
+
+def simulation_evidence(receipt, outcomes, training):
+    prior = training_evidence_bytes(training)
     raw=receipt.encode() if isinstance(receipt,str) else receipt
     draws,pairs=draw_archive(raw,outcomes)
-    # Preserve the ordered values actually presented to the simulator, not a
-    # reconstructed provider publication or a claim that all rows were accepted.
-    prior=training[list(TRAINING_FIELDS)].to_csv(index=False).encode()
-    if len(prior)>4*1024*1024:
-        raise ValueError('Simulation training evidence exceeds the checkpoint budget')
     pair_bytes=pairs.to_csv(index=False).encode()
     files={'nba_simulation.json':raw,'nba_simulation_draws.npz':draws,
            'nba_simulation_training.csv':prior,'nba_simulation_pairs.csv':pair_bytes}

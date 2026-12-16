@@ -117,7 +117,7 @@ def compare_results(pool, day, boxes, prior_scores):
     scoped = _scoped_finals(day, boxes)
     outcomes, finals = nba_outcomes(scoped.values())
     identities = [{nba_roster_key(result_name(name), row.team, row.game)
-                   for name in contest_player_keys(row.fanduel_name, row.fanduel_id)} - {None}
+                   for name in contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)} - {None}
                   for row in pool.itertuples()]
     counts = Counter(key for keys in identities for key in keys)
     matched = [{(person, outcome) for key in keys for person, outcome in outcomes.get(key, {}).items()}

@@ -45,7 +45,7 @@ def attach_window_inputs(pool, rotations, slate):
             histories[team,name].append(dict(raw,game_date=d.isoformat()))
         except (KeyError,ValueError,TypeError,AttributeError):
             continue
-    keys=[contest_player_keys(r.fanduel_name,r.fanduel_id) for r in pool.itertuples()]
+    keys=[contest_player_keys(r.fanduel_name, r.fanduel_id, team=r.team, game=r.game) for r in pool.itertuples()]
     counts=Counter((r.team,k) for r,aliases in zip(pool.itertuples(),keys) for k in aliases)
     encoded=[]
     for row,aliases in zip(pool.itertuples(),keys):
@@ -89,7 +89,7 @@ def _row_predictions(row, slate):
             return None
         ids={str(r.get('nba_id') or '') for r in logs}
         dates=[_day(r['game_date']) for r in logs]
-        aliases=contest_player_keys(row.fanduel_name,row.fanduel_id)
+        aliases=contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)
         if (len(ids)!=1 or not next(iter(ids)).isdigit() or dates!=sorted(set(dates))
             or any(not slate-timedelta(days=30)<=d<slate for d in dates)):
             return None

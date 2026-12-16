@@ -84,7 +84,7 @@ def _projection(row, day, starters):
         if not isinstance(rows, list) or len(rows) != 8 or not all(isinstance(r, dict) for r in rows):
             return None
         ids = {str(r.get('nba_id') or '') for r in rows}
-        names = contest_player_keys(row.fanduel_name, row.fanduel_id)
+        names = contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)
         if (len(ids) != 1 or not next(iter(ids)).isdigit()
                 or any(r['team'] != row.team or player_key(r['player']) not in names
                        or not (day - timedelta(days=30) <= date.fromisoformat(r['game_date']) < day)

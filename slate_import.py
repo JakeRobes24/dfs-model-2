@@ -102,22 +102,32 @@ VERIFIED_SUFFIX_ALIASES = {
 }
 
 
-def _verified_name_variants(fanduel_id):
+VERIFIED_CONTEST_ALIASES = {
+    # Original Dec. 15 FanDuel team/game and NBA report/box identities.
+    '138042-228106': ('POR', 'DEN/POR', ('yanghansen', 'hansenyang')),
+    '138042-248952': ('SAS', 'CLE/SAS', ('tarrisreed', 'tarrisreedjr')),
+}
+
+
+def _verified_name_variants(fanduel_id, team, game):
+    exact = VERIFIED_CONTEST_ALIASES.get(fanduel_id)
+    if exact is not None and (team_code(team), matchup_key(game_code(game))) == exact[:2]:
+        return exact[2]
     # December 7 exact original contest/DAILY pair; not a global player alias.
     scoped = {'137688-157847': ('treymurphy', 'treymurphyiii'),
               '137658-248954': ('dariusacuff', 'dariusacuffjr')}
     return scoped.get(fanduel_id, VERIFIED_SUFFIX_ALIASES.get(fanduel_id.rsplit('-', 1)[-1]))
 
 
-def contest_player_key(name, fanduel_id):
+def contest_player_key(name, fanduel_id, *, team=None, game=None):
     key = player_key(name)
-    alias = _verified_name_variants(fanduel_id)
+    alias = _verified_name_variants(fanduel_id, team, game)
     return alias[1] if alias and key in alias else key
 
 
-def contest_player_keys(name, fanduel_id):
+def contest_player_keys(name, fanduel_id, *, team=None, game=None):
     key = player_key(name)
-    alias = _verified_name_variants(fanduel_id)
+    alias = _verified_name_variants(fanduel_id, team, game)
     return set(alias) if alias and key in alias else {key}
 
 
@@ -208,11 +218,13 @@ def reconcile_exports(contest_raw, daily_raw):
             raise ValueError('Contest rows must have complete FanDuel NBA classic roster eligibility.')
     pool['salary'] = pool.salary.astype(int)
     matchups = pool.game.map(matchup_key)
-    canonical = [contest_player_key(name, pid) for name, pid in zip(pool.fanduel_name, pool.fanduel_id)]
+    canonical = [contest_player_key(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game)
+                 for row in pool.itertuples()]
     pool['daily_key'] = list(zip(canonical, pool.team, matchups))
     scoped_aliases = {(alias, key[1], key[2]): key
-                      for name, pid, key in zip(pool.fanduel_name, pool.fanduel_id, pool.daily_key)
-                      for alias in contest_player_keys(name, pid) if alias != key[0]}
+                      for row in pool.itertuples() for key in (row.daily_key,)
+                      for alias in contest_player_keys(row.fanduel_name, row.fanduel_id,
+                                                       team=row.team, game=row.game) if alias != key[0]}
     # A second contest player with the same short key makes the mapping ambiguous.
     pool['daily_key'] = pool.daily_key.map(lambda key: scoped_aliases.get(key, key))
     daily['daily_name'] = field(daily, 'Player')

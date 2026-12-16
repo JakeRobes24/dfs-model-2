@@ -1,5 +1,6 @@
 """Exact-ID, lock-aware direct swap planning. Does not place contest entries."""
 from functools import lru_cache
+from io import BytesIO
 from math import isfinite
 from model import (SLOTS, allowed_slots, is_single_game, optimizer_pool_report, point_multiplier,
                    reconcile_entered_lineup, roster_slots, slot_labels, slot_salary, validate_roster_teams)
@@ -187,3 +188,108 @@ def find_executable_layout(pool, before, after, closed_players=(), max_layouts=5
                 visit(prefix + (p,), used | {p})
     visit((), set())
     return best
+
+
+def final_seat_rows(pool, roster, *, lane, objective='adjusted_fd_points', closed_players=(),
+                    peers=(), max_overlap=7, exclude_uncertain=False, outcomes=None):
+    """Audit direct alternatives in the exact delivered order, subject to the lane's constraints."""
+    from hashlib import sha256
+    import json
+    import numpy as np
+
+    ordered = roster[['entry_slot', 'fanduel_id']].rename(columns={'entry_slot': 'slot'})
+    entries = reconcile_entered_lineup(pool, ordered)
+    labels = slot_labels(pool)
+    numbered = entries.assign(entry_slot=labels)
+    roster_hash = sha256(json.dumps(list(zip(labels, entries.fanduel_id, strict=True)),
+                                    separators=(',', ':')).encode()).hexdigest()
+    lookup = pool.set_index('fanduel_id')
+    ids = entries.fanduel_id.tolist()
+    peer_sets = [set(peer) for peer in peers]
+    closed = set(closed_players)
+    if any(len(set(ids) & peer) > max_overlap for peer in peer_sets):
+        raise ValueError('Delivered lineup conflicts with an exact peer roster.')
+    index, primary, sensitivity = outcomes if outcomes is not None else (None, None, None)
+    baseline_draws = []
+    if outcomes is not None:
+        ix = index.get_indexer(ids)
+        if (ix < 0).any():
+            raise ValueError('Delivered lineup is outside frozen simulation support.')
+        baseline_draws = [values[:, ix].sum(axis=1) for values in (primary, sensitivity)]
+    for pos, (label, outgoing) in enumerate(zip(labels, numbered.itertuples(), strict=True)):
+        pid = outgoing.fanduel_id
+        factor = point_multiplier(outgoing.slot)
+        base = lookup.loc[pid]
+        row = dict(lineup=int(roster.lineup.iloc[0]), lane=lane, entry_slot=label,
+                   out_id=pid, out_salary=int(outgoing.salary), out_team=base.team, out_game=base.game,
+                   locked=pid in closed, roster_sha256=roster_hash,
+                   objective=objective, out_objective=float(base[objective]) * factor,
+                   out_fd_points=float(outgoing.adjusted_fd_points),
+                   daily_fd_points=base.get('projected_fd_points'),
+                   daily_minutes=base.get('projected_minutes'),
+                   reviewed_minutes=base.get('adjusted_minutes'),
+                   minutes_method=base.get('minutes_method'),
+                   projection_method=base.get('projection_method'),
+                   agreement_channel=base.get('agreement_channel'),
+                   roster_salary=int(entries.salary.sum()), replacement_options=0)
+        if row['locked']:
+            yield dict(row, disposition='locked_no_replacement')
+            continue
+        options = direct_replacement_options(pool, ordered, label, closed, exclude_uncertain=exclude_uncertain)
+        retained = set(ids) - {pid}
+        legal = options.loc[options.in_id.map(lambda p: all(len((retained | {p}) & peer) <= max_overlap
+                                                           for peer in peer_sets)).astype(bool)]
+        ranked = [(float(lookup.at[p, objective]) * factor, p, int(salary))
+                  for p, salary in zip(legal.in_id, legal.in_salary, strict=True)
+                  if isfinite(float(lookup.at[p, objective]))]
+        if not ranked:
+            yield dict(row, disposition='no_legal_direct_alternative')
+            continue
+        value, alternate, salary = min(ranked, key=lambda entry: (-entry[0], entry[1]))
+        row.update(disposition='strongest_legal_direct_alternative', replacement_options=len(ranked),
+                   in_id=alternate, in_salary=salary, in_team=lookup.at[alternate, 'team'],
+                   in_game=lookup.at[alternate, 'game'], in_objective=value,
+                   alternative_salary=row['roster_salary'] - row['out_salary'] + salary,
+                   objective_delta=value - row['out_objective'])
+        if outcomes is not None:
+            replacement_index = index.get_indexer([alternate])[0]
+            if replacement_index < 0:
+                raise ValueError('Legal alternative is outside frozen simulation support.')
+            incoming_ids = ids.copy()
+            incoming_ids[pos] = alternate
+            incoming_ix = index.get_indexer(incoming_ids)
+            for label_seed, values, before in zip(('primary', 'heldout'), (primary, sensitivity),
+                                                  baseline_draws, strict=True):
+                after = values[:, incoming_ix].sum(axis=1)
+                row[label_seed + '_lineup_p90_delta'] = float(np.quantile(after, .90) - np.quantile(before, .90))
+        yield row
+
+
+def final_seat_report(rows, *, delivery, inputs, cutoff, started_games=()):
+    """Bind one row per actual roster seat to the delivered CSV and score inputs."""
+    from hashlib import sha256
+    import json
+    import pandas as pd
+
+    frame = pd.DataFrame(rows)
+    candidates = pd.read_csv(BytesIO(delivery), dtype={'fanduel_id': str})
+    if 'lineup' not in candidates:
+        candidates['lineup'] = 1
+    if 'entry_slot' not in candidates:
+        count = candidates.groupby('lineup', sort=False).cumcount()
+        labels = slot_labels(pd.DataFrame({'contest_format': ['single_game']})) if candidates.slot.eq('MVP').any() else LABELS
+        candidates['entry_slot'] = count.map(dict(enumerate(labels)))
+    expected = set(candidates[['lineup', 'entry_slot', 'fanduel_id']].itertuples(index=False, name=None))
+    actual = set(frame[['lineup', 'entry_slot', 'out_id']].itertuples(index=False, name=None))
+    if expected != actual or len(expected) != len(frame) or len(frame) != len(candidates):
+        raise ValueError('Final seat trace does not match each exact delivered lineup and slot.')
+    if 'lane' in candidates and set(candidates[['lineup', 'lane']].itertuples(index=False, name=None)) != set(
+            frame[['lineup', 'lane']].itertuples(index=False, name=None)):
+        raise ValueError('Final seat trace does not match the delivered lanes.')
+    detail = frame.to_csv(index=False).encode()
+    summary = dict(cutoff=cutoff, seats=len(frame), counts=frame.groupby('lane').size().to_dict(),
+                   dispositions=frame.disposition.value_counts().to_dict(), started_games=sorted(started_games),
+                   input_sha256=inputs, delivery_sha256=sha256(delivery).hexdigest(),
+                   audit_sha256=sha256(detail).hexdigest())
+    return {'nba_final_seat_challenges.csv': detail,
+            'nba_final_seat_verification.json': (json.dumps(summary, indent=2, sort_keys=True) + '\n').encode()}

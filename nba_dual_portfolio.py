@@ -1,4 +1,5 @@
 """Opt-in NBA regular and experimental portfolio using the native solver."""
+from collections import Counter
 from hashlib import sha256
 from io import BytesIO
 from itertools import combinations
@@ -11,6 +12,7 @@ from model import (is_single_game, optimize, optimizer_pool_report, reconcile_en
                    roster_overlap_cap, slot_labels, validate_roster_teams)
 from nba_scoring_inputs import replay_scoring_inputs
 from nba_simulation import simulate_nba
+from nba_swap_execution import final_seat_report, final_seat_rows
 from slate_execution import POLICY
 
 
@@ -23,7 +25,59 @@ def strict_scoring_receipt(agreement):
                        if key != 'numerical_policy' and not key.startswith('agreement_')}).encode()
 
 
-def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision):
+def _portfolio_scenarios(groups, lane_pools, solver, primary, sensitivity):
+    """Bounded native re-solves with fixed peer rosters and original common draws."""
+    rosters = {int(number): set(roster.fanduel_id) for number, roster in groups}
+    exposures = Counter(player for ids in rosters.values() for player in ids)
+    outcomes = (primary, sensitivity)
+
+    def portfolio_p90(outcome, members):
+        sums = [outcome.fd_points[:, outcome.fanduel_ids.get_indexer(sorted(ids))].sum(axis=1)
+                for ids in members]
+        return float(np.quantile(np.maximum.reduce(sums), .90))
+
+    before = [portfolio_p90(sample, rosters.values()) for sample in outcomes]
+    reports = []
+    for lineup, (pool, label, objective) in lane_pools.items():
+        initial = rosters[lineup]
+        peer = [ids for num, ids in rosters.items() if num != lineup]
+        known = pool.set_index('fanduel_id')
+        selectable = optimizer_pool_report(pool, exclude_uncertain=solver['exclude_uncertain'])
+        exact = set(selectable.loc[selectable.solver_decision.eq('selectable'), 'fanduel_id'])
+        premium = known.loc[sorted(exact - initial)].loc[lambda frame: frame.salary.ge(9000)]
+        forced = tuple(premium[objective].sort_values(ascending=False, kind='stable').index[:2])
+        omitted = tuple(sorted((pid for pid in initial if exposures[pid] > 1),
+                               key=lambda pid: (-exposures[pid], -known.at[pid, objective], pid))[:2])
+        for label_scenario, required, excluded in (('premium_pair', forced, ()), ('shared_pair', (), omitted)):
+            receipt = dict(lineup=lineup, lane=label, scenario=label_scenario,
+                           required_ids=list(required), excluded_ids=list(excluded),
+                           total_roster_objective=objective, lock_scope='verified_pre_tip')
+            if len(required or excluded) != 2:
+                reports.append(dict(receipt, status='insufficient_eligible_distinct_targets'))
+                continue
+            alternate = optimize(pool, number=1, max_overlap=solver['max_overlap'],
+                exclude_uncertain=solver['exclude_uncertain'], time_budget_seconds=3.0,
+                objective_column=objective, portfolio_rosters=peer,
+                required_players=required, excluded_players=excluded)
+            if alternate.empty or not alternate.solver_optimal.all() or not alternate.team_rules_verified.all():
+                reports.append(dict(receipt, status='no_certified_solution_within_budget'))
+                continue
+            ids = set(alternate.fanduel_id)
+            reconcile_entered_lineup(pool, alternate[['slot', 'fanduel_id']])
+            if (not set(required) <= ids or ids & set(excluded)
+                    or any(len(ids & other) > solver['max_overlap'] for other in peer)
+                    or not ids <= set(primary.fanduel_ids)):
+                raise ValueError('Portfolio scenario violates recorded native constraints.')
+            after = [portfolio_p90(sample, [*peer, ids]) for sample in outcomes]
+            delta = known.loc[sorted(ids), objective].sum() - known.loc[sorted(initial), objective].sum()
+            reports.append(dict(receipt, status='certified_legal_alternative', alternative_ids=sorted(ids),
+                                salary=int(alternate.salary.sum()), objective_delta=float(delta),
+                                primary_best_of_four_p90_delta=after[0] - before[0],
+                                heldout_best_of_four_p90_delta=after[1] - before[1]))
+    return reports
+
+
+def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision, include_final_audit=True):
     """Generate two strict mean and two agreement conditional-P85 candidates.
 
     The caller enforces live game locks. The exact frozen inputs are retained
@@ -116,7 +170,7 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
     binary = BytesIO()
     np.savez_compressed(binary, ids=primary.fanduel_ids.to_numpy(dtype=str), fd_points=primary.fd_points,
                         heldout_fd_points=sensitivity.fd_points)
-    return {'nba_portfolio_settings.json': (json.dumps(receipts, indent=2, sort_keys=True) + '\n').encode(),
+    artifacts = {'nba_portfolio_settings.json': (json.dumps(receipts, indent=2, sort_keys=True) + '\n').encode(),
             'nba_portfolio_candidates.csv': rosters.to_csv(index=False).encode(),
             'nba_portfolio_totals.csv': pd.DataFrame(totals).to_csv(index=False).encode(),
             'nba_portfolio_fanduel.csv': pd.DataFrame(upload, columns=ordered[0].slot).to_csv(index=False).encode(),
@@ -124,3 +178,40 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
             'nba_portfolio_draws.npz': binary.getvalue(),
             'nba_portfolio_strict_inputs.json': strict, 'nba_portfolio_agreement_inputs.json': agreement,
             'nba_portfolio_training.csv': training}
+
+    if include_final_audit:
+        audit = []
+        for number, roster in rosters.groupby('lineup', sort=True):
+            policy_pool, objective = ((regular, 'adjusted_fd_points') if number <= 2
+                                      else (weighted, 'experimental_objective'))
+            peers = [other.fanduel_id for idx, other in grouped if idx != number]
+            audit.extend(final_seat_rows(policy_pool, roster, lane=roster.lane.iloc[0], objective=objective,
+                         peers=peers, max_overlap=overlap, exclude_uncertain=solver['exclude_uncertain'],
+                         outcomes=(primary.fanduel_ids, primary.fd_points, sensitivity.fd_points)))
+        artifacts.update(final_seat_report(audit, delivery=artifacts['nba_portfolio_candidates.csv'],
+                                           inputs=receipts['input_sha256'], cutoff=common['as_of']))
+        lane_scores = []
+        fields = ['fanduel_id', 'fanduel_name', 'team', 'game', 'identity_match', 'import_issue',
+                  'projected_fd_points', 'projected_minutes', 'adjusted_fd_points', 'adjusted_minutes',
+                  'prelock_status', 'research_attention', 'projection_method', 'minutes_method',
+                  'projection_sources_json', 'prelock_minutes_sources_json', 'agreement_channel',
+                  'agreement_reason', 'agreement_evidence_json']
+        for lane, lane_pool in (('regular', regular), ('experimental', experimental)):
+            solver_decisions = optimizer_pool_report(lane_pool, exclude_uncertain=solver['exclude_uncertain'])
+            selected = rosters.loc[rosters.lane.eq(lane)].groupby('fanduel_id').apply(
+                lambda rows: json.dumps(list(zip(rows.lineup.map(int), rows.entry_slot, strict=True))),
+                include_groups=False) if not rosters.empty else pd.Series(dtype=str)
+            lane_receipt = lane_pool.reindex(columns=fields).assign(
+                lane=lane, solver_disposition=solver_decisions.solver_decision,
+                final_seats=lane_pool.fanduel_id.map(selected).fillna('[]'),
+                strict_fd_points=lane_pool.fanduel_id.map(regular.set_index('fanduel_id').adjusted_fd_points))
+            lane_scores.append(lane_receipt)
+        artifacts['nba_final_lane_scores.csv'] = pd.concat(lane_scores, ignore_index=True).to_csv(index=False).encode()
+        scenarios = _portfolio_scenarios(grouped,
+            {1: (regular, 'regular', 'adjusted_fd_points'),
+             3: (weighted, 'experimental', 'experimental_objective')}, solver, primary, sensitivity)
+        artifacts['nba_final_portfolio_scenarios.json'] = (json.dumps(dict(
+            policy_sha256=receipts['policy_sha256'], seeds=[seed, seed + 1], draws=count,
+            delivery_sha256=sha256(artifacts['nba_portfolio_candidates.csv']).hexdigest(),
+            scenarios=scenarios), indent=2, sort_keys=True) + '\n').encode()
+    return artifacts

@@ -131,7 +131,7 @@ def attach_position_component_shadow(pool, rotations, *, slate, as_of, tips, wor
         for tip in game_tips.values())
     pool_rows = list(pool.itertuples())
     pool_ids = set(pool.fanduel_id)
-    aliases = [contest_player_keys(row.fanduel_name, row.fanduel_id) for row in pool_rows]
+    aliases = [contest_player_keys(row.fanduel_name, row.fanduel_id, team=row.team, game=row.game) for row in pool_rows]
     counts = Counter((row.team, alias) for row, names in zip(pool_rows, aliases) for alias in names)
     boxes, minutes_by_id, probability_by_id = defaultdict(list), defaultdict(list), defaultdict(list)
     for record in rotations:

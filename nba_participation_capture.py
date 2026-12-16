@@ -57,7 +57,7 @@ def attach_participation_inputs(pool, rotations, slate):
         verified[team,rank] = (day.isoformat(),game,source,playing,explicit)
 
     players = list(pool.itertuples())
-    keys = [contest_player_keys(p.fanduel_name,p.fanduel_id) for p in players]
+    keys = [contest_player_keys(p.fanduel_name, p.fanduel_id, team=p.team, game=p.game) for p in players]
     users = Counter((p.team,alias) for p,aliases in zip(players,keys) for alias in aliases)
 
     def history(contest_player,aliases):
