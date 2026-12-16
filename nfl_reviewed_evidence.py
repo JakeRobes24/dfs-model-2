@@ -15,6 +15,7 @@ from nfl_projection_review import nonempty, stamp
 from nfl_reference_coverage import valid_points
 from nfl_roster_evidence import ROSTER_SELECTABLE, provisional_player
 from provider_identity import forecast_lineage_keys, provider_family, upstream_key
+from research_admission import compatible_group, load_policy, operator_review
 from slate_execution import POLICY
 
 
@@ -251,13 +252,14 @@ def _reviewed_value(row, player, captures, freshness_start, news_cutoff, *, gap_
 
 
 
-def _gap_role_witness(decision, row, player, captures, status, freshness_start, news_cutoff):
+def _gap_role_witness(decision, row, player, captures, status, freshness_start, news_cutoff, *, bounded=False):
     """An independent, dated, exact raw workload witness, not a second point vote.
 
     Trial zero/missing score review: current role must be corroborated; no
     assumption that retrieval time is a forecast update or availability is workload.
     """
-    if status != 'confirmed_active' or player['projection_fd'] not in (0, None):
+    daily = player['projection_fd']
+    if status != 'confirmed_active' or (not (daily is not None and daily > 0) if bounded else daily not in (0, None)):
         raise ValueError('candidate_gap_requires_confirmed_active_zero_or_missing_daily')
     witness = decision.get('role_witness') or {}
     if (witness.get('permission_reviewed') is not True or witness.get('independence_reviewed') is not True
@@ -312,6 +314,9 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
     if roster is None:
         raise ValueError('Reviewed NFL evidence requires explicit game-day roster evidence')
     players = {p['player_id']: p for p in audit['players']}
+    plans = load_policy(bundle.get('admission_policy'))
+    if plans is not None and plans.keys() - players.keys():
+        raise ValueError('Research admission review contains an unknown NFL player ID.')
     baseline_reviews = {}
     for decision in bundle.get('baseline_reviews', []):
         pid = decision.get('player_id')
@@ -372,10 +377,18 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             witness = (_gap_role_witness(baseline, row, player, captures, status[pid], freshness_start, news.get(key))
                        if baseline.get('decision') == 'use_gap_role_review' else None)
             reviewed = _reviewed_value(row, player, captures, freshness_start, news.get(key), gap_witness=witness, cutoff=cutoff)
+            if plans is not None and baseline.get('decision') == 'use_bounded_role_review':
+                bounded = plans.get(pid, {}).get('bounded')
+                if not operator_review(bounded, ('role_evidence',)) or bounded.get('forecast_id') != row['capture_sha256']:
+                    raise ValueError('bounded_role_requires_exact_forecast_and_workload_review')
+                reviewed['role_witness'] = _gap_role_witness(
+                    bounded, row, player, captures, status[pid], freshness_start, news.get(key), bounded=True)
             values[pid].append(reviewed)
         except (KeyError, TypeError, ValueError) as exc:
             reason = 'unknown_or_rejected_capture' if isinstance(exc, KeyError) else str(exc)
-            rejected.append(dict(player_id=pid, capture_sha256=row.get('capture_sha256'), reason=reason))
+            rejected.append(dict(player_id=pid, capture_sha256=row.get('capture_sha256'), reason=reason,
+                                 **({'last_material_event': news.get((player['team'], player['game'])).isoformat()}
+                                    if plans is not None and player and news.get((player['team'], player['game'])) else {})))
     approvals = {}
     for row in bundle.get('moderate_reviews', []):
         pid = row.get('player_id')
@@ -418,6 +431,14 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             distinct.append(items[0])
         lineages = [key for item in distinct for key in forecast_lineage_keys(item, item['source_family'])]
         shared_lineage = len(lineages) != len(set(lineages))
+        group_trace = None
+        if plans is not None and not conflict and not shared_lineage:
+            selected, group_trace = compatible_group(
+                distinct, plans.get(pid, {}).get('group'), record_id=lambda v: v['source_record_id'],
+                value=lambda v: v['projection_fd'], family=lambda v: v['source_family'],
+                basis=lambda v: 'published' if v.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic'] else 'expected')
+            if selected:
+                distinct = selected
         samples = [value['projection_fd'] for value in distinct]
         spread = max(samples) - min(samples)
         published_count = sum(item.get('forecast_statistic') == PUBLISHED_BASIS['forecast_statistic']
@@ -425,7 +446,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
         approval = approvals.get(pid)
         reviewed = approval and sorted(approval['source_record_ids']) == sorted(
             item['source_record_id'] for item in distinct)
-        decision = ('conflicting_or_duplicate_family' if conflict else
+        decision = ('candidate_forecast_group_hold' if group_trace and group_trace['disposition']=='hold' else
+                    'conflicting_or_duplicate_family' if conflict else
                     'shared_projection_lineage' if shared_lineage else
                     'insufficient_independent_families' if len(samples) < 2 else
                     'strong_agreement' if spread <= 2 else
@@ -440,15 +462,22 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
                 decision = ('published_projection_baseline_incompatible_forecast_definitions' if pid in baseline_reviews
                             else 'published_projection_gap_incompatible_forecast_definitions')
             elif pid in baseline_reviews:
-                decision = ('strong_published_projection_consensus' if spread <= 2 and
-                            baseline_reviews[pid]['decision'] == 'use_reviewed_projection' else
-                            'published_projection_requires_strong_agreement_and_daily_baseline')
+                baseline = baseline_reviews[pid]
+                moderate = (plans is not None and 2 < spread <= 4 and reviewed
+                            and nonempty(approval.get('disagreement_evidence'))
+                            and nonempty(baseline.get('daily_conflict_evidence')) and baseline['daily_fd'] > 0)
+                decision = ('reviewed_moderate_published_projection' if moderate and baseline['decision'] == 'use_reviewed_projection'
+                            else 'strong_published_projection_consensus' if spread <= 2
+                            and baseline['decision'] == 'use_reviewed_projection'
+                            else 'candidate_published_deep_requires_separate_review' if plans is not None and spread > 4
+                            else 'published_projection_requires_strong_agreement_and_daily_baseline')
             elif spread <= 2 or reviewed and nonempty(approval.get('disagreement_evidence')):
                 decision = 'reviewed_published_projection_gap'
             else:
                 decision = 'published_projection_gap_requires_documented_spread'
         qualified = decision in {'strong_agreement', 'moderate_agreement_reviewed', 'deeper_disagreement_reviewed',
-                                 'strong_published_projection_consensus', 'reviewed_published_projection_gap'}
+                                 'strong_published_projection_consensus', 'reviewed_published_projection_gap',
+                                 'reviewed_moderate_published_projection'}
         if pid in baseline_reviews:
             baseline = baseline_reviews[pid]
             expected_ids = sorted(item['source_record_id'] for item in distinct)
@@ -456,7 +485,8 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             if baseline['decision']=='use_bounded_role_review':
                 # Trial only; no new missing-baseline or positive-activity inference.
                 if (not conflict and not shared_lineage and len(distinct)==1 and status[pid]=='confirmed_active'
-                        and baseline['daily_fd']>0 and all(nonempty(baseline.get(k)) for k in
+                        and baseline['daily_fd']>0 and (plans is None or distinct[0].get('role_witness'))
+                        and all(nonempty(baseline.get(k)) for k in
                           ('daily_conflict_evidence','workload_evidence','role_support_evidence'))):
                     weight=.10 if published_count else .20
                     value=(1-weight)*baseline['daily_fd']+weight*samples[0]
@@ -474,12 +504,16 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
             elif qualified and baseline['daily_fd'] is not None and abs(value - baseline['daily_fd']) > 4 and not nonempty(
                     baseline.get('daily_conflict_evidence')):
                 decision, value = 'baseline_disagreement_requires_deeper_review', None
+            if plans is not None and baseline['daily_fd'] == 0 and baseline['decision'] != 'use_gap_role_review':
+                decision, value = 'zero_daily_requires_gap_role_review', None
             rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
+                             **({'group_reconciliation': group_trace, 'all_forecast_records': group} if group_trace else {}),
                              moderate_review=approval if reviewed else None, baseline_review=baseline,
                              reviewed_gap_fd=value if baseline['daily_fd'] is None else None,
                              reviewed_baseline_fd=value if baseline['daily_fd'] is not None else None)
             continue
         rows[pid] = dict(decision=decision, spread_fd=spread, source_records=distinct,
+                         **({'group_reconciliation': group_trace, 'all_forecast_records': group} if group_trace else {}),
                          moderate_review=approval if reviewed else None,
                          reviewed_gap_fd=median(samples) if qualified else None)
     return dict(rows=rows, rejected_evidence=rejected)

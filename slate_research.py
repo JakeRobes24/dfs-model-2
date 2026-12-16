@@ -1768,5 +1768,6 @@ def score_slate(pool, history, evidence, projections, as_of, *, manual_minutes=N
             slate_time, experimental_cutoff, max_point_gap=weights['point_consensus_max_disagreement'],
             families={'points': POINT_SOURCE_GROUPS, 'minutes': {
                 RW_MINUTES: 'rotowire', PROPSIMS: 'propsims', ROTOGRINDERS: 'rotogrinders', NBA_HOUSE: 'nba-house',
-            }}, reviewed_inputs=reviewed_inputs)
+            }}, reviewed_inputs=reviewed_inputs,
+            admission_policy=(agreement_review or {}).get('admission_policy'))
     return result, audit

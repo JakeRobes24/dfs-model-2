@@ -70,7 +70,7 @@ def _stamp(value):
 
 
 def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
-                            agreement_clockless=None, agreement_schedule=()):
+                            agreement_clockless=None, agreement_schedule=(), admission_candidate=False):
     """Convert actual reviewed rows to exact native evidence and audit every rejection.
 
     The reviewer must establish role basis, independent lineage and source timing;
@@ -101,6 +101,8 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         n=_number(value,0,48 if metric=='minutes' else 150)
         published_projection = r.get('forecast_statistic') == PUBLISHED_FD_PROJECTION
         action = review.get('agreement_decision')
+        raw_role_review = action == 'recover_missing_daily_role_review' or (
+            admission_candidate and action == 'bounded_role_review')
         comparable_review = (action in {'supersede_daily', 'recover_missing_daily', 'recover_missing_daily_role_review', 'bounded_role_review'} or
                              action in {'review_disagreement', 'review_deeper_disagreement'}
                              and bool(str(review.get('daily_conflict_evidence') or '').strip()))
@@ -165,7 +167,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
                     # The dated FTA preview is independently reparsed below.
                 except (ValueError, TypeError, KeyError, IndexError):
                     reason = 'Native workload review needs an exact reparsed original value and verified clock'
-            if not reason and action == 'recover_missing_daily_role_review':
+            if not reason and raw_role_review:
                 # Only original boards with a native exact reparser may enter this
                 # new gap-only path. Do not trust a typed value merely because a hash exists.
                 from slate_research import DFF, ROTOGRINDERS, parse_dff_capture, parse_rotogrinders_capture
@@ -233,7 +235,7 @@ def normalize_reviewed_rows(rows, pool, slate, cutoff, *, snapshot_windows=(),
         if reason: continue
         clean_capture={k:v for k,v in capture.items() if k!='payload_b64'}
         common=dict(fanduel_id=pid,player=r['player'],team=r['team'],game=r['game'],source=source,slate_date=slate.isoformat(),published_at=pub.isoformat(),observed_at=pub.isoformat(),retrieved_at=seen.isoformat(),projection_basis='unconditional',conditional_on_playing=False,registered_review_family=cap[1],numerical_capture=clean_capture,registered_review=review)
-        if action == 'recover_missing_daily_role_review':
+        if raw_role_review:
             common['gap_review_reparsed'] = True
         if window:
             common.update(published_at=None, observed_at=window['lower_bound'], timing_basis='observed_change_window',

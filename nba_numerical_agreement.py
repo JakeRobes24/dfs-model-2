@@ -11,6 +11,7 @@ from evidence import numerical_forecast_definition, publication_times
 from nba_missing_baseline import apply_reviewed_missing_baseline, usable_daily
 from prelock import independent_workload_median
 from provider_identity import deduplicate_forecasts, forecast_lineage_keys, upstream_key
+from research_admission import (compatible_group, exact_records, load_policy, operator_review, supported_rate)
 
 
 STRONG = 0.40
@@ -240,12 +241,17 @@ def _independent_votes(rows):
     return targets + witnesses, ''
 
 
-def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None):
+def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None, candidate=None, workload=()):
     rows = [row for row in rows if (row.get('review') or {}).get('agreement_decision') != GAP_ROLE_REVIEW]
     retrieval = [row for row in rows if row['role']=='retrieval_reference']
     votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
         return None, problem
+    group_trace = None
+    if candidate is not None and channel == 'points':
+        votes, group_trace = _candidate_group(votes, candidate)
+        if group_trace and group_trace['disposition'] == 'hold':
+            return None, group_trace['reason']
     targets = [row for row in votes if row['role'] == 'estimate']
     # Explicit candidate-only review. A real source plus native role/history
     # support is not a second forecast. The old weights remain trial constants.
@@ -256,9 +262,20 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None)
         if (review.get('agreement_decision')=='bounded_role_review' and role_supported
                 and _independent_review(targets, require_disagreement=False)
                 and all(str(review.get(k) or '').strip() for k in ('workload_evidence','daily_conflict_evidence'))):
+            if candidate is not None:
+                role = candidate.get('bounded')
+                witness = [v for v in workload if v.get('gap_review_reparsed') and v['documented_expectation']
+                           and v['reason'].startswith('Eligible') and v['capture_sha256'] != target['capture_sha256']
+                           and not forecast_lineage_keys(v, v['family']) & forecast_lineage_keys(target, target['family'])
+                           and operator_review(role, ('role_evidence',))
+                           and role.get('forecast_id') == target['capture_sha256']
+                           and role.get('workload_id') == v['capture_sha256']]
+                if not target.get('gap_review_reparsed') or len(witness) != 1:
+                    return None, 'Bounded use requires an independent exact dated workload capture'
             weight=REASONABLE if target['documented_expectation'] else UNDOCUMENTED
             return dict(estimate=target['value'],weight=weight,spread=0.,votes=targets,
-                        method='bounded_role_review',review_band='role_supported_single_source'), ''
+                        method='bounded_role_review',review_band='role_supported_single_source',
+                        **({'workload_witness': witness[0]} if candidate is not None else {})), ''
     if not targets or len(votes) < 2:
         if opt_in and channel == 'minutes' and player is not None and retrieval:
             valid = [row for row in retrieval if row['reason'].startswith('Eligible retrieval-only')]
@@ -281,7 +298,9 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None)
                              and row['documented_expectation'] for row in votes))
     accepted_disagreement = resolution == ('review_deeper_disagreement' if band == 'deeper_scrutiny'
                                            else 'review_disagreement')
-    if spread > 3 + 1e-9 and not native_median and not accepted_disagreement:
+    spread_review_required = (spread > 3 + 1e-9 or candidate is not None and band != 'strong'
+                              and all(v['documented_expectation'] or v.get('reviewed_published_projection') for v in votes))
+    if spread_review_required and not native_median and not accepted_disagreement:
         if opt_in:
             detail = ('Decent agreement requires documented reconciliation before scoring'
                       if band == 'decent_review' else 'Source disagreement requires deeper review')
@@ -305,7 +324,8 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None)
     if reviewed_replacement:
         return dict(estimate=estimate, weight=1.0, spread=spread, votes=votes,
                     method='reviewed_consensus', review_band=band,
-                    published_projection=published_projection, daily_conflict_reviewed=daily_conflict_reviewed), ''
+                    published_projection=published_projection, daily_conflict_reviewed=daily_conflict_reviewed,
+                    **({'group_reconciliation': group_trace} if group_trace else {})), ''
     if native_median:
         workload = independent_workload_median(values)
         if workload is None:
@@ -319,11 +339,26 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None)
                 **({'review_band': band} if opt_in else {})), ''
 
 
-def review_missing_points(rows):
+def _candidate_group(votes, candidate):
+    if len({bool(v.get('reviewed_published_projection')) for v in votes if v['role']=='estimate'}) <= 1:
+        return votes, None
+    return compatible_group(
+        votes, candidate.get('group'), record_id=lambda v: v['capture_sha256'], value=lambda v: v['value'],
+        basis=lambda v: ('published' if v.get('reviewed_published_projection') else
+                         'expected' if v['documented_expectation'] else 'unclassified'),
+        family=lambda v: v['family'])
+
+
+def review_missing_points(rows, *, candidate=None):
     """Qualify exact reviewed point votes before checking missing-baseline workload."""
     votes, problem = _independent_votes([row for row in rows if row['role']!='retrieval_reference'])
     if problem:
         return None, problem
+    group_trace = None
+    if candidate is not None:
+        votes, group_trace = _candidate_group(votes, candidate)
+        if group_trace and group_trace['disposition'] == 'hold':
+            return None, group_trace['reason']
     # One explicitly reviewed compatible forecast is not two point votes.
     # The missing-baseline applicator separately validates availability and workload.
     targets = [row for row in votes if row['role'] == 'estimate']
@@ -350,7 +385,8 @@ def review_missing_points(rows):
                    str(row['review'].get('disagreement_evidence') or '').strip() for row in votes):
             return None, 'Missing DAILY point disagreement requires an explicit source-spread review'
     return dict(estimate=float(median(values)), spread=spread, votes=votes, review_band=band,
-                published_projection=bool(votes[0].get('reviewed_published_projection'))), ''
+                published_projection=bool(votes[0].get('reviewed_published_projection')),
+                **({'group_reconciliation': group_trace} if group_trace else {})), ''
 
 
 def review_missing_workload(rows, *, gap_role_review=False):
@@ -367,8 +403,31 @@ def review_missing_workload(rows, *, gap_role_review=False):
     return supported, '' if supported else 'Missing DAILY needs current documented workload'
 
 
+def _joint_review(player, choices, review, as_of):
+    """Join authorized expected workload and production with official role-rate evidence."""
+    from nba_missing_baseline import _history
+
+    points, minutes = choices.get('points'), choices.get('minutes')
+    if (not operator_review(review, ('role_evidence', 'production_evidence'))
+            or not points or not minutes or points.get('published_projection')
+            or points.get('method') != 'reviewed_consensus'
+            or minutes.get('method') not in {'reviewed_consensus', 'native_minutes_median'}
+            or not all(v.get('documented_expectation') for item in (points, minutes) for v in item['votes'])
+            or not exact_records(review.get('point_ids'), [v['capture_sha256'] for v in points['votes']])
+            or not exact_records(review.get('minute_ids'), [v['capture_sha256'] for v in minutes['votes']])
+            or player.prelock_starter not in {'starter', 'bench'}):
+        return None
+    samples = _history(player.get('fallback_rate_history_json'), as_of, player.prelock_starter)
+    if (not supported_rate(samples, points['estimate'], minutes['estimate'])
+            or review.get('official_game_ids') != [row['game_id'] for row in samples]):
+        return None
+    return dict(points=points['estimate'], minutes=minutes['estimate'],
+                diagnostic_fd_per_minute=points['estimate']/minutes['estimate'],
+                rate_samples=samples, review=review)
+
+
 def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, families, max_point_gap,
-                              reviewed_inputs=None):
+                              reviewed_inputs=None, admission_policy=None):
     """Select one adjustment lane and preserve strict outputs and the evidence trail."""
     as_of = pd.Timestamp(as_of)
     checked = {'points': defaultdict(list), 'minutes': defaultdict(list)}
@@ -409,16 +468,24 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     result['agreement_evidence_json'] = '[]'
     eligible_baseline = usable_daily(result)
     opt_in = reviewed_inputs is not None
+    plans = load_policy(admission_policy)
+    if plans is not None and set(plans) - set(result.fanduel_id):
+        raise ValueError('Research admission review contains an unknown NBA player ID.')
     for i, player in result.iterrows():
         observations = {key: ledger.get(player.fanduel_id, []) for key, ledger in checked.items()}
+        plan = plans.get(player.fanduel_id, {}) if plans is not None else None
         reviews = {'points': _review(observations['points'], player.projected_fd_points, max_point_gap,
-                                    opt_in=opt_in, channel='points', player=player),
+                                    opt_in=opt_in, channel='points', player=player, candidate=plan,
+                                    workload=observations['minutes']),
                    'minutes': _review(observations['minutes'], player.projected_minutes, 6,
-                                     opt_in=opt_in, channel='minutes', player=player)} if eligible_baseline.at[i] else {}
+                                     opt_in=opt_in, channel='minutes', player=player, candidate=plan)} if eligible_baseline.at[i] else {}
         if not eligible_baseline.at[i] and not player.fallback_projection_applied and observations['points']:
-            reviews['points'] = review_missing_points(observations['points'])
+            reviews['points'] = review_missing_points(observations['points'], candidate=plan)
+        eligible_choices = {key: item for key, (item, _) in reviews.items() if item is not None}
+        joint = _joint_review(player, eligible_choices, plan.get('joint'), as_of) if plan else None
         result.at[i, 'agreement_evidence_json'] = json.dumps(
             {'observations': observations, 'lanes': reviews,
+             **({'joint_review': joint} if joint else {}),
              **({'reviewed_inputs': review_audit.get(player.fanduel_id, [])} if opt_in else {})},
             sort_keys=True)
         if not bool(player.eligible) or _tag(player.prelock_status) in UNCERTAIN or (_tag(player.prelock_status) != 'available' and _tag(player.injury_flag) in UNCERTAIN):
@@ -435,13 +502,24 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                         result.at[i, 'agreement_weight'] = float('nan')
         elif (player.minutes_method not in {'DAILY_only_unverified', 'official_available_baseline'}
               and not (player.minutes_method == 'provisional_corroborated_rotation'
-                       and (reviews['minutes'][0] or {}).get('method') == 'native_minutes_median'
+                       and (joint or (reviews['minutes'][0] or {}).get('method') == 'native_minutes_median')
                        and 'Conflicting official starter' not in player.prelock_change)):
             reason = 'Existing minutes or status adjustment takes priority'
         else:
             choices = {channel: review for channel, (review, _) in reviews.items() if review is not None}
             if 'Conflicting official starter' in player.prelock_change:
                 reason = 'Conflicting current role evidence'
+            elif joint:
+                result.at[i, 'adjusted_minutes'] = joint['minutes']
+                result.at[i, 'adjusted_fd_points'] = joint['points']
+                result.at[i, 'blended_fd_points'] = joint['points']
+                result.at[i, 'agreement_channel'] = 'points'
+                result.at[i, 'agreement_weight'] = 1.0
+                result.at[i, 'minutes_method'] = 'experimental_minutes_agreement'
+                result.at[i, 'projection_warning'] = ''
+                result.at[i, 'projection_method'] = 'Joint reviewed expected production and workload'
+                result.at[i, 'blend_status'] = 'Reviewed points and minutes applied'
+                reason = 'Exact expected production and minutes supported by official role-rate history'
             elif {'points', 'minutes'} <= set(choices) and (
                     (choices['points']['estimate'] - player.projected_fd_points)
                     * (choices['minutes']['estimate'] - player.projected_minutes) < 0):

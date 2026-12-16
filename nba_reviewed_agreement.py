@@ -115,5 +115,6 @@ def prepare_reviewed_agreement(packet, pool, slate, as_of, schedule):
             reason = str(exc)
         audit.append(dict({key:row.get(key) for key in columns},status=reason))
     notes, points, _, reviewed = normalize_reviewed_rows(
-        ordinary, pool, slate, cutoff, snapshot_windows=windows, agreement_clockless=matched, agreement_schedule=schedule)
+        ordinary, pool, slate, cutoff, snapshot_windows=windows, agreement_clockless=matched, agreement_schedule=schedule,
+        admission_candidate=packet.get('admission_policy') is not None)
     return notes + retrieval_notes, points, [*audit, *reviewed.to_dict('records')]
