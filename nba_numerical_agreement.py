@@ -484,6 +484,8 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                     result.at[i, 'agreement_channel'] = channel
                     result.at[i, 'agreement_weight'] = float('nan')
                     result.at[i, 'agreement_reason'] = 'Decent agreement applied with documented native minutes review'
+                    if player.minutes_method == 'provisional_corroborated_rotation':
+                        result.at[i, 'projection_warning'] = ''
                     continue
                 if channel == 'minutes':
                     minutes = (1 - weight) * player.projected_minutes + weight * estimate

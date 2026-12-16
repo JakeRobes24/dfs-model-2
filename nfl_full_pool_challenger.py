@@ -81,9 +81,13 @@ def reviewed_mean_effects(result):
         seats = [dict(candidate_id=candidate, slot=slot,
                       objective_fd=score['projection_fd'] * (1.5 if slot == 'MVP' else 1))
                  for candidate, slot in slots.get(pid, [])] if applied else []
-        semantic = ({'native_mean_fd': None, 'native_published_projection_fd': score['projection_fd']}
-                    if applied and score['score_origin'].startswith(('reviewed_published_projection_','candidate_role_supported_projection_'))
-                    else {'native_mean_fd': score['projection_fd'] if applied else None})
+        if applied and row['decision'] == 'candidate_bounded_role_review':
+            semantic = {'native_mean_fd': None, 'native_role_supported_fd': score['projection_fd']}
+        elif applied and score['score_origin'].startswith(('reviewed_published_projection_',
+                                                           'candidate_role_supported_projection_')):
+            semantic = {'native_mean_fd': None, 'native_published_projection_fd': score['projection_fd']}
+        else:
+            semantic = {'native_mean_fd': score['projection_fd'] if applied else None}
         effects.append(dict(player_id=pid, mean_review=row['decision'], source_records=row['source_records'],
                             original_daily_fd=original, reviewed_gap_fd=row['reviewed_gap_fd'],
                             reviewed_baseline_fd=row.get('reviewed_baseline_fd'),

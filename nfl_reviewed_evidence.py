@@ -436,12 +436,13 @@ def review_nfl_mean_gaps(audit, bundle, *, cutoff_utc, slate_date, roster_eviden
         if published_count and decision in {'strong_agreement', 'moderate_agreement_reviewed',
                                              'moderate_agreement_needs_review', 'deeper_disagreement_reviewed',
                                              'heightened_scrutiny_required'}:
-            if pid in baseline_reviews:
+            if published_count != len(distinct):
+                decision = ('published_projection_baseline_incompatible_forecast_definitions' if pid in baseline_reviews
+                            else 'published_projection_gap_incompatible_forecast_definitions')
+            elif pid in baseline_reviews:
                 decision = ('strong_published_projection_consensus' if spread <= 2 and
                             baseline_reviews[pid]['decision'] == 'use_reviewed_projection' else
                             'published_projection_requires_strong_agreement_and_daily_baseline')
-            elif published_count != len(distinct):
-                decision = 'published_projection_gap_incompatible_forecast_definitions'
             elif spread <= 2 or reviewed and nonempty(approval.get('disagreement_evidence')):
                 decision = 'reviewed_published_projection_gap'
             else:

@@ -101,7 +101,7 @@ def compare_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_da
             origin = ('reviewed_published_projection_baseline'
                       if new_review['decision'] == 'strong_published_projection_consensus'
                       else 'candidate_role_supported_projection_baseline'
-                      if new_review['decision'] == 'candidate_role_supported_gap'
+                      if new_review['decision'] in {'candidate_role_supported_gap', 'candidate_bounded_role_review'}
                       else 'reviewed_independent_mean_baseline')
             records = new_review['source_records']
             score_observed_at = max((record['observed_at'] for record in records), key=stamp)

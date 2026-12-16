@@ -277,6 +277,42 @@ def test_published_gap_cannot_use_expected_mean_as_a_second_published_vote():
         'published_projection_gap_incompatible_forecast_definitions')
 
 
+def test_published_baseline_requires_two_published_forecasts():
+    contest, daily, args, bundle, pid, _, row = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,23,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    bundle['captures'][-1], bundle['rows'][-1] = published_source(args, row, 'beta', 26)
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=23, decision='use_reviewed_projection',
+        reviewer='Control', reason='Check source comparability',
+        source_record_ids=[ref['capture_sha256'] for ref in bundle['rows']])]
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    review = result['review']['reviewed_gap_evidence']['rows'][pid]
+    assert review['decision'] == 'published_projection_baseline_incompatible_forecast_definitions'
+    assert len(review['source_records']) == 2
+    assert next(p for p in result['review']['accepted_players'] if p['player_id'] == pid)['projection_fd'] == 23
+
+
+def test_existing_bounded_role_review_preserves_its_own_score_provenance():
+    from nfl_full_pool_challenger import reviewed_mean_effects
+
+    contest, daily, args, bundle, pid, _, _ = setup()
+    daily += b'\nPlayer 6,KC,KC@BUF,6000,2,0/0,0,0,0,0,0,0,0,0,0,0,23,,,'
+    bundle['daily_sha256'] = args['daily_capture']['daily_sha256'] = digest(daily)
+    bundle['captures'] = bundle['captures'][:2]
+    bundle['rows'] = bundle['rows'][:1]
+    bundle['baseline_reviews'] = [dict(player_id=pid, daily_fd=23, decision='use_bounded_role_review',
+        reviewer='Control', reason='Existing bounded candidate workflow',
+        source_record_ids=[bundle['rows'][0]['capture_sha256']], daily_conflict_evidence='Current forecast differs',
+        workload_evidence='Verified workload', role_support_evidence='Independent current-role observations')]
+    result = optimize_reviewed_nfl(contest, daily, **args, reviewed_projection_evidence=bundle)
+    native = next(p for p in result['review']['accepted_players'] if p['player_id'] == pid)
+    assert native['score_origin'] == 'candidate_role_supported_projection_baseline'
+    assert native['projection_fd'] == pytest.approx(23.4)
+    evidence, = reviewed_mean_effects(result)['players']
+    assert evidence['native_mean_fd'] is None and evidence['native_role_supported_fd'] == pytest.approx(23.4)
+    assert evidence['optimizer_seats']
+
+
 @pytest.mark.parametrize(('difference', 'reviewed', 'expected'), [
     (2, False, 'strong_agreement'), (2.25, False, 'moderate_agreement_needs_review'),
     (3, False, 'moderate_agreement_needs_review'), (3, True, 'moderate_agreement_reviewed'),

@@ -154,6 +154,60 @@ def test_review_bands_keep_experimental_weights_and_route_eligible_workload(slat
         assert row.agreement_weight == 0
 
 
+@pytest.mark.parametrize('control', ['reviewed', 'unreviewed', 'official_out', 'native_minutes', 'opposing_points'])
+def test_reviewed_minutes_can_supersede_provisional_rotation_only(slate_inputs, control):
+    contest, daily, pool, player, schedule, history = slate_inputs
+    history = pd.DataFrame([dict(player=player.fanduel_name, season_mpg=None, last5_mpg=None,
+                                 last10_mpg=None, history_games=3, recent_mpg=34.)])
+    published = (NOW - timedelta(minutes=40)).isoformat()
+    retrieval = (NOW - timedelta(minutes=35)).isoformat()
+    point = dict(fanduel_id=player.fanduel_id, player=player.fanduel_name, team=player.team,
+                 game=player.game, source=DFF, points=54, observed_at=published,
+                 published_at=published, retrieved_at=retrieval, projection_basis='unconditional',
+                 forecast_statistic='expected_fd_points')
+    notes, agreement_points = [], []
+    if control == 'official_out':
+        notes.append(dict(fanduel_id=player.fanduel_id, source='NBA', official=True,
+                          status='out', observed_at=published, retrieved_at=retrieval))
+    if control == 'native_minutes':
+        for source, family in [(NBA_HOUSE, 'nba-house'), (RW_MINUTES, 'rotowire')]:
+            notes.append(dict(fanduel_id=player.fanduel_id, source=source, independent_group=family,
+                              minutes=32, observed_at=published, retrieved_at=retrieval, official=False))
+    if control == 'opposing_points':
+        agreement_points = [dict(point, points=47), dict(point, source=LINEUPEXPERTS_TODAY, points=48)]
+    method = 'bounded_agreement' if control == 'unreviewed' else 'native_minutes_median'
+    packet = workload_packet(slate_inputs, wire=37, method=method)
+    strict, _ = score_slate(pool, history, notes, [point], NOW, agreement_schedule=schedule)
+    result, _ = score_slate(pool, history, notes, [point], NOW, numerical_policy='agreement',
+                            agreement_review=packet, agreement_schedule=schedule,
+                            agreement_points=agreement_points)
+    original, adjusted = strict.iloc[0], result.iloc[0]
+    if control == 'official_out':
+        assert adjusted.prelock_status == 'out' and not adjusted.eligible
+    elif control == 'native_minutes':
+        assert original.minutes_method == adjusted.minutes_method == 'prelock_independent_consensus'
+        assert original.adjusted_minutes == adjusted.adjusted_minutes == 32
+    else:
+        assert original.minutes_method == 'provisional_corroborated_rotation'
+        assert original.adjusted_minutes == pytest.approx(30 + 4/3)
+    if control != 'reviewed':
+        assert adjusted.agreement_channel == ''
+        assert adjusted.adjusted_fd_points == original.adjusted_fd_points
+        if control == 'opposing_points':
+            assert 'opposing adjustments' in adjusted.agreement_reason
+        return
+    assert adjusted.agreement_strict_fd_points == original.adjusted_fd_points
+    assert adjusted.agreement_channel == 'minutes' and adjusted.adjusted_minutes == 35
+    assert adjusted.projection_warning == ''
+    expected = player.projected_fd_points * 35 / player.projected_minutes
+    assert adjusted.adjusted_fd_points == pytest.approx(expected)
+    votes = json.loads(adjusted.agreement_evidence_json)['lanes']['minutes'][0]['votes']
+    assert {v['capture_sha256'] for v in votes} == {r['numerical_capture']['sha256'] for r in packet['rows']}
+    candidates = optimize(result, number=2, max_overlap=7)
+    selected = candidates.loc[candidates.fanduel_id.eq(player.fanduel_id)]
+    assert len(selected) and selected.adjusted_fd_points.eq(round(expected, 2)).all()
+
+
 @pytest.mark.parametrize('problem', ['unchanged', 'stale', 'future', 'duplicate', 'wrong_team', 'wrong_game',
                                     'median', 'p85', 'conditional', 'unreliable', 'raw_mismatch'])
 def test_invalid_clockless_records_cannot_corroborate(slate_inputs, problem):
