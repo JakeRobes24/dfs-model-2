@@ -477,7 +477,8 @@ def _joint_review(player, choices, review, as_of, observations=None):
 
 def _joint_rate_witness(observations, points, minutes, witness):
     """Use a separate exact paired expected-score and workload reference as a feasibility check."""
-    if not operator_review(witness, ('production_evidence',)):
+    if not operator_review(witness, ('production_evidence',)) or not all(
+            re.fullmatch(r'[a-f0-9]{64}', str(witness.get(metric + '_id', ''))) for metric in ('points', 'minutes')):
         return None
     used_lineages = {key for choice in (points, minutes) for vote in choice['votes']
                      for key in forecast_lineage_keys(vote, vote['family'])}
@@ -490,7 +491,10 @@ def _joint_rate_witness(observations, points, minutes, witness):
         if len(exact) != 1:
             return None
         selected[metric] = exact[0]
-    if selected['points']['family'] != selected['minutes']['family']:
+    if (selected['points']['family'] != selected['minutes']['family']
+            or selected['points']['capture_sha256'] != selected['minutes']['capture_sha256']
+            and (not selected['points'].get('published_at')
+                 or selected['points']['published_at'] != selected['minutes'].get('published_at'))):
         return None
     return selected
 
