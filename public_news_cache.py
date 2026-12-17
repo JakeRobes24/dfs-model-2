@@ -35,7 +35,7 @@ def _write(path, state):
             temporary.unlink(missing_ok=True)
 
 
-def cached_observation(directory, key, cadence_seconds, capture, *, clock=None):
+def cached_observation(directory, key, cadence_seconds, capture, *, clock=None, respect_next_update=False):
     """Keep the last attempt, latest success and previous success in one atomic record."""
     import fcntl
 
@@ -58,6 +58,9 @@ def cached_observation(directory, key, cadence_seconds, capture, *, clock=None):
             if age < 0:
                 raise ValueError('Public news cache contains a future attempt.')
             if age < cadence_seconds:
+                return state
+            next_update = (state['current'] or {}).get('next_update_at')
+            if respect_next_update and next_update and now < _stamp(next_update):
                 return state
         # Save the attempt before network access, including interruption or timeout.
         state['attempt'] = {'attempted_at': now.isoformat(), 'outcome': 'interrupted'}

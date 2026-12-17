@@ -5,6 +5,7 @@ import csv
 from hashlib import sha256
 from io import StringIO
 import json
+from time import monotonic
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -57,7 +58,7 @@ def verified_kickoffs(raw, games, *, cutoff, first_lock, replay=False):
     return locks
 
 
-def schedule_csv(capture, games, slate):
+def schedule_events(capture, games, slate):
     """Reparse the original dated schedule kept in the authorized bridge packet."""
     if not isinstance(capture, dict) or capture.get('source') != ESPN_SCHEDULE.format(date=slate.replace('-', '')):
         raise ValueError('The bridge did not contain a verified NFL schedule for this date.')
@@ -68,9 +69,7 @@ def schedule_csv(capture, games, slate):
     if sha256(raw).hexdigest() != capture.get('sha256'):
         raise ValueError('Original schedule does not match its capture checksum.')
     received = stamp(capture['observed_at'])
-    output = StringIO(newline='')
-    writer = csv.writer(output)
-    writer.writerow(['game', 'kickoff_utc', 'source', 'observed_at'])
+    matches = []
     for event in json.loads(raw)['events']:
         competition, = event['competitions']
         teams = {row['homeAway']: row['team']['abbreviation'] for row in competition['competitors']}
@@ -83,6 +82,16 @@ def schedule_csv(capture, games, slate):
         if (kickoff.astimezone(ET).date().isoformat() != slate or stamp(competition['date']) != kickoff
                 or competition['status']['type']['state'] in {'in', 'post'} and kickoff > received):
             raise ValueError('Published schedule and game status disagree on the kickoff.')
+        matches.append((matchup, kickoff, competition))
+    return received, matches
+
+
+def schedule_csv(capture, games, slate):
+    received, matches = schedule_events(capture, games, slate)
+    output = StringIO(newline='')
+    writer = csv.writer(output)
+    writer.writerow(['game', 'kickoff_utc', 'source', 'observed_at'])
+    for matchup, kickoff, _ in matches:
         writer.writerow([matchup, kickoff.isoformat(), capture['source'], received.isoformat()])
     return output.getvalue().encode()
 
@@ -100,7 +109,8 @@ def validate_roster(entries, players, cap):
     return salary
 
 
-def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, salary_cap, allow_provisional=False):
+def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, salary_cap,
+                 allow_provisional=False, work_deadline=None):
     """Freeze locked seats and reoptimize only the reviewed open-game pool."""
     players = {r['player_id']: r for r in original}
     before_salary = validate_roster(entries, players, salary_cap)
@@ -122,7 +132,10 @@ def propose_swap(original, refreshed, prior, *, entries, lock_times, cutoff, sal
     rows = [{**row, **{k: players[pid][k] for k in ('salary', 'team', 'game', 'roster_eligibility', 'positions')}}
             for pid, row in sorted(eligible.items())]
     fixed = {pid: slot.rstrip('123') for slot, pid in locked.items()}
-    result = _solve(rows, False, salary_cap, (), 8, set(), SETTINGS['review_solver_seconds'], fixed=fixed)
+    solver_seconds = SETTINGS['review_solver_seconds']
+    if work_deadline is not None:
+        solver_seconds = min(solver_seconds, work_deadline - monotonic())
+    result = _solve(rows, False, salary_cap, (), 8, set(), solver_seconds, fixed=fixed)
     if result['status'] != 'optimal':
         return dict(status='no_proven_legal_swap', solver_status=result['status'], locked_slots=locked,
                     unlocked_reviewed_players=len(current), changes=[])

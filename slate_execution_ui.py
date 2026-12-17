@@ -13,7 +13,7 @@ import streamlit as st
 
 from slate_execution import (CONFIG_BYTES, POLICY, checkpoint_key, checkpoint_scopes, entry_blockers, load_execution,
                              new_execution, pack, record, same_execution_inputs, save_execution, stage_report, unpack)
-from slate_execution_github import BRANCH, GitHubSlateStore
+from slate_execution_github import BRANCH, GitHubSlateStore, configured_github_store
 from slate_upload_session import NO_DAILY, SlateUpload
 
 
@@ -35,10 +35,8 @@ def _storage():
     from history_panel import owner_can_view_history
 
     owner = os.environ.get('DFS_HISTORY_OWNER_EMAIL', '').strip()
-    token = (os.environ.get('DFS_ACTIVE_SLATE_TOKEN', '').strip()
-             or os.environ.get('DFS_HISTORY_INTAKE_TOKEN', '').strip())
-    if owner and token and owner_can_view_history(owner, st.user):
-        return GitHubSlateStore(token)
+    if owner and owner_can_view_history(owner, st.user):
+        return configured_github_store()
     return None
 
 

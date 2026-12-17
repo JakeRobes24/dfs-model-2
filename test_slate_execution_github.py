@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from slate_execution import checkpoint_key, new_execution, pack
-from slate_execution_github import BRANCH, GitHubSlateStore
+from slate_execution_github import BRANCH, GitHubSlateStore, read_active_checkpoint, save_active_checkpoint
 from test_slate_execution_workflow import add, initial
 
 
@@ -66,9 +66,10 @@ def test_remote_checkpoint_exact_prior_candidate_and_concurrent_updates(contents
     store = GitHubSlateStore('test-only')
     scope = checkpoint_key(proven)
     assert store.recover(scope) == (None, None)
-    revision = store.save(proven, expected_revision=None)
+    revision = save_active_checkpoint(store, proven, None)
     assert store.scopes('NBA') == [scope] and store.scopes('NFL') == []
     assert store.recover(scope) == ((revision, proven), (revision, proven))
+    assert read_active_checkpoint(GitHubSlateStore('test-only'), scope) == (revision, proven)
 
     updated = add(proven, 'projection_review', 'scores.csv', b'reviewed fresh news')
     contents.fail_after_write = True

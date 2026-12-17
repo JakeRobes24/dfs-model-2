@@ -205,7 +205,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                           game_day_roster_evidence=None, focus_flex_ids=None,
                           reviewed_projection_evidence=None, scoped_missing_score_ids=None,
                           verified_snapshot_aliases=False, confirmed_active_scope=False,
-                          pre_report_provisional=False):
+                          pre_report_provisional=False, work_deadline=None):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
@@ -306,7 +306,10 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                                  'insufficient_confirmed_active_scored_pool')
         return out
     rows=_check_pool(report,single_game,held=held,pre_report_provisional=pre_report_provisional)
-    deadline=monotonic()+time_budget_seconds; prior=[]
+    deadline=monotonic()+time_budget_seconds
+    if work_deadline is not None:
+        deadline = min(deadline, work_deadline)
+    prior=[]
     for i in range(number):
         result=_solve(rows,single_game,salary_cap,prior,overlap,set(),deadline-monotonic())
         if 'entries' not in result:

@@ -4,10 +4,12 @@ from datetime import date
 from hashlib import sha1, sha256
 from http.client import HTTPException
 import json
+import os
 import re
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
+from execution_budget import request_timeout
 from history_snapshot import HISTORY_REPO_API, NoRedirect
 from slate_execution import checkpoint_key, has_proven_candidates, pack, same_execution_inputs, unpack
 
@@ -16,6 +18,13 @@ BRANCH = 'active-slates-preview'
 MAX_REMOTE_BYTES = 32 * 1024 * 1024
 PREFIX = b'DFS-ACTIVE-1\n'
 FILENAME = re.compile(r'(\d{4}-\d{2}-\d{2})-(\d{1,12})\.zip')
+
+
+def configured_github_store(deadline=None):
+    """Use the same private store and secret names as the owner interface."""
+    token = (os.environ.get('DFS_ACTIVE_SLATE_TOKEN', '').strip()
+             or os.environ.get('DFS_HISTORY_INTAKE_TOKEN', '').strip())
+    return GitHubSlateStore(token, deadline=deadline) if token else None
 
 
 def _location(scope):
@@ -46,8 +55,9 @@ def _decode(raw, scope):
 class GitHubSlateStore:
     """Use one compare-and-swap Git file for the active and last proven revisions."""
 
-    def __init__(self, token):
+    def __init__(self, token, *, deadline=None):
         self.token = token
+        self.deadline = deadline
 
     def _request(self, location, *, method='GET', data=None, raw=False, limit=16 * 1024):
         headers = {'Authorization': f'Bearer {self.token}',
@@ -57,7 +67,8 @@ class GitHubSlateStore:
             data = json.dumps(data).encode()
         url = HISTORY_REPO_API + location
         try:
-            with build_opener(NoRedirect()).open(Request(url, data, headers, method=method), timeout=12) as response:
+            with build_opener(NoRedirect()).open(Request(url, data, headers, method=method),
+                                                 timeout=request_timeout(12, self.deadline)) as response:
                 result = response.read(limit + 1)
         except HTTPException as exc:
             raise OSError('Private storage connection ended before the response completed.') from exc
@@ -143,3 +154,23 @@ class GitHubSlateStore:
         if self._read(location) != raw:
             raise ValueError('Private active-slate save could not be verified. Recover the latest checkpoint before replacing it.')
         return revision
+
+
+def read_active_checkpoint(storage, key):
+    from slate_execution import load_execution
+
+    if isinstance(storage, GitHubSlateStore):
+        return storage.recover(key)[0]
+    return load_execution(storage, key)
+
+
+def save_active_checkpoint(storage, execution, previous):
+    from slate_execution import checkpoint_key, save_execution
+
+    expected = previous[0] if previous else None
+    if isinstance(storage, GitHubSlateStore):
+        return storage.save(execution, expected_revision=expected)
+    revision = save_execution(storage, execution, expected_revision=expected)
+    if read_active_checkpoint(storage, checkpoint_key(execution)) != (revision, execution):
+        raise ValueError('Active slate publication changed before readback.')
+    return revision

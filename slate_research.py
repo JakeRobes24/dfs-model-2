@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from hashlib import sha256
 from io import BytesIO
 from statistics import median
@@ -18,6 +18,7 @@ import pandas as pd
 import pdfplumber
 
 from cross_slate_identity import nba_roster_key
+from execution_budget import acquire_sources, acquired, request_timeout
 from model import consensus, norm
 from evidence import independent_forecasts, publication_times, unconditional_mask, validate_sources, retrieval_review
 from prelock import (official_changes, official_state_history, team_opportunity_changes, REQUIRED,
@@ -43,7 +44,7 @@ HISTORY_COLUMNS = ['player', 'season_mpg', 'last5_mpg', 'last10_mpg',
 
 def fetch(url):
     request = Request(url, headers={'User-Agent': 'DFS Model 2.0 research (+public NBA data)'})
-    with urlopen(request, timeout=5) as response:
+    with urlopen(request, timeout=request_timeout(5)) as response:
         data = response.read(6 * 1024 * 1024 + 1)
     if len(data) > 6 * 1024 * 1024:
         raise ValueError('Research response exceeds size limit')
@@ -206,8 +207,8 @@ def league_injuries(slate, as_of):
         except (OSError, ValueError, KeyError, TypeError):
             return []
 
-    with ThreadPoolExecutor(max_workers=4) as workers:
-        history = [group for group in workers.map(read_prior, reversed(earlier)) if group]
+    reports = acquire_sources([partial(read_prior, report) for report in reversed(earlier)], workers=4)
+    history = [group for future in reports if future is not None and (group := acquired(future))]
     if history:
         return [row for group in history for row in group] + rows, detail + f' · compared with {len(history)} earlier reports'
     return rows, detail
@@ -1205,7 +1206,8 @@ def drop_coverage_slate_reference(slate, contest_games, *, capture_sink=None):
     return archive_reference_rows(raw, URL, slate, records, capture_sink, capture=capture), None
 
 
-def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, include_lineupexperts=True, permitted_providers=None):
+def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, include_lineupexperts=True,
+                           permitted_providers=None, deadline=None):
     """Refresh public reference boards independently, without accepting scoring inputs."""
     from matchwiz_reference import matchwiz_reference
     from research_source_registry import NBA_REFERENCE_BOARDS
@@ -1238,18 +1240,17 @@ def get_reference_research(slate, as_of, contest_games, *, capture_sink=None, in
         jobs = tuple(job for job in jobs if job[0] in permitted)
     if not jobs:
         return boards, status
-    with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
-        futures = [workers.submit(job) for _, job in jobs]
-        for (name, _), future in zip(jobs, futures):
-            try:
-                result = future.result()
-                if not result[0]:
-                    status[name] = 'Reference checked: no public rows'
-                    continue
-                boards[name] = result
-                status[name] = f'Reference checked: {len(result[0])} returned rows; not scoring evidence'
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
-                status[name] = 'Reference ' + public_source_failure(exc)
+    futures = acquire_sources([job for _, job in jobs], deadline=deadline)
+    for (name, _), future in zip(jobs, futures):
+        try:
+            result = acquired(future)
+            if not result[0]:
+                status[name] = 'Reference checked: no public rows'
+                continue
+            boards[name] = result
+            status[name] = f'Reference checked: {len(result[0])} returned rows; not scoring evidence'
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            status[name] = 'Reference ' + public_source_failure(exc)
     return boards, status
 
 
@@ -1276,7 +1277,7 @@ def public_source_failure(error):
     return 'Unavailable: data or source format could not be validated'
 
 
-def get_public_research(slate, as_of, *, include_house=True):
+def get_public_research(slate, as_of, *, include_house=True, deadline=None):
     """Return evidence plus report-level status. Never infer an injury from an absent row."""
     jobs = [('NBA injury report', lambda: league_injuries(slate, as_of), []),
             ('RotoWire starters and minutes', lambda: rotowire_research(slate, as_of), []),
@@ -1287,15 +1288,14 @@ def get_public_research(slate, as_of, *, include_house=True):
     if not include_house:
         jobs = jobs[:-1]
     results, status = [], []
-    with ThreadPoolExecutor(max_workers=len(jobs)) as workers:
-        futures = [workers.submit(job) for _, job, _ in jobs]
-        for (label, _, empty), future in zip(jobs, futures):
-            try:
-                data, detail = future.result()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
-                data, detail = empty, public_source_failure(error)
-            results.append(data)
-            status.append((label, detail))
+    futures = acquire_sources([job for _, job, _ in jobs], deadline=deadline)
+    for (label, _, empty), future in zip(jobs, futures):
+        try:
+            data, detail = acquired(future)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+            data, detail = empty, public_source_failure(error)
+        results.append(data)
+        status.append((label, detail))
     injuries, starters, projections, *additional = results
     for minutes, points in additional:
         starters.extend(minutes)
