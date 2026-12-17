@@ -77,7 +77,8 @@ def _portfolio_scenarios(groups, lane_pools, solver, primary, sensitivity):
     return reports
 
 
-def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision, include_final_audit=True, include_delivery=True):
+def build_portfolio(contest, daily, slate, strict, agreement, training, *, revision,
+                    include_final_audit=True, include_delivery=True, deadline=None):
     """Generate two strict mean and two agreement conditional-P85 candidates.
 
     The caller enforces live game locks. The exact frozen inputs are retained
@@ -101,6 +102,15 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
     overlap = roster_overlap_cap(experimental, policy['max_overlap'])
     solver = dict(number=2, max_overlap=overlap, exclude_uncertain=policy['exclude_low_confidence'],
                   time_budget_seconds=policy['initial_solver_seconds'])
+    def remaining_solver_options():
+        if deadline is None:
+            return solver
+        from time import monotonic
+
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ValueError('The execution budget expired before a proven portfolio could be delivered.')
+        return dict(solver, time_budget_seconds=min(solver['time_budget_seconds'], remaining))
     selectable = optimizer_pool_report(experimental, exclude_uncertain=solver['exclude_uncertain'])
     support = experimental.loc[selectable.solver_decision.eq('selectable')].sort_values('fanduel_id')
     projections = support[['fanduel_id', 'adjusted_minutes', 'adjusted_fd_points']].rename(
@@ -115,11 +125,11 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
         + policy['reviewed_ceiling_weight'] * p85))
     weighted = experimental.merge(objectives[['fanduel_id', 'experimental_objective']],
                                   on='fanduel_id', how='left', validate='one_to_one')
-    primary_rosters = optimize(regular, **solver)
+    primary_rosters = optimize(regular, **remaining_solver_options())
     if primary_rosters.empty or primary_rosters.lineup.nunique() != 2 or not primary_rosters.solver_optimal.all():
         raise ValueError('The regular solve did not prove two legal lineups.')
     regular_sets = [set(roster.fanduel_id) for _, roster in primary_rosters.groupby('lineup')]
-    other_rosters = optimize(weighted, **solver, objective_column='experimental_objective',
+    other_rosters = optimize(weighted, **remaining_solver_options(), objective_column='experimental_objective',
                              portfolio_rosters=regular_sets)
     if other_rosters.empty or other_rosters.lineup.nunique() != 2 or not other_rosters.solver_optimal.all():
         raise ValueError('The experimental solve did not prove two legal lineups.')
