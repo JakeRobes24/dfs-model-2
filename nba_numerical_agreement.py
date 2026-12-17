@@ -290,25 +290,32 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
         if group_trace and group_trace['disposition'] == 'hold':
             return None, group_trace['reason']
     targets = [row for row in votes if row['role'] == 'estimate']
+    role = (candidate or {}).get('bounded')
+    directional = directional_review(votes, baseline) if candidate and channel == 'points' else None
+    references = [row for row in votes if row['role']=='corroboration_only']
+    signed_direction = (len(targets) == 1 and references and directional is not None
+                        and operator_review(role, ('role_evidence', 'directional_evidence', 'disagreement_evidence'))
+                        and exact_records(role.get('directional_witness_ids'), [r['capture_sha256'] for r in references]))
     # Explicit candidate-only review. A real source plus native role/history
     # support is not a second forecast. The old weights remain trial constants.
-    bounded_options = len(targets) == 1 and (len(votes) == 1 or candidate is not None and all(
+    bounded_options = len(targets) == 1 and (len(votes) == 1 or signed_direction or candidate is not None and all(
         row['role'] == 'corroboration_only' and abs(row['value'] - targets[0]['value']) <= 2
         for row in votes if row is not targets[0]))
     if opt_in and bounded_options and player is not None and (candidate is None or channel == 'points'):
         target=targets[0]; review=target.get('review') or {}
         history=_number(player.get('history_games'))
-        role = player.get('prelock_starter')
-        role_supported=(isfinite(history) and history>=3 or role=='starter'
-                        or candidate is not None and role=='bench')
+        current_role = player.get('prelock_starter')
+        role_supported=(isfinite(history) and history>=3 or current_role=='starter'
+                        or candidate is not None and current_role=='bench')
         if (review.get('agreement_decision')=='bounded_role_review' and role_supported
                 and _independent_review(targets, require_disagreement=False)
                 and all(str(review.get(k) or '').strip() for k in ('workload_evidence','daily_conflict_evidence'))):
             if candidate is not None:
-                role = candidate.get('bounded')
                 witness = [v for v in workload if v.get('gap_review_reparsed') and v['documented_expectation']
                            and v['reason'].startswith('Eligible') and v['capture_sha256'] != target['capture_sha256']
                            and not forecast_lineage_keys(v, v['family']) & forecast_lineage_keys(target, target['family'])
+                           and (not signed_direction or all(not forecast_lineage_keys(v, v['family']) &
+                               forecast_lineage_keys(ref, ref['family']) for ref in references))
                            and operator_review(role, ('role_evidence',))
                            and role.get('forecast_id') == target['capture_sha256']
                            and role.get('workload_id') == v['capture_sha256']]
@@ -317,6 +324,7 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
             weight=REASONABLE if target['documented_expectation'] else UNDOCUMENTED
             return dict(estimate=target['value'],weight=weight,spread=0.,votes=targets,
                         method='bounded_role_review',review_band='role_supported_single_source',
+                        **({'directional_review': directional} if signed_direction else {}),
                         **({'workload_witness': witness[0]} if candidate is not None else {})), ''
     if not targets or len(votes) < 2:
         if opt_in and channel == 'minutes' and player is not None and retrieval:
@@ -380,6 +388,25 @@ def _review(rows, baseline, max_gap, *, opt_in=False, channel=None, player=None,
     return dict(estimate=estimate, weight=weight, spread=spread, votes=votes,
                 **({'review_band': band} if opt_in else {}),
                 **({'group_reconciliation': group_trace} if group_trace else {})), ''
+
+
+def directional_review(rows, baseline):
+    """Triage independent same-side observations without voting across definitions."""
+    baseline = _number(baseline)
+    votes, problem = _independent_votes(rows)
+    if problem or not isfinite(baseline) or baseline <= 0 or len(votes) < 2:
+        return None
+    deltas = [row['value'] - baseline for row in votes]
+    if not all(delta > 0 for delta in deltas) and not all(delta < 0 for delta in deltas):
+        return None
+    spread = max(deltas) - min(deltas)
+    estimates = [row['value'] for row in votes if row['role']=='estimate']
+    return dict(direction='above' if deltas[0] > 0 else 'below', daily=baseline,
+                observed_spread=spread, review_band=agreement_band(spread),
+                estimate_spread=max(estimates)-min(estimates) if len(estimates)>1 else None,
+                records=[{k: row.get(k) for k in ('source', 'family', 'capture_sha256', 'role', 'statistic',
+                          'basis', 'value', 'published_at', 'retrieved_at')} | {'delta_from_daily': delta}
+                         for row,delta in zip(votes,deltas,strict=True)])
 
 
 def _candidate_group(votes, candidate):

@@ -152,6 +152,31 @@ def test_bounded_nba_workload_honors_independence_and_original_clock():
         assert _review([row],24,5,opt_in=True,channel='points',player=player,candidate=plan,workload=[witness])[0] is None
 
 
+@pytest.mark.parametrize('sign', [1, -1])
+def test_directional_corroboration_is_reviewable_without_becoming_a_vote(sign):
+    from nba_numerical_agreement import directional_review
+
+    target = dict(vote('a', 32+sign, published=True, action='bounded_role_review'), gap_review_reparsed=True)
+    target['review'].update(workload_evidence='Separate original workload', daily_conflict_evidence='Reviewed DAILY')
+    reference = dict(vote('b', 32+sign*7), role='corroboration_only', statistic='overall_median',
+                     documented_expectation=False)
+    workload = dict(vote('c', 31), gap_review_reparsed=True)
+    player = dict(history_games=3, prelock_starter='starter')
+    role = dict(reviewer='Control', reason='Exact role review', role_evidence='Current starter',
+                forecast_id='a'*64, workload_id='c'*64)
+    rows = [target, reference]
+    lead = directional_review(rows, 32)
+    assert lead['observed_spread']==6 and lead['estimate_spread'] is None
+    assert lead['direction']==('above' if sign > 0 else 'below')
+    assert directional_review([target, dict(reference, value=32-sign)], 32) is None
+    assert _review(rows,32,5,opt_in=True,channel='points',player=player,candidate={'bounded':role},workload=[workload])[0] is None
+    role.update(directional_witness_ids=['b'*64], directional_evidence='Both independent originals on same side',
+                disagreement_evidence='Median is a nonvoting reference; exact workload supports the estimate.')
+    accepted, _ = _review(rows,32,5,opt_in=True,channel='points',player=player,candidate={'bounded':role},workload=[workload])
+    assert accepted['votes']==[target] and accepted['estimate']==32+sign and accepted['weight']==.10
+    assert accepted['directional_review']['review_band']=='deeper_scrutiny'
+
+
 def test_candidate_minutes_median_corroborates_without_becoming_workload_estimate():
     expected = vote('a', 29.0, action='comparison')
     minutes_median = dict(vote('b', 31.0, action='comparison'),
