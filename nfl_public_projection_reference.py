@@ -2,8 +2,8 @@
 
 from collections import defaultdict
 from base64 import b64encode
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from hashlib import sha256
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -12,6 +12,7 @@ import re
 from bs4 import BeautifulSoup
 
 from cross_slate_identity import nfl_contest_name_keys
+from execution_budget import acquired, acquire_sources, request_timeout
 from nfl_daily_audit import TEAMS, game, norm, number, team
 from nfl_projection_review import stamp
 
@@ -166,7 +167,7 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
     def read(position):
         url = f'{PAGES}/{position.lower()}/{season}/week{week}'
         try:
-            with urlopen(Request(url, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+            with urlopen(Request(url, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=request_timeout(8)) as response:
                 if response.geturl() != url:
                     raise ValueError('Unexpected reference page redirect.')
                 page = response.read(MAX_HTML + 1)
@@ -183,23 +184,29 @@ def collect_4for4_reference(audit, *, season, week, cutoff_utc, now=None, includ
 
     scope = {k: audit[k] for k in ('contest_id', 'contest_sha256', 'daily_sha256')}
     coverage, matches, originals = [], defaultdict(list), []
-    with ThreadPoolExecutor(max_workers=len(POSITIONS)) as pool:
-        for position, url, published, observed, rows, status, page in pool.map(read, POSITIONS):
-            capture = {}
-            if include_originals and page:
-                token = sha256(page).hexdigest()
-                originals.append(dict(scope, source=url, format=FOURFORFOUR_HTML, season=season, week=week,
-                    position=position, published_at=published.isoformat(), observed_at=observed.isoformat(),
-                    sha256=token, payload_b64=b64encode(page).decode('ascii'), opportunity_context_version=1))
-                capture['original_capture_sha256'] = token
-            hits = _match_fd_rows(audit, rows) if status == 'Public reference read' else ()
-            for player, row in hits:
-                matches[player['player_id']].append({**row, **capture, 'source': url,
-                    'published_at': published.isoformat(), 'observed_at': observed.isoformat(),
-                    'player_id': player['player_id'], 'daily_fd': player['projection_fd']})
-            coverage.append(dict(position=position, url=url, status=status, visible_rows=len(rows),
-                                 matched_rows=len(hits), published_at=published.isoformat() if published else None,
-                                 observed_at=observed.isoformat() if observed else None))
+    futures = acquire_sources([partial(read, position) for position in POSITIONS])
+    for position, future in zip(POSITIONS, futures):
+        if future is None:
+            url = f'{PAGES}/{position.lower()}/{season}/week{week}'
+            coverage.append(dict(position=position, url=url, status='Acquisition budget expired',
+                                 visible_rows=0, matched_rows=0, published_at=None, observed_at=None))
+            continue
+        position, url, published, observed, rows, status, page = acquired(future)
+        capture = {}
+        if include_originals and page:
+            token = sha256(page).hexdigest()
+            originals.append(dict(scope, source=url, format=FOURFORFOUR_HTML, season=season, week=week,
+                position=position, published_at=published.isoformat(), observed_at=observed.isoformat(),
+                sha256=token, payload_b64=b64encode(page).decode('ascii'), opportunity_context_version=1))
+            capture['original_capture_sha256'] = token
+        hits = _match_fd_rows(audit, rows) if status == 'Public reference read' else ()
+        for player, row in hits:
+            matches[player['player_id']].append({**row, **capture, 'source': url,
+                'published_at': published.isoformat(), 'observed_at': observed.isoformat(),
+                'player_id': player['player_id'], 'daily_fd': player['projection_fd']})
+        coverage.append(dict(position=position, url=url, status=status, visible_rows=len(rows),
+                             matched_rows=len(hits), published_at=published.isoformat() if published else None,
+                             observed_at=observed.isoformat() if observed else None))
     return dict(scope, cutoff_utc=cutoff_utc, season=season, week=week,
                 coverage=coverage, rows=[v[0] for v in matches.values() if len(v) == 1],
                 ambiguous_ids=sorted(k for k, v in matches.items() if len(v) != 1),
@@ -260,7 +267,7 @@ def collect_dff_nfl_reference(audit, *, slate, season, week, cutoff_utc):
         raise ValueError('Daily Fantasy Fuel NFL reference requires a regular-season week.')
     single_game = audit['single_game']
     source = DFF_NFL_SINGLE if single_game else DFF_NFL
-    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=request_timeout(8)) as response:
         if response.geturl() not in (source, source + '/'):
             raise ValueError('Unexpected reference page redirect.')
         raw = response.read(MAX_HTML+1)
@@ -386,7 +393,7 @@ NFL_HTML_CAPTURES = {FOURFORFOUR_HTML: reparse_4for4_capture, DFF_NFL_HTML: repa
 
 def collect_untimed_nfl_reference(audit, *, kind, slate, season, week, cutoff_utc, now=None):
     source = dfs_studio_url(audit, slate.isoformat()) if kind == DFS_STUDIO_HTML else FOOTBALLGUYS_FD
-    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=8) as response:
+    with urlopen(Request(source, headers={'User-Agent': 'DFSModelReference/2.0'}), timeout=request_timeout(8)) as response:
         if response.geturl() != source:
             raise ValueError('Unexpected NFL reference page redirect.')
         raw = response.read(MAX_HTML + 1)
@@ -462,7 +469,7 @@ def collect_daily_tips(audit, *, cutoff_utc=None, now=None, include_originals=Fa
     """Read the public comparison board and retain an actual observation time."""
     try:
         with urlopen(Request(DAILY_TIPS, headers={'User-Agent': 'DFSModelReference/2.0'}),
-                     timeout=8) as response:
+                     timeout=request_timeout(8)) as response:
             if response.geturl() != DAILY_TIPS:
                 raise ValueError('Unexpected reference page redirect.')
             body = response.read(MAX_HTML + 1)
@@ -595,7 +602,7 @@ def collect_propsims_reference(audit, *, season, week, slate, cutoff_utc, now=No
     deadline = min(cutoff, first_kickoff)
     try:
         with urlopen(Request(PROPSIMS_FD, headers={'User-Agent': 'DFSModelReference/2.0'}),
-                     timeout=8) as response:
+                     timeout=request_timeout(8)) as response:
             if response.geturl() != PROPSIMS_FD:
                 raise ValueError('Unexpected reference page redirect.')
             page = response.read(MAX_HTML + 1)

@@ -1,6 +1,5 @@
 """Point-in-time research for a reconciled NBA pool. Network sources fail independently."""
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from hashlib import sha256
@@ -340,24 +339,26 @@ def recent_boxscores(slate, games, *, game_limit=3, days_back=7, box_cache=None,
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return [], False
 
-    with ThreadPoolExecutor(max_workers=12) as workers:
-        days = [slate - timedelta(days=index) for index in range(1, days_back + 1)]
-        for day, (entries, ok) in zip(days, workers.map(dates, days)):
-            schedule_loaded += int(ok)
-            uninterrupted = uninterrupted and ok
-            for game_id, away, home, game in final_schedule_entries(entries):
-                for team in {away, home} & teams:
-                    if len(previous[team]) < game_limit:
-                        item = (day, game_id, away, home)
-                        schedules[item] = game
-                        previous[team].append(item)
-                        if include_schedule_ranks and uninterrupted:
-                            prior_ranks[game_id,team] = len(previous[team])
-                            if game_id.startswith('002'):
-                                regular_count[team] += 1
-                                prior_regular_ranks[game_id,team] = regular_count[team]
-        scheduled = sorted({game for rows in previous.values() for game in rows})
-        responses = list(workers.map(load, scheduled))
+    days = [slate - timedelta(days=index) for index in range(1, days_back + 1)]
+    date_futures = acquire_sources([partial(dates, day) for day in days], workers=12)
+    for day, response in zip(days, date_futures):
+        entries, ok = acquired(response) if response is not None else ([], False)
+        schedule_loaded += int(ok)
+        uninterrupted = uninterrupted and ok
+        for game_id, away, home, game in final_schedule_entries(entries):
+            for team in {away, home} & teams:
+                if len(previous[team]) < game_limit:
+                    item = (day, game_id, away, home)
+                    schedules[item] = game
+                    previous[team].append(item)
+                    if include_schedule_ranks and uninterrupted:
+                        prior_ranks[game_id,team] = len(previous[team])
+                        if game_id.startswith('002'):
+                            regular_count[team] += 1
+                            prior_regular_ranks[game_id,team] = regular_count[team]
+    scheduled = sorted({game for rows in previous.values() for game in rows})
+    box_futures = acquire_sources([partial(load, item) for item in scheduled], workers=12)
+    responses = [acquired(future) if future is not None else ([], False) for future in box_futures]
     cached_count = sum(hit for _, hit in responses)
     status = (f'{sum(bool(rows) for rows, _ in responses)}/{len(scheduled)} final box scores · '
               f'{schedule_loaded}/{len(days)} dated schedule pages reached')

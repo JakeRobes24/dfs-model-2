@@ -9,6 +9,7 @@ from unicodedata import combining, normalize
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
+from execution_budget import request_timeout
 from public_news_cache import cached_observation, configured_cache
 
 
@@ -33,7 +34,7 @@ def _load(source):
         'User-Agent': 'DFS Model 2.0 RSS reader',
         'Accept': 'application/rss+xml,application/xml,text/xml;q=0.9',
     })
-    with build_opener(_DirectFeed()).open(request, timeout=5) as response:
+    with build_opener(_DirectFeed()).open(request, timeout=request_timeout(5)) as response:
         if response.headers.get_content_type() not in {'text/xml', 'application/xml', 'application/rss+xml'}:
             raise ValueError('Bleacher Report response was not XML.')
         return response.read(MAX_BYTES + 1), response.headers.get('Age')

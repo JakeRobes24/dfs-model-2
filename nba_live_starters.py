@@ -1,10 +1,11 @@
 """Official NBA pre-tip lineup observations from the dated, scoped live box."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import partial
 from hashlib import sha256
 import re
 
+from execution_budget import acquired, acquire_sources
 from nba_distribution_review import timestamp
 from nba_official_box import ET, played_minutes, player_identity
 from slate_import import matchup_key, team_code
@@ -161,6 +162,7 @@ def official_starter_research(slate, schedule, games, checked_at, *, load=None, 
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             return [], f'{matchup}: {public_source_failure(error)}'
 
-    with ThreadPoolExecutor(max_workers=min(4, len(scheduled))) as workers:
-        results = list(workers.map(one, scheduled))
+    futures = acquire_sources([partial(one, item) for item in scheduled], workers=4)
+    results = [acquired(future) if future is not None else
+               ([], f'{item[2]}: acquisition budget expired') for item, future in zip(scheduled, futures)]
     return [row for rows, _ in results for row in rows], ' · '.join(detail for _, detail in results)

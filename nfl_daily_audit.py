@@ -5,7 +5,9 @@ import io
 import math
 import re
 from collections import Counter, defaultdict
+from copy import deepcopy
 from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
 from cross_slate_identity import nfl_contest_name_keys
 from nfl_contest_import import import_nfl_contest
 
@@ -135,10 +137,17 @@ def read_daily(raw):
 
 def audit_nfl_daily(contest_raw, daily_raw, *, contest_id, single_game=False, verified_snapshot_aliases=False):
     contest_raw, daily_raw = raw_bytes(contest_raw), raw_bytes(daily_raw)
-    contest_hash = hashlib.sha256(contest_raw).hexdigest()
-    daily_hash = hashlib.sha256(daily_raw).hexdigest()
     if type(verified_snapshot_aliases) is not bool:
         raise ValueError("Verified NFL snapshot aliases require explicit boolean opt-in")
+    # Intake, scoring and final validation share immutable import inputs.
+    # Return an isolated copy so current review output cannot alter the next stage.
+    return deepcopy(_exact_daily_audit(contest_raw, daily_raw, contest_id, single_game, verified_snapshot_aliases))
+
+
+@lru_cache(maxsize=2, typed=True)
+def _exact_daily_audit(contest_raw, daily_raw, contest_id, single_game, verified_snapshot_aliases):
+    contest_hash = hashlib.sha256(contest_raw).hexdigest()
+    daily_hash = hashlib.sha256(daily_raw).hexdigest()
     snapshot_aliases = VERIFIED_SNAPSHOT_ALIASES.get((str(contest_id), contest_hash, daily_hash), {})
     if verified_snapshot_aliases and not snapshot_aliases:
         raise ValueError("No verified NFL aliases for these exact contest and DAILY bytes")

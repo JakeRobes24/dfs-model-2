@@ -12,6 +12,25 @@ def export(*rows):
     return HEADER+"\n"+"\n".join(rows)
 
 
+def test_immutable_import_reuse_matches_full_recalculation_and_rekeys_daily():
+    from nfl_daily_audit import _exact_daily_audit
+
+    contest = sample()
+    original = export(OFF, DST)
+    options = {'contest_id': '136799'}
+    cold = audit_nfl_daily(contest, original, **options)
+    changed_review = audit_nfl_daily(contest, original, **options)
+    changed_review['players'][0]['projection_fd'] = None
+    assert _exact_daily_audit.cache_info().hits >= 1
+    assert audit_nfl_daily(contest, original, **options) == cold
+    different_daily = original + '\n'
+    revised = audit_nfl_daily(contest, different_daily, **options)
+    assert revised['daily_sha256'] != cold['daily_sha256']
+    assert revised['players'] == cold['players']
+    assert revised == _exact_daily_audit.__wrapped__(
+        contest.encode() if isinstance(contest, str) else contest, different_daily.encode(), '136799', False, False)
+
+
 def test_verified_snapshot_alias_requires_both_original_hashes_and_explicit_opt_in(monkeypatch):
     contest = (b'Id,Nickname,Position,Roster Position,Salary,Team,Game,Injury Indicator\n'
                b'137123-123,Aaron Jones Sr.,RB,RB/FLEX,10200,MIN,MIN@NE,')

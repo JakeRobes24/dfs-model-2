@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+from execution_budget import request_timeout
 from model import norm
 
 
@@ -26,7 +27,7 @@ def _publication(value):
 
 
 def _load(source):
-    with urlopen(Request(source, headers={'User-Agent': 'DFS Model 2.0 RSS reader'}), timeout=5) as response:
+    with urlopen(Request(source, headers={'User-Agent': 'DFS Model 2.0 RSS reader'}), timeout=request_timeout(5)) as response:
         return response.read(MAX_BYTES + 1), response.headers.get('Age')
 
 

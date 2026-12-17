@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 
 from cross_slate_identity import nfl_contest_name_keys
+from execution_budget import request_timeout
 from nfl_contest_import import import_nfl_contest
 from nfl_daily_audit import TEAMS, game, norm, raw_bytes, team
 from nfl_projection_review import stamp
@@ -66,7 +67,7 @@ class _CanonicalRequestOnly(HTTPRedirectHandler):
 def fetch_official_inactives(url):
     """Fetch a specifically requested official article and observe its completed response."""
     request = Request(_article_url(url), headers={'Accept': 'text/html'})
-    with build_opener(_CanonicalRequestOnly()).open(request, timeout=6) as response:
+    with build_opener(_CanonicalRequestOnly()).open(request, timeout=request_timeout(6)) as response:
         raw = response.read(_MAX_HTML + 1)
         retrieved_at = datetime.now(timezone.utc).isoformat()
         if len(raw) > _MAX_HTML:

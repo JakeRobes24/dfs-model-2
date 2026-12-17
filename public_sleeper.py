@@ -10,6 +10,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from execution_budget import request_timeout
 from model import norm
 from nfl_daily_audit import game as nfl_game, team as nfl_team
 from public_news_cache import cached_observation, configured_cache
@@ -34,7 +35,7 @@ class _ExactEndpoint(HTTPRedirectHandler):
 
 def _load(url, limit):
     request = Request(url, headers={'Accept': 'application/json', 'User-Agent': 'DFS Model 2.0 noncommercial research'})
-    with build_opener(_ExactEndpoint()).open(request, timeout=8) as response:
+    with build_opener(_ExactEndpoint()).open(request, timeout=request_timeout(8)) as response:
         if response.headers.get_content_type() != 'application/json':
             raise ValueError('Sleeper returned an unsupported response type.')
         return response.read(limit + 1), response.headers.get('Age')
