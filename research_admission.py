@@ -110,7 +110,7 @@ def bind_policy(version, review, *, contest, daily, slate, cutoff, live=False):
     scope = dict(contest_sha256=sha256(contest).hexdigest(), daily_sha256=sha256(daily).hexdigest(),
                  slate_date=slate.isoformat())
     if review is None:
-        return dict(version=version, reviews={})
+        return dict(version=version, reviews={}, **({'mode': 'candidate_live'} if live else {}))
     if not isinstance(review, dict) or any(review.get(k) != value for k, value in scope.items()):
         raise ValueError('Research admission review does not match original inputs, slate or cutoff.')
     try:
@@ -127,4 +127,4 @@ def bind_policy(version, review, *, contest, daily, slate, cutoff, live=False):
         raise ValueError('Research admission review does not match original inputs, slate or cutoff.')
     load_policy(review)
     return dict(version=review['version'], reviews=review['reviews'],
-                **({'reviewed_at': review['cutoff']} if live else {}))
+                **({'mode': 'candidate_live', 'reviewed_at': review['cutoff']} if live else {}))

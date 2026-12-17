@@ -558,6 +558,14 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
     plans = load_policy(admission_policy)
     checked = {'points': defaultdict(list), 'minutes': defaultdict(list)}
     review_audit = defaultdict(list)
+    reparsed = {}
+    if plans is not None and reviewed_inputs is not None:
+        notes, points, _ = reviewed_inputs
+        for channel, rows in [('points', points), ('minutes', notes)]:
+            for row in rows:
+                capture = row.get('numerical_capture') or {}
+                key = (channel, row['fanduel_id'], row['source'], capture.get('sha256'), row.get('retrieved_at'))
+                reparsed[key] = row
     for channel, rows in [('points', projections), ('minutes', evidence)]:
         for row in rows:
             family = families[channel].get(row.get('source'))
@@ -570,6 +578,12 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 if family_for_provider_url(row.get('source')) != registered_family:
                     continue
                 family = registered_family
+                capture = row.get('numerical_capture') or row.get('reviewed_capture')
+                exact = reparsed.get((channel, row['fanduel_id'], row['source'],
+                                      capture.get('sha256'), row.get('retrieved_at')))
+                if (exact is not None and exact[channel] == row.get(channel)
+                        and exact['registered_review'] == row['registered_review']):
+                    continue
             if family is None or row.get(channel) is None:
                 continue
             pid = row['fanduel_id']
@@ -620,6 +634,9 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
              **({'joint_review': joint} if joint else {}),
              **({'reviewed_inputs': review_audit.get(player.fanduel_id, [])} if opt_in else {})},
             sort_keys=True)
+        joint_preserves_reviewed_minutes = (joint is not None
+            and player.minutes_method == 'prelock_independent_consensus'
+            and abs(joint['minutes'] - player.adjusted_minutes) < 1e-9)
         if not bool(player.eligible) or _tag(player.prelock_status) in UNCERTAIN or (_tag(player.prelock_status) != 'available' and _tag(player.injury_flag) in UNCERTAIN):
             reason = 'Availability or eligibility hold'
         elif not eligible_baseline.at[i]:
@@ -633,6 +650,7 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                         result.at[i, 'agreement_channel'] = 'points'
                         result.at[i, 'agreement_weight'] = float('nan')
         elif (player.minutes_method not in {'DAILY_only_unverified', 'official_available_baseline'}
+              and not joint_preserves_reviewed_minutes
               and not (player.minutes_method == 'provisional_corroborated_rotation'
                        and (joint or (reviews['minutes'][0] or {}).get('method') == 'native_minutes_median')
                        and 'Conflicting official starter' not in player.prelock_change)):
@@ -647,7 +665,8 @@ def apply_numerical_agreement(scored, evidence, projections, as_of, cutoff, *, f
                 result.at[i, 'blended_fd_points'] = joint['points']
                 result.at[i, 'agreement_channel'] = 'points'
                 result.at[i, 'agreement_weight'] = 1.0
-                result.at[i, 'minutes_method'] = 'experimental_minutes_agreement'
+                if not joint_preserves_reviewed_minutes:
+                    result.at[i, 'minutes_method'] = 'experimental_minutes_agreement'
                 result.at[i, 'projection_warning'] = ''
                 result.at[i, 'projection_method'] = 'Joint reviewed expected production and workload'
                 result.at[i, 'blend_status'] = 'Reviewed points and minutes applied'
