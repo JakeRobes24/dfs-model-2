@@ -103,6 +103,11 @@ VERIFIED_SUFFIX_ALIASES = {
 
 
 VERIFIED_CONTEST_ALIASES = {
+    # December 19 exact original FanDuel/DAILY and official Orlando identity.
+    '138232-110345': ('ORL', 'ATL/ORL', ('kevinporter', 'kevinporterjr')),
+    # Original December 19 contest IDs and exact official NBA injury report names.
+    '138232-228106': ('POR', 'CHA/POR', ('yanghansen', 'hansenyang')),
+    '138232-188425': ('DAL', 'CHI/DAL', ('derecklively', 'derecklivelyii')),
     # Original Dec. 15 FanDuel team/game and NBA report/box identities.
     '138042-228106': ('POR', 'DEN/POR', ('yanghansen', 'hansenyang')),
     '138042-248952': ('SAS', 'CLE/SAS', ('tarrisreed', 'tarrisreedjr')),
