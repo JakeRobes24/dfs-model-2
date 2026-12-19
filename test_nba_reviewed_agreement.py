@@ -465,3 +465,26 @@ def test_observed_minutes_receipt_binds_native_selected_sources_only():
     wrong = dict(review, snapshot_window=dict(review['snapshot_window'], current_sha256='b' * 64))
     with pytest.raises(ValueError, match='did not reach native consensus'):
         verify_snapshot_effects([wrong], scored)
+
+
+@pytest.mark.parametrize(('minutes', 'probability', 'will_pass'), [
+    (28.0, .95, True), (28.001, .95, False), (28.0, .949, False),
+])
+def test_retrieval_witness_preserves_minutes_and_participation_limits(minutes, probability, will_pass):
+    from nba_retrieval_review import _checked_propsims_workload
+    from slate_research import PROPSIMS
+
+    published = '2026-12-18T17:45:00-05:00'
+    seen = pd.Timestamp('2026-12-18T17:59:00-05:00')
+    cutoff = pd.Timestamp('2026-12-18T18:01:00-05:00')
+    capture = dict(url=PROPSIMS, sha256='a' * 64)
+    row = dict(fanduel_id='one', value=26)
+    index = ({'one': [dict(minutes=minutes, observed_at=published)]},
+             {'one': [dict(play_probability=probability, published_at=published)]})
+    if will_pass:
+        result = _checked_propsims_workload(row, capture, seen, cutoff, index)
+        assert result['role'] == 'corroboration_only'
+        assert result['statistic'] == 'overall_minutes_median'
+    else:
+        with pytest.raises(ValueError, match='participation|two minutes'):
+            _checked_propsims_workload(row, capture, seen, cutoff, index)

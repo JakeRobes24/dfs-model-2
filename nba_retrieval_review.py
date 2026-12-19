@@ -20,7 +20,7 @@ def corroborating_workload(row, pool, slate, cutoff, cache):
     witness = row.get('corroborating_capture')
     if witness is None:
         return None
-    from slate_research import PROPSIMS, _parse_propsims_board
+    from slate_research import PROPSIMS
     if (not isinstance(witness, dict) or witness.get('url') != PROPSIMS
             or not str(row['review'].get('post_news_workload_evidence') or '').strip()
             or forecast_lineage_keys(row, CAPABILITIES[row['provider']][1]) &
@@ -31,15 +31,32 @@ def corroborating_workload(row, pool, slate, cutoff, cache):
     checked = stamp(row['review'].get('reviewed_at'))
     if not raw or pd.isna(seen) or not cutoff - MAX_LAST_SEEN_AGE <= seen <= checked <= cutoff:
         raise ValueError('Workload witness bytes, date or retrieval time invalid')
-    key = ('post_news_propsims', witness['sha256'], witness['retrieved_at'])
+    return _checked_propsims_workload(row, witness, seen, cutoff,
+                                      _propsims_workload_index(raw, witness, pool, slate, cutoff, cache))
+
+
+def _propsims_workload_index(raw, capture, pool, slate, cutoff, cache):
+    from collections import defaultdict
+    from slate_research import _parse_propsims_board
+
+    key = ('post_news_propsims', capture['sha256'], capture['retrieved_at'])
     if key not in cache:
         (minutes, distributions), _ = _parse_propsims_board(raw, slate, cutoff)
-        cache[key] = (match_public(pool, minutes, slate=slate),
-                      match_public(pool, distributions, slate=slate))
-    notes, distributions = cache[key]
+        groups = []
+        for records in (minutes, distributions):
+            by_player = defaultdict(list)
+            for entry in match_public(pool, records, slate=slate):
+                by_player[entry['fanduel_id']].append(entry)
+            groups.append(by_player)
+        cache[key] = groups
+    return cache[key]
+
+
+def _checked_propsims_workload(row, capture, seen, cutoff, index):
+    notes, distributions = index
     pid = row['fanduel_id']
-    workloads = [r for r in notes if r['fanduel_id'] == pid]
-    points = [r for r in distributions if r['fanduel_id'] == pid]
+    workloads = notes.get(pid, ())
+    points = distributions.get(pid, ())
     if len(workloads) != 1 or len(points) != 1:
         raise ValueError('Workload witness lacks unique exact player match')
     minutes, distribution = workloads[0], points[0]
@@ -48,15 +65,57 @@ def corroborating_workload(row, pool, slate, cutoff, cache):
     value = minutes['minutes']
     if (pd.isna(published) or published != stamp(distribution.get('published_at'))
             or not cutoff - pd.Timedelta(hours=6) <= published <= seen
-            or witness.get('published_at') not in (None, '', minutes['observed_at'])
-            or probability is None or not .95 <= probability <= 1
-            or not 0 < value <= 48 or abs(value - row['value']) > 2):
-        raise ValueError('Workload witness clock, participation or agreement insufficient')
-    return dict(source=PROPSIMS, family='propsims', value=float(value),
+            or capture.get('published_at') not in (None, '', minutes['observed_at'])):
+        raise ValueError('Workload witness publication time invalid')
+    if probability is None or not .95 <= probability <= 1:
+        raise ValueError('Workload witness participation below 95% or undocumented')
+    if not 0 < value <= 48 or abs(value - row['value']) > 2:
+        raise ValueError('Workload witness differs by more than two minutes or is out of range')
+    return dict(source=capture['url'], family='propsims', value=float(value),
                 published_at=published.isoformat(), retrieved_at=seen.isoformat(),
-                capture_sha256=witness['sha256'], play_probability=probability,
+                capture_sha256=capture['sha256'], play_probability=probability,
                 statistic='overall_minutes_median', role='corroboration_only',
                 raw_reparsed=True)
+
+
+def _prepare_workload_witnesses(records, captures, pool, slate, cutoff):
+    from slate_research import PROPSIMS
+
+    cache, boards = {}, []
+    for capture in captures.values():
+        if capture.get('url') != PROPSIMS:
+            continue
+        seen = stamp(capture.get('retrieved_at'))
+        if pd.isna(seen) or not cutoff - MAX_LAST_SEEN_AGE <= seen <= cutoff:
+            continue
+        raw = verified_bytes(capture, slate, cutoff)
+        if not raw:
+            continue
+        try:
+            index = _propsims_workload_index(raw, capture, pool, slate, cutoff, cache)
+        except (KeyError, TypeError, ValueError):
+            continue
+        boards.append((capture, seen, index))
+    for row in records:
+        if row['disposition'] != 'review_actual_player_or_team_event_and_current_workload':
+            continue
+        news = stamp(row['latest_known_news'])
+        candidates, holds = [], set()
+        for capture, seen, index in boards:
+            if capture['sha256'] == row['capture_sha256']:
+                holds.add('Workload witness shares original capture')
+                continue
+            try:
+                item = _checked_propsims_workload(row, capture, seen, cutoff, index)
+            except ValueError as exc:
+                holds.add(str(exc))
+                continue
+            if stamp(item['published_at']) < news or stamp(row['retrieved_at']) < news:
+                holds.add('Workload evidence predates the player or team event')
+                continue
+            candidates.append(item)
+        row['workload_witness_candidates'] = candidates
+        row['workload_witness_holds'] = sorted(holds) if boards else ['No verified current PropSims capture']
 
 
 def retrieval_workload(row, pool, slate, cutoff, *, parsed_cache=None):
@@ -186,7 +245,10 @@ def retrieval_review_queue(captures, pool, scored, raw_notes, slate, cutoff):
                     sources=[dict(source=url, raw_sha256=digest, retrieved_at=seen) for url,digest,seen in sources])
         event_cache[key] = result
         return result
-    events = [event_record(row) for row in team_events.itertuples(index=False)]
+    events_by_team_game = {}
+    for row in team_events.itertuples(index=False):
+        event = event_record(row)
+        events_by_team_game.setdefault((event['team'], event['game']), []).append(event)
     direct_by_player = {pid: [event_record(r) for r in group.itertuples(index=False)]
                         for pid, group in transitions.groupby('fanduel_id')}
     from slate_execution import POLICY
@@ -218,7 +280,8 @@ def retrieval_review_queue(captures, pool, scored, raw_notes, slate, cutoff):
             player = s.loc[pid]
             role = {'starter listing':'starter','Projected starter':'starter','nonstarter listing':'bench','Projected bench':'bench'}.get(basis[3])
             baseline, recent, count = map(num, [player.get('projected_minutes'),player.get('recent_mpg'),player.get('history_games')])
-            related = [e for e in events if (e['team'],e['game']) == (p.at[pid,'team'],p.at[pid,'game']) and e['fanduel_id'] != pid]
+            team_events_for_player = events_by_team_game.get((p.at[pid, 'team'], p.at[pid, 'game']), ())
+            related = [event for event in team_events_for_player if event['fanduel_id'] != pid]
             direct_events = direct_by_player.get(pid, [])
             actual_clocks = [pd.Timestamp(e['observed_at']) for e in direct_events+related]
             latest = max(actual_clocks).isoformat() if actual_clocks else None
@@ -248,6 +311,7 @@ def retrieval_review_queue(captures, pool, scored, raw_notes, slate, cutoff):
                 prelock_starter=str(player.get('prelock_starter')) if pd.notna(player.get('prelock_starter')) else '',native_solver_decision=str(decisions.loc[pid]),
                 latest_known_news=latest,direct_events=direct_events,teammate_events=related,disposition=reason,
                 proposed_agreement_decision='retrieval_role_review',review_only=True,scoring_admission=False))
+    _prepare_workload_witnesses(records, captures, pool, slate, cutoff)
     return dict(slate_date=slate.isoformat(),cutoff=cutoff.isoformat(),review_only=True,
                 automatic_scoring_admissions=0,boards=board_status,rows=records)
 
@@ -288,18 +352,23 @@ def retrieval_decision_template(queue_bytes, slate, cutoff, *, queue_scoring_cut
     """Unsigned blank reviewer template, never an approval or scoring input by itself."""
     from csv import DictWriter
     from io import StringIO
-    qclock, qhash, choices = _validated_retrieval_queue(queue_bytes, slate, cutoff, queue_scoring_cutoff)
+    import json
+
+    _, qhash, choices = _validated_retrieval_queue(queue_bytes, slate, cutoff, queue_scoring_cutoff)
     # Only display context from the saved queue. No default approval, clock,
     # lineage statement, or corroboration is manufactured.
     context = ('fanduel_id','player','team','game','provider','value','daily_minutes',
                'recent_minutes','history_games','provider_role','prelock_starter','prelock_status',
-               'disposition','native_solver_decision','latest_known_news','source','capture_sha256','retrieved_at')
+               'disposition','native_solver_decision','latest_known_news','source','capture_sha256','retrieved_at',
+               'workload_witness_candidates','workload_witness_holds')
     fields = ('queue_sha256','review_id','decision','reviewed_at',*RETRIEVAL_REVIEW_FIELDS,
               'corroborating_capture_sha256','post_news_workload_evidence',*context)
     buf = StringIO(newline='')
     writer = DictWriter(buf,fieldnames=fields,lineterminator='\n')
     writer.writeheader()
     def display(value):
+        if isinstance(value, list):
+            return json.dumps(value, sort_keys=True, separators=(',', ':'))
         # Prevent spreadsheet interpretation of any source-provided text as a formula.
         if isinstance(value,str) and value.lstrip().startswith(('=','+','-','@')):
             return "'"+value
