@@ -320,6 +320,52 @@ RETRIEVAL_REVIEW_FIELDS = ('reviewer', 'reason', 'basis_evidence', 'lineage_evid
                            'role_evidence', 'cache_and_update_evidence', 'workload_evidence', 'daily_conflict_evidence')
 
 
+REUSABLE_PROVIDER_FIELDS = ('basis_evidence', 'lineage_evidence', 'access_evidence')
+
+
+def _provider_review_records(raw, cutoff):
+    """Authenticate reusable review documentation without granting any player approval."""
+    from hashlib import sha256
+    import json
+    import re
+
+    if raw is None:
+        return {}
+    if not 0 < len(raw) <= 1024 * 1024:
+        raise ValueError('Reusable provider evidence exceeds the bounded upload size')
+    packet = json.loads(raw)
+    if (not isinstance(packet, dict) or set(packet) != {'version', 'records'}
+            or type(packet['version']) is not int or packet['version'] != 1
+            or not isinstance(packet['records'], list)):
+        raise ValueError('Invalid reusable provider evidence packet')
+    records = {}
+    for row in packet['records']:
+        required = {'id', 'provider', 'source', 'metric', 'platform', 'valid_from', 'valid_until',
+                    'reviewed_at', 'reviewer', 'document', *REUSABLE_PROVIDER_FIELDS}
+        if not isinstance(row, dict) or set(row) != required or not isinstance(row['id'], str):
+            raise ValueError('Invalid reusable provider review record')
+        identity = row['id']
+        provider = row['provider']
+        start, end, reviewed = (stamp(row[key]) for key in ('valid_from', 'valid_until', 'reviewed_at'))
+        if (not re.fullmatch('[a-f0-9]{64}', identity) or identity in records
+                or provider not in {'MatchWiz', 'NBA House', 'RotoWire'}
+                or family_for_provider_url(row['source']) != CAPABILITIES[provider][1]
+                or (row['metric'], row['platform']) != ('minutes', 'FanDuel')
+                or not start <= reviewed <= cutoff or not start < end
+                or any(not isinstance(row[key], str) or not row[key].strip()
+                       for key in ('reviewer', 'document', *REUSABLE_PROVIDER_FIELDS))):
+            raise ValueError('Unbound, invalid or duplicate reusable provider evidence')
+        document = row['document'].encode()
+        # Bind the statements, authority and validity window as well as the source text.
+        binding = {key: value for key, value in row.items() if key not in {'id', 'document'}}
+        binding['document_sha256'] = sha256(document).hexdigest()
+        expected = sha256(json.dumps(binding, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+        if expected != identity:
+            raise ValueError('Reusable review does not match its content address')
+        records[identity] = (row, start, end, reviewed)
+    return records
+
+
 def _validated_retrieval_queue(queue_bytes, slate, cutoff, queue_scoring_cutoff):
     """Shared identity and time checks; no decision or source approval."""
     from hashlib import sha256
@@ -362,7 +408,7 @@ def retrieval_decision_template(queue_bytes, slate, cutoff, *, queue_scoring_cut
                'disposition','native_solver_decision','latest_known_news','source','capture_sha256','retrieved_at',
                'workload_witness_candidates','workload_witness_holds')
     fields = ('queue_sha256','review_id','decision','reviewed_at',*RETRIEVAL_REVIEW_FIELDS,
-              'corroborating_capture_sha256','post_news_workload_evidence',*context)
+              'corroborating_capture_sha256','post_news_workload_evidence','provider_review_id',*context)
     buf = StringIO(newline='')
     writer = DictWriter(buf,fieldnames=fields,lineterminator='\n')
     writer.writeheader()
@@ -379,7 +425,7 @@ def retrieval_decision_template(queue_bytes, slate, cutoff, *, queue_scoring_cut
     return buf.getvalue().encode('utf-8')
 
 
-def prepare_retrieval_decisions(decision_bytes, queue_bytes, captures, contest, daily, slate, cutoff, *, queue_scoring_cutoff):
+def prepare_retrieval_decisions(decision_bytes, queue_bytes, captures, contest, daily, slate, cutoff, *, queue_scoring_cutoff, provider_review_bytes=None):
     """Convert explicitly reviewed saved queue rows to the existing typed agreement upload.
 
     No row is automatically approved. Require the exact queue digest and original
@@ -407,6 +453,9 @@ def prepare_retrieval_decisions(decision_bytes, queue_bytes, captures, contest, 
 
     packet = dict(review_scope(contest, daily, slate), rows=[], capture_payloads={},
                   retrieval_queue_sha256=qhash, retrieval_decisions_sha256=sha256(decision_bytes).hexdigest())
+    provider_records = _provider_review_records(provider_review_bytes, now)
+    if provider_review_bytes is not None:
+        packet['retrieval_provider_evidence_sha256'] = sha256(provider_review_bytes).hexdigest()
     required = RETRIEVAL_REVIEW_FIELDS
     reader = DictReader(StringIO(decision_bytes.decode('utf-8-sig')))
     if (reader.fieldnames is None or len(reader.fieldnames) != len(set(reader.fieldnames))
@@ -422,6 +471,21 @@ def prepare_retrieval_decisions(decision_bytes, queue_bytes, captures, contest, 
             continue
         row = choices[token]
         checked = stamp(d.get('reviewed_at'))
+        reference = (d.get('provider_review_id') or '').strip()
+        if reference:
+            bound = provider_records.get(reference)
+            if bound is None:
+                raise ValueError('Unknown reusable provider review ID')
+            shared, valid_from, valid_until, reviewed_at = bound
+            if (any(shared[k] != row.get(k) for k in ('provider', 'source', 'metric', 'platform'))
+                    or not valid_from <= stamp(row['retrieved_at']) <= checked <= now < valid_until
+                    or not reviewed_at <= checked):
+                raise ValueError('Reusable provider review has a different scope or has expired')
+            for field in REUSABLE_PROVIDER_FIELDS:
+                supplied = (d.get(field) or '').strip()
+                if supplied and supplied != shared[field]:
+                    raise ValueError('Player review contradicts reusable provider evidence')
+                d[field] = shared[field]
         if (action != 'approve' or row.get('disposition') not in {'review_bounded_retrieval_reference',
                     'review_actual_player_or_team_event_and_current_workload'}
                 or row.get('review_only') is not True or row.get('scoring_admission') is not False
@@ -452,6 +516,8 @@ def prepare_retrieval_decisions(decision_bytes, queue_bytes, captures, contest, 
                       cache_and_update_evidence=d['cache_and_update_evidence'], workload_evidence=d['workload_evidence'],
                       daily_conflict_evidence=d['daily_conflict_evidence'], retrieval_review_id=token,
                       retrieval_queue_sha256=qhash)
+        if reference:
+            review['provider_review_id'] = reference
         typed = {k:row[k] for k in ('fanduel_id','player','team','game','salary','provider','source','metric','platform',
                     'slate_date','value','published_at','projection_basis','forecast_statistic','conditional_on_playing')}
         typed.update(review=review, numerical_capture={k:v for k,v in cap.items() if k!='payload_b64'})

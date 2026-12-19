@@ -450,12 +450,15 @@ def rotowire_research(slate, as_of, *, expected_sink=None):
 def parse_rotowire_minutes(raw, slate, games_by_team):
     """Reproduce workload from provider bytes and report if that board identifies the date."""
     minutes_page = BeautifulSoup(raw, 'html.parser')
-    dated_minutes = minutes_page.select_one('main[data-gamedate]')
-    if dated_minutes is not None and dated_minutes['data-gamedate'] != slate.isoformat():
+    dated_minutes = minutes_page.select('main[data-gamedate]')
+    if dated_minutes and {board['data-gamedate'] for board in dated_minutes} != {slate.isoformat()}:
         return [], False
-    dated = dated_minutes is not None and dated_minutes['data-gamedate'] == slate.isoformat()
+    dated = len(dated_minutes) == 1
+    if dated_minutes and not dated:
+        return [], False
+    board = dated_minutes[0] if dated else minutes_page
     notes = []
-    for club in minutes_page.select('.proj-min-box'):
+    for club in board.select('.proj-min-box'):
         logo = club.select_one('.lineup__team img[alt]')
         team = team_code(logo['alt']) if logo else ''
         if team not in games_by_team:

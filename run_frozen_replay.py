@@ -116,9 +116,23 @@ def main():
     parser.add_argument('pool', type=Path, help='Archived pre-tip full player pool CSV')
     parser.add_argument('slate_date', type=date.fromisoformat)
     parser.add_argument('output', type=Path, help='Path for a new replay ZIP when all games are final')
+    parser.add_argument('--portable-final-box-archive', type=Path,
+                        help='Verify this official finals archive against an original portable checkpoint.')
     args = parser.parse_args()
     try:
-        summary = run(args.pool, args.slate_date, args.output)
+        if args.portable_final_box_archive:
+            from nba_final_box_archive import replay_portable_checkpoint
+            from nba_simulation import _history_rows
+            rows = replay_portable_checkpoint(args.pool.read_bytes(), args.portable_final_box_archive)
+            if not rows.slate_date.eq(args.slate_date.isoformat()).all():
+                raise ValueError('CLI slate date differs from the verified checkpoint')
+            summary = {'status': 'verified_archive_replay', 'rows': len(rows),
+                       'learner_played_samples': len(_history_rows(rows)),
+                       'outcomes': rows.verified_outcome.value_counts().to_dict()}
+            with args.output.open('x') as training:
+                rows.to_csv(training, index=False)
+        else:
+            summary = run(args.pool, args.slate_date, args.output)
     except SOURCE_ERRORS as exc:
         parser.exit(1, f'{exc}\n')
     print(json.dumps(summary, indent=2))
