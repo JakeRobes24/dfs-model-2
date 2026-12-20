@@ -205,7 +205,7 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                           game_day_roster_evidence=None, focus_flex_ids=None,
                           reviewed_projection_evidence=None, scoped_missing_score_ids=None,
                           verified_snapshot_aliases=False, confirmed_active_scope=False,
-                          pre_report_provisional=False, work_deadline=None):
+                          pre_report_provisional=False, work_deadline=None, prior_verified_solve=None):
     """Generate sequential distinct mean-point alternatives and exclusion tests.
 
     No arbitrary exposure caps by default beyond distinct player sets. The
@@ -306,6 +306,28 @@ def optimize_reviewed_nfl(contest_raw,daily_raw,*,contest_id,single_game,slate_d
                                  'insufficient_confirmed_active_scored_pool')
         return out
     rows=_check_pool(report,single_game,held=held,pre_report_provisional=pre_report_provisional)
+    if prior_verified_solve is not None:
+        previous = prior_verified_solve
+        # Every review and ownership/provenance field must still agree after
+        # current scoring. Only the comparison clocks themselves are ignored.
+        def state(value):
+            return {**value, 'cutoff_utc': None, 'source_review': {
+                **value['source_review'], 'cutoff_utc': None}}
+
+        candidates = previous['candidates']
+        exclusions = previous['exclusion_challenges']
+        if (not focus_flex_ids and previous['execution_settings'] == out['execution_settings']
+                and state(previous['review']) == state(report)
+                and len(candidates) == number and all(c['status'] == 'optimal' for c in candidates)
+                and (not challenge_each or len(exclusions) == size and all(
+                     r['status'] in {'optimal', 'infeasible'} for r in exclusions))
+                and (work_deadline is None or monotonic() < work_deadline)):
+            out.update(status=previous['status'], candidates=candidates, exclusion_challenges=exclusions,
+                       exposure_counts=previous['exposure_counts'],
+                       solver_reuse=dict(disposition='same_current_review_revalidated',
+                                         predecessor_cutoff=previous['review']['cutoff_utc'],
+                                         current_cutoff=cutoff_utc, solver_executed=False))
+            return out
     deadline=monotonic()+time_budget_seconds
     if work_deadline is not None:
         deadline = min(deadline, work_deadline)

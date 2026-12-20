@@ -12,6 +12,7 @@ from slate_research import match_public
     ("138232-110345", "ORL", "ORL@ATL", "Kevin Porter", "Kevin Porter Jr."),
     ("138232-228106", "POR", "POR@CHA", "Yang Hansen", "Hansen Yang"),
     ("138232-188425", "DAL", "CHI@DAL", "Dereck Lively", "Dereck Lively II"),
+    ("138232-84708", "POR", "POR@CHA", "Robert Williams", "Robert Williams III"),
 ])
 def test_verified_dec19_variants_do_not_escape_exact_contest_team_game(
         pid, team, game, contest_name, provider_name):

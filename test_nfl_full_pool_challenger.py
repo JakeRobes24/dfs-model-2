@@ -81,6 +81,25 @@ def test_classic_full_pool_alternatives_and_team_composition():
     assert any(x['status']=='infeasible' for x in out['exclusion_challenges'])
 
 
+def test_reuse_requires_identical_current_review():
+    from datetime import datetime, timedelta
+    from unittest.mock import patch
+
+    c, d, kw = classic()
+    previous = optimize_reviewed_nfl(c, d, **kw, number=1, challenge_each=False)
+    later = (datetime.fromisoformat(kw['cutoff_utc']) + timedelta(seconds=1)).isoformat()
+    options = {**kw, 'cutoff_utc': later}
+    with patch('nfl_full_pool_challenger._solve', side_effect=AssertionError('Unexpected re-solve')):
+        reused = optimize_reviewed_nfl(c, d, **options, number=1, challenge_each=False,
+                                       prior_verified_solve=previous)
+    assert reused['solver_reuse']['solver_executed'] is False
+    assert reused['review']['cutoff_utc'] == later
+    assert reused['candidates'] == previous['candidates']
+    changed = optimize_reviewed_nfl(c, d, **{**options, 'salary_cap': kw['salary_cap'] - 1000},
+                                    number=1, challenge_each=False, prior_verified_solve=previous)
+    assert 'solver_reuse' not in changed
+
+
 def test_incomplete_review_and_impossible_salary():
     c,d,kw=classic()
     assert optimize_reviewed_nfl(c,d,**dict(kw,evidence=[]))['status']=='blocked_by_incomplete_review'
