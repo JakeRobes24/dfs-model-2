@@ -58,6 +58,21 @@ def test_roundup_matches_two_exact_clubs_without_inferred_actives():
         review(raw.replace(b'<h3>BILLS', b'<p>Player 4 is active</p><h3>BILLS'))
 
 
+def test_saturday_doubleheader_requires_a_declared_matchup_and_exact_day():
+    raw = roundup_article().replace(b'NFL Week 13 inactives: Players ruled out for Sunday games',
+        b'Week 13 Saturday inactives: Chiefs-Bills; Seahawks-Eagles').replace(b'2026-11-26', b'2026-11-28')
+    saturday = {key: value.replace('2026-11-26', '2026-11-28') for key, value in
+                dict(slate_date=DATE, kickoff_utc=KICKOFF, retrieved_at=RETRIEVED, cutoff_utc=TIME).items()}
+    edition = review(raw, **saturday)
+    assert edition['article_layout'] == 'league_saturday_doubleheader'
+    assert [r['player_id'] for r in edition['game_day_roster_evidence']] == ['137123-7']
+    assert not edition['active_coverage_certified']
+    with pytest.raises(ValueError, match='exact scheduled matchup'):
+        review(raw.replace(b'Chiefs-Bills;', b'Chiefs-Jets;'), **saturday)
+    with pytest.raises(ValueError, match='Saturday slate'):
+        review(raw.replace(b'2026-11-28', b'2026-11-26'))
+
+
 def team_fixture():
     contest, daily, kwargs = single()
     contest, daily = (raw.replace(b'KC', b'NE') for raw in (contest, daily))

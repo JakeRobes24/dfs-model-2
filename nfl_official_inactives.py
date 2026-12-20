@@ -25,6 +25,8 @@ _ARTICLE_URL = re.compile(r'https://www\.(?:nfl|patriots|packers)\.com/news/[a-z
 _PLAYER_URL = re.compile(r'/players/[a-z0-9]+(?:-[a-z0-9]+)*/?')
 _TEAM_POSITION = re.compile(r'(?:QB|RB|FB|WR|TE|OL|C|G|T|OT|OG|DL|DT|DE|NT|LB|ILB|OLB|CB|DB|S|FS|SS|K|P|LS)\s+')
 _ROUNDUP_TITLE = re.compile(r"NFL Week \d{1,2} inactives: Players ruled out for .+ games", re.I)
+_SATURDAY_TITLE = re.compile(r'Week \d{1,2} Saturday inactives: ([A-Za-z0-9]+-[A-Za-z0-9]+); ([A-Za-z0-9]+-[A-Za-z0-9]+)', re.I)
+_EMERGENCY_QB = ' (emergency third QB)'
 _PACKERS_POSITION = re.compile(r'\d{1,2}\s+(?:[CGT](?:/[CGT])|[A-Z]{1,3})\s+')
 
 
@@ -96,6 +98,14 @@ def _article_metadata(soup, source_url, away, home, *, league):
         matched = re.search(rf'\binactives\s*:\s*{matchup}\b', headline, re.I)
         if not matched and _ROUNDUP_TITLE.fullmatch(headline):
             return article, 'league_roundup'
+        saturday = _SATURDAY_TITLE.fullmatch(headline)
+        if saturday:
+            matchups = [name.casefold() for name in saturday.groups()]
+            expected = '-'.join(TEAMS[club].split()[-1].casefold() for club in (away, home))
+            teams = {club for matchup in matchups for club in matchup.split('-')}
+            mascots = {club.split()[-1].casefold() for club in TEAMS.values()}
+            if len(teams) == 4 and teams <= mascots and expected in matchups:
+                return article, 'league_saturday_doubleheader'
     elif source_url.startswith('https://www.packers.com/'):
         clubs = (TEAMS[away].split()[-1], TEAMS[home].split()[-1])
         matched = re.search(rf'\b(?:{clubs[0]}-{clubs[1]}|{clubs[1]}-{clubs[0]}) inactives\b', headline, re.I)
@@ -263,6 +273,8 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
         raise ValueError('Official article game must match both clubs in the exact contest')
     soup = BeautifulSoup(raw, 'html.parser')
     article, layout = _article_metadata(soup, source_url, away, home, league=league)
+    if layout == 'league_saturday_doubleheader' and slate.weekday() != 5:
+        raise ValueError('Saturday inactive article must match a Saturday slate')
     published, modified = map(stamp, (article.get('datePublished'), article.get('dateModified')))
     if not published <= modified <= retrieved:
         raise ValueError('NFL article publication, edition and retrieval chronology is invalid')
@@ -284,8 +296,11 @@ def review_official_inactives(report, raw, *, source_url, slate_date, game_key,
             for name in nfl_contest_name_keys(player):
                 by_identity[team(player['team']), name].append(player)
     report_sha256 = sha256(raw).hexdigest()
-    if layout == 'league_roundup':
+    if layout in {'league_roundup', 'league_saturday_doubleheader'}:
         rows = _roundup_list(soup, away, home)
+        if layout == 'league_saturday_doubleheader':
+            for row in rows:
+                row['player'] = row['player'].removesuffix(_EMERGENCY_QB)
     elif layout == 'team_packers':
         rows = _packers_list(soup, away, home, slate)
     else:
