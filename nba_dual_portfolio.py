@@ -8,7 +8,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from model import (is_single_game, optimize, optimizer_pool_report, reconcile_entered_lineup,
+from model import (is_single_game, optimize, optimize_late_swap, optimizer_pool_report, reconcile_entered_lineup,
                    roster_overlap_cap, slot_labels, validate_roster_teams)
 from nba_scoring_inputs import replay_scoring_inputs
 from nba_simulation import simulate_nba
@@ -23,6 +23,68 @@ def strict_scoring_receipt(agreement):
         raise ValueError('The experimental portfolio requires an agreement scoring receipt.')
     return json.dumps({key: value for key, value in receipt.items()
                        if key != 'numerical_policy' and not key.startswith('agreement_')}).encode()
+
+
+def conditional_objectives(reviewed, player_ids, training, slate):
+    """Use the same individual played-conditional P85 for portfolios and late swaps."""
+    policy = POLICY['NBA']
+    selected = reviewed.loc[reviewed.fanduel_id.isin(player_ids)].sort_values('fanduel_id')
+    projections = selected[['fanduel_id', 'adjusted_minutes', 'adjusted_fd_points']].rename(
+        columns={'adjusted_minutes': 'projected_minutes', 'adjusted_fd_points': 'projected_fd_points'})
+    if not player_ids or set(projections.fanduel_id) != set(player_ids):
+        raise ValueError('Conditional simulation requires the exact approved solver pool.')
+    history = pd.read_csv(BytesIO(training))
+    seed, count = policy['simulation_seed'], policy['simulation_draws']
+    primary = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed)
+    sensitivity = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed + 1)
+    p85 = np.quantile(primary.fd_points, .85, axis=0)
+    objectives = projections.assign(individual_conditional_p85=p85, experimental_objective=(
+        policy['mean_points_weight'] * projections.projected_fd_points
+        + policy['reviewed_ceiling_weight'] * p85))
+    return objectives, primary, sensitivity
+
+
+def review_conditional_swap(reviewed, previous, roster, peers, closed_ids, training, slate, *, budget):
+    """Refresh open projections and freeze closed seats at the verified predecessor values."""
+    from nba_swap_execution import plan_direct_swaps
+
+    policy = POLICY['NBA']
+    exclude = policy['exclude_low_confidence']
+    overlap = roster_overlap_cap(reviewed, policy['max_overlap'])
+    entered = reconcile_entered_lineup(reviewed, roster)
+    locked = set(entered.fanduel_id) & closed_ids
+    if locked == set(entered.fanduel_id):
+        raise ValueError('Every entered seat is already locked.')
+    saved = previous.set_index('fanduel_id', verify_integrity=True)
+    columns = ['projected_minutes', 'projected_fd_points', 'individual_conditional_p85', 'experimental_objective']
+    if not locked <= set(saved.index) or not np.isfinite(saved.loc[sorted(locked), columns]).all().all():
+        raise ValueError('Locked entered players require verified predecessor scores and P85.')
+    supported = optimizer_pool_report(reviewed, exclude_uncertain=exclude)
+    open_ids = set(supported.loc[supported.solver_decision.eq('selectable'), 'fanduel_id']) - closed_ids
+    objectives, primary, sensitivity = conditional_objectives(reviewed, open_ids, training, slate)
+    frozen = saved.loc[saved.index.isin(closed_ids), columns].reset_index()
+    ledger = pd.concat([objectives.assign(score_phase='current_unlocked'),
+                        frozen.assign(score_phase='frozen_locked')], ignore_index=True)
+    lookup = ledger.set_index('fanduel_id', verify_integrity=True)
+    scored = reviewed.copy()
+    is_closed = scored.fanduel_id.isin(closed_ids)
+    for native, saved_column in [('adjusted_fd_points', 'projected_fd_points'),
+                                 ('adjusted_minutes', 'projected_minutes')]:
+        scored.loc[is_closed, native] = scored.loc[is_closed, 'fanduel_id'].map(lookup[saved_column])
+    scored['gpp_objective'] = scored.fanduel_id.map(lookup.experimental_objective)
+    swap = optimize_late_swap(scored, roster, closed_ids, exclude_uncertain=exclude,
+                              time_budget_seconds=budget(), objective_column='gpp_objective',
+                              peer_rosters=peers, max_overlap=overlap)
+    if not swap.solver_optimal.all() or not swap.team_rules_verified.all():
+        raise ValueError('Conditional late swap did not prove the strongest legal candidate within budget.')
+    before, after = entered.fanduel_id.tolist(), swap.fanduel_id.tolist()
+    steps = plan_direct_swaps(scored, before, after, closed_ids)
+    if steps is None or (set(after) - locked) - open_ids:
+        raise ValueError('The conditional late swap lacks an executable current-seat sequence.')
+    draws = BytesIO()
+    np.savez_compressed(draws, ids=primary.fanduel_ids.to_numpy(dtype=str), fd_points=primary.fd_points,
+                        heldout_fd_points=sensitivity.fd_points)
+    return scored, swap, steps, ledger, draws.getvalue()
 
 
 def _portfolio_scenarios(groups, lane_pools, solver, primary, sensitivity):
@@ -112,17 +174,9 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
             raise ValueError('The execution budget expired before a proven portfolio could be delivered.')
         return dict(solver, time_budget_seconds=min(solver['time_budget_seconds'], remaining))
     selectable = optimizer_pool_report(experimental, exclude_uncertain=solver['exclude_uncertain'])
-    support = experimental.loc[selectable.solver_decision.eq('selectable')].sort_values('fanduel_id')
-    projections = support[['fanduel_id', 'adjusted_minutes', 'adjusted_fd_points']].rename(
-        columns={'adjusted_minutes': 'projected_minutes', 'adjusted_fd_points': 'projected_fd_points'})
-    history = pd.read_csv(BytesIO(training))
     seed, count = policy['simulation_seed'], policy['simulation_draws']
-    primary = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed)
-    sensitivity = simulate_nba(history, projections, slate.isoformat(), draws=count, seed=seed + 1)
-    p85 = np.quantile(primary.fd_points, .85, axis=0)
-    objectives = projections.assign(individual_conditional_p85=p85, experimental_objective=(
-        policy['mean_points_weight'] * projections.projected_fd_points
-        + policy['reviewed_ceiling_weight'] * p85))
+    ids = set(selectable.loc[selectable.solver_decision.eq('selectable'), 'fanduel_id'])
+    objectives, primary, sensitivity = conditional_objectives(experimental, ids, training, slate)
     weighted = experimental.merge(objectives[['fanduel_id', 'experimental_objective']],
                                   on='fanduel_id', how='left', validate='one_to_one')
     primary_rosters = optimize(regular, **remaining_solver_options())
@@ -173,7 +227,7 @@ def build_portfolio(contest, daily, slate, strict, agreement, training, *, revis
     receipts = dict(revision=revision, cutoff=common['as_of'], policy_sha256=common['policy_sha256'],
                     objective='experimental_played_conditional_p85', conditional_on_playing=True,
                     independently_calibrated=False, entered=False, live_entry_certified=False,
-                    simulated_players=len(projections), draws=count, seed=seed, heldout_seed=seed + 1,
+                    simulated_players=len(objectives), draws=count, seed=seed, heldout_seed=seed + 1,
                     mean_weight=policy['mean_points_weight'], p85_weight=policy['reviewed_ceiling_weight'],
                     max_overlap=overlap, input_sha256={key: sha256(raw).hexdigest() for key, raw in
                         dict(contest=contest, daily=daily, strict=strict, agreement=agreement, training=training).items()})
