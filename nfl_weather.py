@@ -29,6 +29,9 @@ VENUES = {
     '3687': ('AT&T Stadium', True, 'retractable roof unconfirmed', None,
              'https://static.www.nfl.com/league/apps/league-site/media-guides/2025/DAL.pdf'),
 }
+# ESPN and Game Day Weather identify the same Chiefs stadium under these
+# specific names. Keep the IDs and locations in the match, not just the names.
+ARROWHEAD_REFERENCE = 'https://www.chiefs.com/stadium/'
 
 
 def fetch_json(url):
@@ -122,8 +125,19 @@ def game_day_weather_review(audit, raw, schedule, *, slate_date, observed_at, cu
             if event.get('status', {}).get('type', {}).get('state') != 'pre':
                 raise ValueError('Official game is not scheduled and open.')
             venue = event['venue']
-            if row['stadium']['name'] != venue['fullName']:
-                raise ValueError('Provider stadium differs from the verified schedule.')
+            stadium = row['stadium']
+            if stadium['name'] != venue['fullName']:
+                address = venue.get('address') or {}
+                if ((venue.get('id'), venue['fullName'], address.get('city'), address.get('state'),
+                     address.get('country')) != ('3622', 'Arrowhead Stadium', 'Kansas City', 'MO', 'USA')
+                        or (stadium.get('id'), stadium['name'], stadium.get('city'), stadium.get('tz'),
+                            stadium.get('country')) != ('kc', 'GEHA Field at Arrowhead Stadium', 'Kansas City',
+                                                         'America/Chicago', 'United States')
+                        or not matchup.endswith('@KC')):
+                    raise ValueError('Provider stadium differs from the verified schedule.')
+                outcome['venue_identity'] = dict(match='reviewed_alias', schedule_venue_id=venue['id'],
+                                                 provider_venue_id=stadium['id'], schedule_name=venue['fullName'],
+                                                 provider_name=stadium['name'], reference=ARROWHEAD_REFERENCE)
             forecast = stamp(row['asOf'])
             if forecast > generated:
                 raise ValueError('Game forecast postdates its board.')
